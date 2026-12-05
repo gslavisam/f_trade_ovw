@@ -424,7 +424,7 @@ function buildQuantitativeAnalysis(params: {
   });
 
   const forecast = reconcileForecastWithSetup(undefined, price, tradeSetup, stance);
-  forecast.confidence = Math.min(85, Math.max(52, Math.round(58 + Math.abs(score) * 4.5)));
+  forecast.confidence = Math.min(85, Math.max(45, Math.round(50 + Math.abs(score) * 6)));
 
   return {
     news_sentiment: {
@@ -649,12 +649,16 @@ function buildQuantitativeReport(params: {
           : price <= bbUp
             ? `u gornjoj polovini Bollinger kanala (${fmtDollar(bbMid)} – ${fmtDollar(bbUp)})`
             : `iznad gornjeg Bollinger pojasa (${fmtDollar(bbUp)}), što signalizira kratkoročno pregrevanje`;
-    const oscNote =
-      rsi < 30 || stochK < 20 || willR <= -85
-        ? `Oscilatori (RSI ${fmtOsc(rsi)}, Stoch ${fmtOsc(stochK)}, W%R ${fmtOsc(willR)}) su već u zoni preprodanosti, što povećava verovatnoću tehničkog odbitka.`
-        : rsi > 70 || stochK > 80 || willR >= -15
-          ? `Oscilatori (RSI ${fmtOsc(rsi)}, Stoch ${fmtOsc(stochK)}, W%R ${fmtOsc(willR)}) su u zoni prekupljenosti — oprez od povlačenja.`
-          : `Oscilatori (Stochastic ${fmtOsc(stochK)}, Williams %R ${fmtOsc(willR)}) pokazuju slabiji momentum koji još nije dostigao krajnju kapitulaciju.`;
+    let oscNote = `Oscilatori (RSI ${fmtOsc(rsi)}, Stochastic ${fmtOsc(stochK)}, W%R ${fmtOsc(willR)}) su u neutralnom rasponu i čekaju jasan impuls za ulaz.`;
+    if (rsi < 30 || stochK < 20 || willR <= -85) {
+      oscNote = `Oscilatori (RSI ${fmtOsc(rsi)}, Stoch ${fmtOsc(stochK)}, W%R ${fmtOsc(willR)}) su već u zoni preprodanosti, što povećava verovatnoću tehničkog odbitka.`;
+    } else if (rsi > 70 || stochK > 80 || willR >= -15) {
+      oscNote = `Oscilatori (RSI ${fmtOsc(rsi)}, Stoch ${fmtOsc(stochK)}, W%R ${fmtOsc(willR)}) su u zoni prekupljenosti — oprez od povlačenja.`;
+    } else if (trendRegime === 'UPTREND' && rsi >= 45 && rsi <= 65) {
+      oscNote = `Oscilatori (RSI ${fmtOsc(rsi)}, Stochastic ${fmtOsc(stochK)}, W%R ${fmtOsc(willR)}) su u neutralnoj zoni sredine — kratkoročno hlađenje unutar uzlaznog trenda bez ekstrema.`;
+    } else if (trendRegime === 'DOWNTREND' || rsi < 42) {
+      oscNote = `Oscilatori (Stochastic ${fmtOsc(stochK)}, Williams %R ${fmtOsc(willR)}) ukazuju na slabiji momentum bez potvrđene kapitulacije ili dna.`;
+    }
     techInsights.push(`Bollinger pokazuje da je cena ${bbPos}. ${oscNote}`);
   }
 
@@ -679,13 +683,16 @@ function buildQuantitativeReport(params: {
   const headTextAll = validHeads.map((h) => h.text).join(' ').toLowerCase();
   const newsThemes: string[] = [];
   if (/\b(10-q|10-k|delay|delays|delayed|sec|lawsuit|investigation|antitrust)\b/i.test(headTextAll)) {
-    newsThemes.push('regulatorni / izveštajni rizik (kašnjenje dokumentacije ili pravni pritisci)');
+    newsThemes.push('pravni ili izveštajni rizik (kašnjenje dokumentacije / istrage)');
+  }
+  if (/\b(warns|rules|regulation|regulatory|fda|usda|tariff|tariffs|ban|restriction)\b/i.test(headTextAll)) {
+    newsThemes.push('regulatorni pritisak (nova pravila, tarife ili upozorenja kompanije)');
   }
   if (/\b(earnings|quarterly|guidance|revenue|eps)\b/i.test(headTextAll)) {
     newsThemes.push('post-earnings preispitivanje očekivanja i profitnih marži');
   }
-  if (/\b(breaks support|sell-off|selloff|crash|worst week|down \d+%|off its all-time high)\b/i.test(headTextAll)) {
-    newsThemes.push('širi pritisak prodavaca i gubitak kratkoročne podrške');
+  if (/\b(breaks support|sell-off|selloff|crash|worst week|down \d+%|down almost \d+%|off its all-time high|from (?:its )?peak)\b/i.test(headTextAll)) {
+    newsThemes.push('dugoročniji pritisak prodavaca ili zaostatak u odnosu na istorijski maksimum');
   }
   if (/\b(deal|partnership|upgrade|buyback|worth buying|no-brainer buy|recovery)\b/i.test(headTextAll)) {
     newsThemes.push('pojava prvih ocena da pad stvara dugoročniju priliku za kupovinu');
@@ -752,10 +759,33 @@ function buildQuantitativeReport(params: {
   const t1Pct = price > 0 ? ((setup.target_1 - price) / price) * 100 : 0;
   const slPct = price > 0 ? ((setup.stop_loss - price) / price) * 100 : 0;
 
-  let setupType = 'Balansirani swing (čekanje potvrde)';
-  let triggerRule = `Dnevno zatvaranje iznad ${fmtDollar(setup.entry_high)} uz RVOL > 1.1x potvrđuje kratkoročni zamah.`;
-  let invalidationRule = `Dnevno zatvaranje ispod ${fmtDollar(setup.support_level)} poništava scenario oporavka i otvara rizik pada ka ${fmtDollar(setup.stop_loss)}.`;
+  // Pullback vs Breakout plan for HOLD / neutral setups
+  const pbFloor = Math.max(setup.support_level, bbLow ?? setup.support_level);
+  const pbAnchor =
+    sma50 !== null && sma50 < price && sma50 >= setup.support_level * 0.98
+      ? sma50
+      : pbFloor;
+  const pbCeil =
+    sma20 !== null && sma20 < price && sma20 > pbAnchor
+      ? sma20
+      : Math.min(price * 0.985, pbAnchor * 1.02);
+  const pbLow = Math.min(pbAnchor, pbCeil);
+  const pbHigh = Math.max(pbAnchor, pbCeil);
+  const pbEntryMid = (pbLow + pbHigh) / 2;
+  const pbStopBase = Math.min(setup.support_level, setup.stop_loss) * 0.99;
+  const pbRisk = Math.max(0.01, pbEntryMid - pbStopBase);
+  const pbReward = Math.max(0, setup.target_1 - pbEntryMid);
+  const pbRR = Number((pbReward / pbRisk).toFixed(1));
+
+  let setupType = 'Čekanje potvrde (bez ulaza na trenutnoj ceni)';
+  let entryZoneDisplay = `${fmtDollar(setup.entry_low)} – ${fmtDollar(setup.entry_high)}`;
+  let triggerRule = `Scenario A (Pullback): povratak u zonu podrške ${fmtDollar(pbLow)} – ${fmtDollar(pbHigh)} uz držanje ${fmtDollar(setup.support_level)} (R:R ~1:${Math.max(1.8, pbRR)}). Scenario B (Breakout): dnevno zatvaranje iznad 20D otpora ${fmtDollar(setup.resistance_level)} uz RVOL > 1.2x.`;
+  let invalidationRule =
+    setup.stop_loss < setup.support_level
+      ? `Dnevno zatvaranje ispod 20D podrške (${fmtDollar(setup.support_level)}) poništava scenario oporavka i otvara rizik spuštanja ka Stop-Loss nivou (${fmtDollar(setup.stop_loss)}).`
+      : `Dnevno zatvaranje ispod 20D podrške (${fmtDollar(setup.support_level)}) poništava strukturu oporavka (zaštitni Stop-Loss za aktivnu poziciju je na ${fmtDollar(setup.stop_loss)}).`;
   let floorCeilingNote = '';
+  let rrQualityNote = '';
 
   if (recommendation === 'BUY') {
     setupType = 'Trend-following LONG';
@@ -778,6 +808,13 @@ function buildQuantitativeReport(params: {
         ? `Potvrda odbrane SMA_200 (${fmtDollar(sma200)}) i povratak RSI iznad 30 uz RVOL > 1.1x pre ulaska u long.`
         : `Stabilizacija cene i zatvaranje iznad ${fmtDollar(setup.entry_high)} pre hvatanja tehničkog odbitka.`;
     invalidationRule = `Gubitak podrške na ${fmtDollar(setup.support_level)} poništava mean-reversion odbitak (Stop-Loss ${fmtDollar(setup.stop_loss)}).`;
+  } else if (pbLow < setup.entry_low) {
+    // On HOLD near upper half / resistance, clearly separate Pullback entry zone from current resistance
+    entryZoneDisplay = `${fmtDollar(pbLow)} – ${fmtDollar(pbHigh)} (pullback zona; iznad ${fmtDollar(setup.resistance_level)} tek po breakout potvrdi)`;
+  }
+
+  if (setup.risk_reward < 2.0 && recommendation !== 'BUY') {
+    rrQualityNote = `R:R sa trenutne cene (1:${setup.risk_reward}) je marginalan za ${riskLevel} rizik — povoljniji odnos (1:2.0+) dobija se tek na pullbacku u zonu ${fmtDollar(pbLow)}–${fmtDollar(pbHigh)} ili nakon proboja otpora ${fmtDollar(setup.resistance_level)}.`;
   }
 
   // Alternative scenario for balance
@@ -786,7 +823,7 @@ function buildQuantitativeReport(params: {
       ? `Ako zona ${fmtDollar(low52 ?? setup.support_level)} izdrži pritisak i cena se vrati iznad ${fmtDollar(setup.entry_high)}, moguć je brz kratkoročni odbitak ka ${fmtDollar(sma20 ?? setup.resistance_level)} (short-covering).`
       : recommendation === 'BUY'
         ? `Ukoliko kupci ne uspeju da održe ${fmtDollar(setup.entry_low)}, cena može testirati nižu podršku na ${fmtDollar(setup.support_level)}.`
-        : `Proboj iznad ${fmtDollar(setup.entry_high)} otvara prostor ka ${fmtDollar(setup.target_1)}, dok gubitak ${fmtDollar(setup.support_level)} prebacuje kontrolu prodavcima.`;
+        : `Proboj iznad ${fmtDollar(setup.resistance_level)} uz jak volumen otvara prostor ka ${fmtDollar(setup.target_1)}, dok gubitak ${fmtDollar(setup.support_level)} prebacuje kontrolu prodavcima.`;
 
   // Synthesize actionable recommendation narrative & risk reasons
   const riskFactors: string[] = [];
@@ -809,23 +846,27 @@ function buildQuantitativeReport(params: {
     riskFactors.length > 0 ? riskFactors.join(', ') : 'umerena volatilnost i neutralan protok kapitala';
 
   const regimeShort = trendRegime === 'SIDEWAYS' && sma50 !== null && price < sma50 ? 'KOREKCIJA ispod SMA_50' : trendRegime;
-  let recReason = `Neutralan odnos signala (${stance}) bez jasne potvrde trenda za agresivan ulaz.`;
+  let recReason = `Neutralan odnos signala (${stance}) bez jasne potvrde za ulaz na trenutnoj ceni.`;
   if (recommendation === 'BUY') {
     recReason = `Usklađen trend (${regimeShort}), pozitivan zamah i povoljan odnos prinosa i rizika (1:${setup.risk_reward}).`;
   } else if (recommendation === 'SELL') {
     recReason = `Strukturna slabost (${regimeShort}), negativan momentum i pritisak prodavaca — ${riskReason}.`;
   } else if (rsi < 30 && sma200 !== null && Math.abs((price - sma200) / sma200) <= 0.04) {
     recReason = `Instrument je tehnički preprodan (RSI ${fmtOsc(rsi)}) neposredno uz SMA_200 (${fmtDollar(sma200)}), ali 30D slabost i ${obvTrend.toLowerCase()} zahtevaju potvrdu pre ulaska.`;
+  } else if (trendRegime === 'UPTREND' && (macdHist !== null && macdHist < 0 || (news.sentiment_category || '').toUpperCase() === 'NEGATIVE')) {
+    recReason = `Dugoročni trend jeste UPTREND, ali slabljenje kratkoročnog momentuma, negativne vesti i marginalan R:R (1:${setup.risk_reward}) u gornjoj zoni kanala ne daju BUY prednost — čekati pullback ili breakout iznad ${fmtDollar(setup.resistance_level)}.`;
   } else if (obvTrend === 'DISTRIBUCIJA' || (news.sentiment_category || '').toUpperCase() === 'NEGATIVE') {
     recReason = `Kratkoročna slabost i pritisak prodavaca sprečavaju BUY signal; sačekati stabilizaciju iznad podrške.`;
   }
 
   const sizingRule =
     atrPct !== null && atrPct >= 6
-      ? `Zbog izuzetno visokog ATR-a (${fmtOsc(atrPct, 2)}%), preporučuje se prepolovljena veličina pozicije kako bi Stop-Loss na ${fmtDollar(setup.stop_loss)} ostao u okviru standardnog rizika portfolija.`
-      : recommendation === 'HOLD'
-        ? `Ne žuriti sa punom alokacijom dok cena ne potvrdi odbitak iznad ${fmtDollar(setup.entry_high)}; strogo poštovati invalidaciju na ${fmtDollar(setup.support_level)}.`
-        : `Prilagoditi veličinu pozicije ATR volatilnosti (${fmtOsc(atrPct, 2)}%) uz obavezni Stop-Loss na ${fmtDollar(setup.stop_loss)}.`;
+      ? `Zbog izuzetno visokog ATR-a (${fmtOsc(atrPct, 2)}%), preporučuje se prepolovljena veličina pozicije (maks. 0.5% rizika kapitala) kako bi Stop-Loss na ${fmtDollar(setup.stop_loss)} ostao pod kontrolom.`
+      : riskLevel === 'HIGH' || (atrPct !== null && atrPct >= 2.8)
+        ? `Zbog ${riskLevel} rizika (ATR ${fmtOsc(atrPct, 2)}%), ograničiti rizik na **0.5%–1.0% kapitala** po trejdu i ne ulaziti punom alokacijom pre potvrde u zoni ${fmtDollar(pbLow)}–${fmtDollar(pbHigh)} ili iznad ${fmtDollar(setup.resistance_level)}.`
+        : recommendation === 'HOLD'
+          ? `Ne žuriti sa punom alokacijom dok cena ne potvrdi odbitak iznad ${fmtDollar(setup.resistance_level)} ili pullback ka ${fmtDollar(pbHigh)}; strogo poštovati invalidaciju na ${fmtDollar(setup.support_level)}.`
+          : `Prilagoditi veličinu pozicije ATR volatilnosti (${fmtOsc(atrPct, 2)}%) uz obavezni Stop-Loss na ${fmtDollar(setup.stop_loss)}.`;
 
   const cleanPoly = String(poly || '').trim();
   const polyLine =
@@ -841,7 +882,11 @@ function buildQuantitativeReport(params: {
       : rsi < 30
         ? `Oscilatori su u ekstremno preprodanoj zoni (RSI ${fmtOsc(rsi)}), što povećava rizik naglog tehničkog odbitka uprkos pritisku prodavaca.`
         : `Indikatori (RSI ${fmtOsc(rsi)}, OBV ${obvTrend}, ATR ${fmtOsc(atrPct, 2)}%) i tok vesti (${news.sentiment_category || 'NEUTRAL'}) trenutno daju **${stance}** sliku.`;
-  const execS3 = `Kvantitativni model daje preporuku **${recommendation}** (rizik **${riskLevel}**), pri čemu je ključna zona odluke **${fmtDollar(setup.support_level)} – ${fmtDollar(setup.entry_high)}**.`;
+  const keyDecisionRange =
+    recommendation === 'HOLD' && rsi >= 30
+      ? `${fmtDollar(setup.support_level)} (podrška) – ${fmtDollar(setup.resistance_level)} (breakout otpor)`
+      : `${fmtDollar(setup.support_level)} – ${fmtDollar(setup.entry_high)}`;
+  const execS3 = `Kvantitativni model daje preporuku **${recommendation}** (rizik **${riskLevel}**), pri čemu je ključna zona odluke **${keyDecisionRange}**.`;
 
   return `# Finansijski Izveštaj: ${instrumentName} (${ticker})
 
@@ -880,11 +925,11 @@ ${headsBlock}
 ## 3. Swing Prognoza (3–14 dana)
 - **Tip postavke:** ${setupType}
 - **Podrška / Otpor (20D):** ${fmtDollar(setup.support_level)} / ${fmtDollar(setup.resistance_level)}
-- **Zona ulaza (referentna):** ${fmtDollar(setup.entry_low)} – ${fmtDollar(setup.entry_high)}
-- **7D Očekivani scenario:** ${fmtDollar(forecast.expected)} (${expPct >= 0 ? '+' : ''}${expPct.toFixed(2)}%) · Raspon ${fmtDollar(forecast.bear)} – ${fmtDollar(forecast.bull)} (pouzdanost ${forecast.confidence}%)
+- **Preferirana zona ulaza:** ${entryZoneDisplay}
+- **7D Statistički raspon (ATR model):** ${fmtDollar(forecast.expected)} (${expPct >= 0 ? '+' : ''}${expPct.toFixed(2)}%) · Raspon ${fmtDollar(forecast.bear)} – ${fmtDollar(forecast.bull)} (konfluencija indikatora: ${forecast.confidence}% — usklađenost trenda, momentuma, volumena i vesti)
 - **Target 1 / Target 2:** ${fmtDollar(setup.target_1)} (${t1Pct >= 0 ? '+' : ''}${t1Pct.toFixed(2)}%) / ${fmtDollar(setup.target_2)}
-- **Stop-Loss (1.5×ATR):** ${fmtDollar(setup.stop_loss)} (${slPct.toFixed(2)}%) | **R:R:** 1:${setup.risk_reward}
-${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}- **Okidač za ulaz:** ${triggerRule}
+- **Stop-Loss (1.5×ATR):** ${fmtDollar(setup.stop_loss)} (${slPct.toFixed(2)}%) | **R:R (sa trenutne cene):** 1:${setup.risk_reward}
+${rrQualityNote ? `- **Ocena R:R kvaliteta:** ${rrQualityNote}\n` : ''}${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}- **Okidač za ulaz:** ${triggerRule}
 - **Alternativni scenario:** ${altScenario}
 - **Invalidacija:** ${invalidationRule}
 
@@ -2646,7 +2691,7 @@ export const AIServiceProvider = {
   async getNewsAndSentiment(assetName: string, assetType = 'crypto', ticker?: string) {
     const normType = (assetType || 'crypto').toLowerCase();
     const cleanTicker = (ticker || '').trim().toUpperCase();
-    const cacheKey = `news_v5_${normType}_${(cleanTicker || assetName).toLowerCase()}`;
+    const cacheKey = `news_v6_${normType}_${(cleanTicker || assetName).toLowerCase()}`;
     const cached = marketCache.get<{
       overall_sentiment: number;
       sentiment_category: string;
@@ -2694,7 +2739,8 @@ export const AIServiceProvider = {
       const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`\\b${escaped}\\b`, 'i').test(textLower);
     };
-    const earningsRegex = /\b(earnings|quarterly results|10-q|10-k|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|eps|guidance|revenue beat)\b/i;
+    const earningsRegex = /\b(quarterly results|10-q|10-k|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|reports?\s+(?:q[1-4]\s+)?earnings|upcoming earnings|ahead of earnings|earnings call|guidance|revenue beat)\b/i;
+    const retrospectiveEarningsRegex = /\b(since last earnings|since earnings|after its latest earnings)\b/i;
 
     const rawItems: Array<{ title: string; link?: string; source?: string; pub_ts?: number; age_label?: string; defaultSource: string }> = [];
     await Promise.all([
@@ -2795,7 +2841,12 @@ export const AIServiceProvider = {
       if (sentiment === 'positive') weightedPos += weight;
       else if (sentiment === 'negative') weightedNeg += weight;
 
-      if (normType === 'stock' && ageHours <= 72 && earningsRegex.test(item.title)) {
+      if (
+        normType === 'stock' &&
+        ageHours <= 72 &&
+        earningsRegex.test(item.title) &&
+        !retrospectiveEarningsRegex.test(item.title)
+      ) {
         earningsAlert = true;
         if (!earningsHeadline) earningsHeadline = item.title;
       }
