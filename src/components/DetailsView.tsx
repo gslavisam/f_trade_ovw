@@ -20,7 +20,9 @@ import type {
   AssetTelemetry,
   MarketAsset,
   PricePoint,
+  TrackedSnapshot,
 } from '../types.ts';
+import { upsertLocalTracked } from '../utils/localPersistence.ts';
 
 interface DetailsViewProps {
   asset: MarketAsset;
@@ -201,6 +203,19 @@ export function DetailsView({
         body: JSON.stringify(payload),
       });
       if (res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          snapshot_id?: number;
+          item?: TrackedSnapshot;
+        };
+        if (body.item) {
+          upsertLocalTracked(body.item);
+        } else {
+          upsertLocalTracked({
+            id: body.snapshot_id || Date.now(),
+            ...payload,
+            tracked_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          });
+        }
         onShowToast(`${asset.name} i Swing Setup su sačuvani u Tracker!`);
         onTrackedChange();
       } else {

@@ -236,9 +236,10 @@ export const ForecastTrackerService = {
     risk_reward?: number;
     stance?: string;
     model_confidence: number;
-  }): { success?: boolean; snapshot_id?: number; error?: string } {
+    tracked_at?: string;
+  }): { success?: boolean; snapshot_id?: number; item?: TrackedSnapshot; error?: string } {
     const db = sqliteState.db;
-    const trackedAt = formatTimestamp(new Date());
+    const trackedAt = params.tracked_at || formatTimestamp(new Date());
     const assetType = params.asset_type || 'crypto';
     const stopLoss = params.stop_loss ?? params.bear_case;
     const targetPrice = params.target_price ?? params.expected_price_7d;
@@ -277,7 +278,28 @@ export const ForecastTrackerService = {
           params.model_confidence,
           trackedAt
         );
-      return { success: true, snapshot_id: Number(info.lastInsertRowid) };
+      const id = Number(info.lastInsertRowid);
+      return {
+        success: true,
+        snapshot_id: id,
+        item: {
+          id,
+          asset_id: params.asset_id,
+          asset_name: params.asset_name,
+          ticker: params.ticker,
+          asset_type: assetType,
+          current_price: params.current_price,
+          expected_price_7d: params.expected_price_7d,
+          bull_case: params.bull_case,
+          bear_case: params.bear_case,
+          stop_loss: stopLoss,
+          target_price: targetPrice,
+          risk_reward: riskReward,
+          stance,
+          model_confidence: params.model_confidence,
+          tracked_at: trackedAt,
+        },
+      };
     }
 
     const existing = memorySnapshots.find(
@@ -287,7 +309,7 @@ export const ForecastTrackerService = {
       return { error: 'Već pratite ovaj instrument u Trackeru.' };
     }
     const id = nextSnapshotId++;
-    memorySnapshots.unshift({
+    const item: TrackedSnapshot = {
       id,
       asset_id: params.asset_id,
       asset_name: params.asset_name,
@@ -303,8 +325,31 @@ export const ForecastTrackerService = {
       stance,
       model_confidence: params.model_confidence,
       tracked_at: trackedAt,
-    });
-    return { success: true, snapshot_id: id };
+    };
+    memorySnapshots.unshift(item);
+    return { success: true, snapshot_id: id, item };
+  },
+
+  restoreSnapshots(snapshots: Array<Partial<TrackedSnapshot>>): void {
+    for (const s of snapshots) {
+      if (!s || !s.asset_id || !s.ticker) continue;
+      ForecastTrackerService.addTrackedAsset({
+        asset_id: String(s.asset_id),
+        asset_name: String(s.asset_name || s.ticker),
+        ticker: String(s.ticker),
+        asset_type: String(s.asset_type || 'crypto'),
+        current_price: Number(s.current_price || 0),
+        expected_price_7d: Number(s.expected_price_7d || 0),
+        bull_case: Number(s.bull_case || 0),
+        bear_case: Number(s.bear_case || 0),
+        stop_loss: s.stop_loss !== undefined ? Number(s.stop_loss) : undefined,
+        target_price: s.target_price !== undefined ? Number(s.target_price) : undefined,
+        risk_reward: s.risk_reward !== undefined ? Number(s.risk_reward) : undefined,
+        stance: s.stance ? String(s.stance) : undefined,
+        model_confidence: Number(s.model_confidence || 0),
+        tracked_at: s.tracked_at ? String(s.tracked_at) : undefined,
+      });
+    }
   },
 
   getTrackedAssets(): TrackedSnapshot[] {
@@ -318,13 +363,26 @@ export const ForecastTrackerService = {
     return [...memorySnapshots];
   },
 
-  removeTrackedAsset(snapshotId: number): boolean {
+  removeTrackedAsset(snapshotId: number, assetId?: string): boolean {
     const db = sqliteState.db;
     if (db) {
-      const info = db.prepare('DELETE FROM forecast_snapshots WHERE id = ?').run(snapshotId);
-      return Number(info.changes) > 0;
+      if (Number.isFinite(snapshotId) && snapshotId > 0) {
+        const info = db.prepare('DELETE FROM forecast_snapshots WHERE id = ?').run(snapshotId);
+        if (Number(info.changes) > 0) return true;
+      }
+      if (assetId) {
+        const info = db
+          .prepare('DELETE FROM forecast_snapshots WHERE LOWER(asset_id) = LOWER(?)')
+          .run(assetId);
+        return Number(info.changes) > 0;
+      }
+      return false;
     }
-    const idx = memorySnapshots.findIndex((s) => s.id === snapshotId);
+    const idx = memorySnapshots.findIndex(
+      (s) =>
+        s.id === snapshotId ||
+        (assetId ? s.asset_id.toLowerCase() === assetId.toLowerCase() : false)
+    );
     if (idx >= 0) {
       memorySnapshots.splice(idx, 1);
       return true;
@@ -562,6 +620,27 @@ export const WatchlistService = {
     memoryWatchlist.unshift(item);
     watchlistRevision += 1;
     return { success: true, item };
+  },
+
+  restoreItems(
+    items: Array<{
+      asset_id: string;
+      asset_name: string;
+      ticker: string;
+      asset_type: string;
+      icon?: string;
+    }>
+  ): void {
+    for (const it of items) {
+      if (!it || !it.asset_id || !it.asset_type) continue;
+      WatchlistService.add({
+        asset_id: it.asset_id,
+        asset_name: it.asset_name || it.ticker || it.asset_id,
+        ticker: it.ticker || it.asset_id,
+        asset_type: it.asset_type,
+        icon: it.icon || '',
+      });
+    }
   },
 
   remove(assetId: string, assetType: string): boolean {

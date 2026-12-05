@@ -16,6 +16,12 @@ import type {
   MarketAsset,
   SearchAssetResult,
 } from '../types.ts';
+import {
+  getLocalWatchlist,
+  removeLocalWatchlist,
+  saveLocalWatchlist,
+  upsertLocalWatchlist,
+} from '../utils/localPersistence.ts';
 
 interface InstrumentPickerModalProps {
   isOpen: boolean;
@@ -102,10 +108,21 @@ export function InstrumentPickerModal({
 
   async function refreshCustomWatchlist() {
     try {
-      const res = await fetch('/api/watchlist');
+      const localWatch = getLocalWatchlist();
+      const res =
+        localWatch.length > 0
+          ? await fetch('/api/watchlist/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ items: localWatch }),
+            })
+          : await fetch('/api/watchlist');
       if (res.ok) {
         const list = (await res.json()) as WatchlistEntry[];
-        if (Array.isArray(list)) setCustomWatchlist(list);
+        if (Array.isArray(list)) {
+          setCustomWatchlist(list);
+          saveLocalWatchlist(list);
+        }
       }
     } catch {
       // ignore
@@ -213,6 +230,13 @@ export function InstrumentPickerModal({
         }),
       });
       if (res.ok) {
+        upsertLocalWatchlist({
+          asset_id: item.id,
+          asset_name: item.name,
+          ticker: item.ticker,
+          asset_type: item.asset_type,
+          icon: item.icon || '',
+        });
         await refreshCustomWatchlist();
         onWatchlistChanged(`${item.ticker} je dodat u kategoriju.`);
       } else {
@@ -229,12 +253,13 @@ export function InstrumentPickerModal({
   async function handleRemove(assetId: string, assetType: string, ticker: string) {
     const key = `${assetType.toLowerCase()}:${assetId.toLowerCase()}`;
     setBusyKey(key);
+    removeLocalWatchlist(assetId, assetType);
     try {
       const res = await fetch(
         `/api/watchlist?asset_id=${encodeURIComponent(assetId)}&asset_type=${encodeURIComponent(assetType)}`,
         { method: 'DELETE' }
       );
-      if (res.ok) {
+      if (res.ok || res.status === 404) {
         await refreshCustomWatchlist();
         onWatchlistChanged(`${ticker} uklonjen iz liste.`);
       }

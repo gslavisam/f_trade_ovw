@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Eye, Plus, TrendingUp } from 'lucide-react';
 import type { AssetType, MarketAsset, TrackedSnapshot } from '../types.ts';
+import {
+  getLocalTracked,
+  getLocalWatchlist,
+  saveLocalTrackedList,
+} from '../utils/localPersistence.ts';
 
 interface SidebarWatchlistProps {
   selectedAssetType: AssetType;
@@ -35,10 +40,18 @@ export function SidebarWatchlist({
   const [loadingQuick, setLoadingQuick] = useState(true);
 
   useEffect(() => {
-    fetch('/api/tracker')
+    const localSnapshots = getLocalTracked();
+    fetch('/api/tracker/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshots: localSnapshots }),
+    })
       .then((r) => (r.ok ? r.json() : []))
       .then((data) => {
-        if (Array.isArray(data)) setTracked(data);
+        if (Array.isArray(data)) {
+          setTracked(data);
+          saveLocalTrackedList(data as TrackedSnapshot[]);
+        }
       })
       .catch(() => {});
   }, [trackerRefreshKey]);
@@ -46,7 +59,18 @@ export function SidebarWatchlist({
   useEffect(() => {
     let cancelled = false;
     setLoadingQuick(true);
-    fetch(`/api/market/top?limit=8&asset_type=${selectedAssetType}`)
+    const localWatch = getLocalWatchlist();
+    const syncPromise =
+      localWatch.length > 0
+        ? fetch('/api/watchlist/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: localWatch }),
+          }).catch(() => null)
+        : Promise.resolve(null);
+
+    syncPromise
+      .then(() => fetch(`/api/market/top?limit=8&asset_type=${selectedAssetType}`))
       .then((r) => (r.ok ? r.json() : []))
       .then((data) => {
         if (!cancelled && Array.isArray(data)) setQuickAssets(data);

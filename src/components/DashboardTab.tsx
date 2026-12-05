@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AssetType, GlobalMarketResponse, MarketAsset, StatCard } from '../types.ts';
+import { getLocalWatchlist, removeLocalWatchlist } from '../utils/localPersistence.ts';
 
 interface DashboardTabProps {
   selectedAssetType: AssetType;
@@ -109,6 +110,14 @@ export function DashboardTab({
       setLoading(true);
       setError(null);
       try {
+        const localWatch = getLocalWatchlist();
+        if (localWatch.length > 0) {
+          await fetch('/api/watchlist/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: localWatch }),
+          }).catch(() => null);
+        }
         const [globalRes, topRes] = await Promise.all([
           fetch(`/api/market/global?asset_type=${selectedAssetType}`),
           fetch(`/api/market/top?limit=10&asset_type=${selectedAssetType}`),
@@ -151,12 +160,13 @@ export function DashboardTab({
     const assetType = String(asset.asset_type || selectedAssetType);
     const key = `${assetType}:${asset.id}`;
     setRemovingKey(key);
+    removeLocalWatchlist(asset.id, assetType);
     try {
       const res = await fetch(
         `/api/watchlist?asset_id=${encodeURIComponent(asset.id)}&asset_type=${encodeURIComponent(assetType)}`,
         { method: 'DELETE' }
       );
-      if (res.ok) {
+      if (res.ok || res.status === 404) {
         onWatchlistChanged(`${asset.ticker} uklonjen iz liste.`);
       }
     } catch {

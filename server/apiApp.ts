@@ -13,6 +13,7 @@ import {
   MarketAnalysisService,
   NewsAndSentimentService,
   PriceHistoryCacheService,
+  type TrackedSnapshot,
   WatchlistService,
 } from './store.ts';
 
@@ -160,6 +161,14 @@ apiRouter.post('/watchlist', (req, res) => {
     return res.status(400).json({ detail: result.error });
   }
   return res.json({ success: true, item: result.item });
+});
+
+apiRouter.post('/watchlist/sync', (req, res) => {
+  const storage = getStorageInfo();
+  if (!storage.persistent && Array.isArray(req.body?.items)) {
+    WatchlistService.restoreItems(req.body.items);
+  }
+  return res.json(WatchlistService.getAll());
 });
 
 apiRouter.delete('/watchlist', (req, res) => {
@@ -332,80 +341,106 @@ apiRouter.post('/chat', async (req, res) => {
 
 // --- TRACKER ROUTES ---
 
+async function buildTrackerLiveResponse(snapshots: TrackedSnapshot[], forceRefresh = false) {
+  const enriched = await Promise.all(
+    snapshots.map(async (snap) => {
+      const cacheKey = `live_px_${snap.asset_type}_${snap.asset_id.toLowerCase()}`;
+      let livePrice = forceRefresh ? null : marketCache.get<number>(cacheKey);
+      if (livePrice === null) {
+        try {
+          const det = await MultiAssetDataProvider.getAssetDetails(snap.asset_id, snap.asset_type);
+          livePrice = det?.current_price || snap.current_price;
+          if (livePrice > 0) marketCache.set(cacheKey, livePrice, 60);
+        } catch {
+          livePrice = snap.current_price;
+        }
+      }
+      const entry = (snap.current_price || 0) > 0 ? snap.current_price : livePrice;
+      const target = (snap.target_price || 0) > 0 ? snap.target_price : (snap.expected_price_7d || 0);
+      const stop = (snap.stop_loss || 0) > 0 ? snap.stop_loss : (snap.bear_case || 0);
+      const actualPct = entry > 0 ? ((livePrice - entry) / entry) * 100 : 0;
+      const expectedPct = entry > 0 ? ((target - entry) / entry) * 100 : 0;
+      const stanceUpper = String(snap.stance || 'NEUTRAL').toUpperCase();
+      const isShort = stanceUpper === 'SHORT' || stanceUpper === 'BEARISH' || (entry > 0 && target > 0 && target < entry);
+
+      let status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK' = 'ON_TRACK';
+      if (isShort) {
+        if (livePrice <= target && target > 0) status = 'TARGET_HIT';
+        else if (livePrice >= stop && stop > 0) status = 'STOP_HIT';
+        else if (livePrice <= entry) status = 'ON_TRACK';
+        else status = 'OFF_TRACK';
+      } else {
+        if (livePrice >= target && target > 0) status = 'TARGET_HIT';
+        else if (livePrice <= stop && stop > 0) status = 'STOP_HIT';
+        else if (livePrice >= entry) status = 'ON_TRACK';
+        else status = 'OFF_TRACK';
+      }
+
+      const directedReturnPct = isShort ? -actualPct : actualPct;
+      return {
+        ...snap,
+        live_price: livePrice,
+        actual_change_pct: Number(actualPct.toFixed(2)),
+        directed_return_pct: Number(directedReturnPct.toFixed(2)),
+        expected_change_pct: Number(expectedPct.toFixed(2)),
+        status,
+      };
+    })
+  );
+
+  const total = enriched.length;
+  const onTrackCount = enriched.filter(
+    (i) => i.status === 'TARGET_HIT' || i.status === 'ON_TRACK'
+  ).length;
+  const targetHits = enriched.filter((i) => i.status === 'TARGET_HIT').length;
+  const winRatePct = total > 0 ? Math.round((onTrackCount / total) * 100) : 0;
+  const avgReturnPct =
+    total > 0
+      ? Number((enriched.reduce((s, i) => s + i.directed_return_pct, 0) / total).toFixed(2))
+      : 0;
+
+  return {
+    items: enriched,
+    summary: {
+      total,
+      on_track_count: onTrackCount,
+      target_hits: targetHits,
+      win_rate_pct: winRatePct,
+      avg_return_pct: avgReturnPct,
+    },
+    storage: getStorageInfo(),
+  };
+}
+
 apiRouter.get('/tracker', (_req, res) => {
   res.json(ForecastTrackerService.getTrackedAssets());
+});
+
+apiRouter.post('/tracker/sync', (req, res) => {
+  const storage = getStorageInfo();
+  if (!storage.persistent && Array.isArray(req.body?.snapshots)) {
+    ForecastTrackerService.restoreSnapshots(req.body.snapshots);
+  }
+  return res.json(ForecastTrackerService.getTrackedAssets());
 });
 
 apiRouter.get('/tracker/live', async (_req, res) => {
   try {
     const snapshots = ForecastTrackerService.getTrackedAssets();
-    const enriched = await Promise.all(
-      snapshots.map(async (snap) => {
-        const cacheKey = `live_px_${snap.asset_type}_${snap.asset_id.toLowerCase()}`;
-        let livePrice = marketCache.get<number>(cacheKey);
-        if (livePrice === null) {
-          try {
-            const det = await MultiAssetDataProvider.getAssetDetails(snap.asset_id, snap.asset_type);
-            livePrice = det?.current_price || snap.current_price;
-            if (livePrice > 0) marketCache.set(cacheKey, livePrice, 60);
-          } catch {
-            livePrice = snap.current_price;
-          }
-        }
-        const entry = snap.current_price > 0 ? snap.current_price : livePrice;
-        const target = snap.target_price > 0 ? snap.target_price : snap.expected_price_7d;
-        const stop = snap.stop_loss > 0 ? snap.stop_loss : snap.bear_case;
-        const actualPct = entry > 0 ? ((livePrice - entry) / entry) * 100 : 0;
-        const expectedPct = entry > 0 ? ((target - entry) / entry) * 100 : 0;
-        const isShort = snap.stance.toUpperCase() === 'SHORT' || snap.stance.toUpperCase() === 'BEARISH' || target < entry;
+    return res.json(await buildTrackerLiveResponse(snapshots, false));
+  } catch (err) {
+    return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška u Trackeru' });
+  }
+});
 
-        let status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK' = 'ON_TRACK';
-        if (isShort) {
-          if (livePrice <= target && target > 0) status = 'TARGET_HIT';
-          else if (livePrice >= stop && stop > 0) status = 'STOP_HIT';
-          else if (livePrice <= entry) status = 'ON_TRACK';
-          else status = 'OFF_TRACK';
-        } else {
-          if (livePrice >= target && target > 0) status = 'TARGET_HIT';
-          else if (livePrice <= stop && stop > 0) status = 'STOP_HIT';
-          else if (livePrice >= entry) status = 'ON_TRACK';
-          else status = 'OFF_TRACK';
-        }
-
-        const directedReturnPct = isShort ? -actualPct : actualPct;
-        return {
-          ...snap,
-          live_price: livePrice,
-          actual_change_pct: Number(actualPct.toFixed(2)),
-          directed_return_pct: Number(directedReturnPct.toFixed(2)),
-          expected_change_pct: Number(expectedPct.toFixed(2)),
-          status,
-        };
-      })
-    );
-
-    const total = enriched.length;
-    const onTrackCount = enriched.filter(
-      (i) => i.status === 'TARGET_HIT' || i.status === 'ON_TRACK'
-    ).length;
-    const targetHits = enriched.filter((i) => i.status === 'TARGET_HIT').length;
-    const winRatePct = total > 0 ? Math.round((onTrackCount / total) * 100) : 0;
-    const avgReturnPct =
-      total > 0
-        ? Number((enriched.reduce((s, i) => s + i.directed_return_pct, 0) / total).toFixed(2))
-        : 0;
-
-    return res.json({
-      items: enriched,
-      summary: {
-        total,
-        on_track_count: onTrackCount,
-        target_hits: targetHits,
-        win_rate_pct: winRatePct,
-        avg_return_pct: avgReturnPct,
-      },
-      storage: getStorageInfo(),
-    });
+apiRouter.post('/tracker/live', async (req, res) => {
+  try {
+    const storage = getStorageInfo();
+    if (!storage.persistent && Array.isArray(req.body?.snapshots)) {
+      ForecastTrackerService.restoreSnapshots(req.body.snapshots);
+    }
+    const snapshots = ForecastTrackerService.getTrackedAssets();
+    return res.json(await buildTrackerLiveResponse(snapshots, Boolean(req.body?.force)));
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška u Trackeru' });
   }
@@ -452,7 +487,8 @@ apiRouter.post('/tracker', (req, res) => {
 
 apiRouter.delete('/tracker/:snapshotId', (req, res) => {
   const id = Number.parseInt(req.params.snapshotId, 10);
-  const ok = ForecastTrackerService.removeTrackedAsset(id);
+  const assetId = req.query.asset_id ? String(req.query.asset_id).trim() : undefined;
+  const ok = ForecastTrackerService.removeTrackedAsset(id, assetId);
   if (!ok) {
     return res.status(404).json({ detail: 'Zapis nije pronađen u bazi.' });
   }

@@ -14,6 +14,11 @@ import type {
   PricePoint,
   TrackerLiveResponse,
 } from '../types.ts';
+import {
+  getLocalTracked,
+  removeLocalTracked,
+  saveLocalTrackedList,
+} from '../utils/localPersistence.ts';
 
 interface TrackerTabProps {
   onShowToast: (msg: string, isError?: boolean) => void;
@@ -41,17 +46,23 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  async function loadTracker() {
+  async function loadTracker(force = false) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/tracker/live');
+      const localSnapshots = getLocalTracked();
+      const res = await fetch('/api/tracker/live', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ snapshots: localSnapshots, force }),
+      });
       if (!res.ok) {
         setError('Greška pri učitavanju praćenih pozicija.');
         return;
       }
       const payload = (await res.json()) as TrackerLiveResponse;
       setData(payload);
+      saveLocalTrackedList(payload.items || []);
 
       const histEntries = await Promise.all(
         (payload.items || []).map(async (it) => {
@@ -83,10 +94,14 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
     void loadTracker();
   }, []);
 
-  async function handleDelete(id: number) {
+  async function handleDelete(id: number, assetId: string) {
+    removeLocalTracked(id, assetId);
     try {
-      const res = await fetch(`/api/tracker/${id}`, { method: 'DELETE' });
-      if (res.ok) {
+      const res = await fetch(
+        `/api/tracker/${id}?asset_id=${encodeURIComponent(assetId)}`,
+        { method: 'DELETE' }
+      );
+      if (res.ok || res.status === 404) {
         onShowToast('Pozicija uklonjena iz Trackera.');
         onTrackedChange();
         await loadTracker();
@@ -122,7 +137,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
           )}
           <button
             type="button"
-            onClick={() => void loadTracker()}
+            onClick={() => void loadTracker(true)}
             disabled={loading}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs font-medium text-slate-200 transition-colors"
           >
@@ -138,7 +153,9 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
           <div className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08]">
             <div className="text-[11px] text-slate-400">Praćene pozicije</div>
             <div className="text-lg font-bold text-white font-mono mt-0.5">{summary.total}</div>
-            <div className="text-[11px] text-slate-500">Sačuvano u SQLite</div>
+            <div className="text-[11px] text-slate-500">
+              {storage?.persistent === false ? 'Sačuvano lokalno + sesija' : 'Sačuvano u SQLite'}
+            </div>
           </div>
           <div className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08]">
             <div className="text-[11px] text-slate-400">Tačnost smera (Win-Rate)</div>
@@ -172,7 +189,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
         </div>
       )}
 
-      {loading && (
+      {loading && !data && (
         <div className="flex justify-center py-12">
           <div className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
         </div>
@@ -254,7 +271,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDelete(item.id)}
+                  onClick={() => void handleDelete(item.id, item.asset_id)}
                   title="Ukloni iz Trackera"
                   className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-white/[0.05] transition-colors shrink-0"
                 >
