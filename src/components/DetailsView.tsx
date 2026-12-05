@@ -1,0 +1,588 @@
+import { useEffect, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  ChevronRight,
+  Coins,
+  ExternalLink,
+  Lightbulb,
+  Newspaper,
+  Plus,
+  Sparkles,
+  TrendingUp,
+} from 'lucide-react';
+import { PriceChart } from './PriceChart.tsx';
+import type {
+  AIAnalysisResult,
+  AssetTelemetry,
+  MarketAsset,
+  PricePoint,
+} from '../types.ts';
+
+interface DetailsViewProps {
+  asset: MarketAsset;
+  onBack: () => void;
+  onShowToast: (msg: string, isError?: boolean) => void;
+  onTrackedChange: () => void;
+  onAskExplore: (prompt: string) => void;
+}
+
+type DetailTab = 'overview' | 'indicators' | 'news';
+
+const ASSET_TYPE_LABELS: Record<string, string> = {
+  crypto: 'CRYPTO',
+  stock: 'STOCK',
+  index: 'INDEX',
+  commodity: 'FUTURES',
+};
+
+function fmtPrice(v: number): string {
+  return `$${v.toLocaleString('en-US', {
+    minimumFractionDigits: v > 0 && v < 1 ? 4 : 2,
+    maximumFractionDigits: v > 0 && v < 1 ? 4 : 2,
+  })}`;
+}
+
+export function DetailsView({
+  asset,
+  onBack,
+  onShowToast,
+  onTrackedChange,
+  onAskExplore,
+}: DetailsViewProps) {
+  const [chartDays, setChartDays] = useState<7 | 30 | 90>(30);
+  const [history, setHistory] = useState<PricePoint[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+
+  const [loading, setLoading] = useState(true);
+  const [analysis, setAnalysis] = useState<AIAnalysisResult | null>(null);
+  const [telemetry, setTelemetry] = useState<AssetTelemetry | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tracking, setTracking] = useState(false);
+  const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
+
+  const ticker = (asset.ticker || 'UNK').toUpperCase();
+  const assetId = asset.id || asset.name.toLowerCase();
+  const assetType = asset.asset_type || 'crypto';
+  const currentPrice = asset.current_price || 0;
+  const change = asset.change_24h || 0;
+  const isPositive = change >= 0;
+
+  // Load chart history whenever timeframe or asset changes
+  useEffect(() => {
+    let cancelled = false;
+    setHistoryLoading(true);
+    fetch(
+      `/api/asset/${encodeURIComponent(assetId)}/history?days=${chartDays}&asset_type=${encodeURIComponent(
+        assetType
+      )}`
+    )
+      .then((r) => (r.ok ? r.json() : []))
+      .then((pts) => {
+        if (!cancelled && Array.isArray(pts)) setHistory(pts);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [assetId, assetType, chartDays]);
+
+  // Load AI analysis + structured telemetry
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoading(true);
+      setError(null);
+      setActiveSubTab('overview');
+      try {
+        const [histRes, telRes] = await Promise.all([
+          fetch(
+            `/api/asset/${encodeURIComponent(assetId)}/history?days=30&asset_type=${encodeURIComponent(
+              assetType
+            )}`
+          ),
+          fetch(
+            `/api/asset/${encodeURIComponent(assetId)}/telemetry?asset_type=${encodeURIComponent(
+              assetType
+            )}&name=${encodeURIComponent(asset.name)}&ticker=${encodeURIComponent(ticker)}`
+          ),
+        ]);
+
+        let hist30: PricePoint[] = [];
+        if (histRes.ok) hist30 = (await histRes.json()) as PricePoint[];
+        if (!cancelled && telRes.ok) {
+          setTelemetry((await telRes.json()) as AssetTelemetry);
+        }
+
+        const aiRes = await fetch('/api/ai/analysis', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            asset_name: asset.name || 'Nepoznato',
+            ticker,
+            asset_type: assetType,
+            current_price: currentPrice,
+            change_24h: change,
+            history: hist30,
+          }),
+        });
+
+        if (cancelled) return;
+        if (!aiRes.ok) {
+          const errBody = await aiRes.json().catch(() => ({}));
+          setError(errBody.detail || 'Analiza trenutno nije dostupna');
+        } else {
+          setAnalysis((await aiRes.json()) as AIAnalysisResult);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Neočekivana greška');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [assetId, asset.name, assetType, ticker, currentPrice, change]);
+
+  const saneForecast = (val: unknown, fallback: number) => {
+    const v = Number(val || 0);
+    if (currentPrice > 0 && (v < currentPrice * 0.5 || v > currentPrice * 2.0)) {
+      return fallback;
+    }
+    return v > 0 ? v : fallback;
+  };
+
+  const forecast = analysis?.forecast || {};
+  const expPrice = saneForecast(forecast.expected, Number((currentPrice * 1.03).toFixed(2)));
+  const bullPrice = saneForecast(forecast.bull, Number((currentPrice * 1.1).toFixed(2)));
+  const bearPrice = saneForecast(forecast.bear, Number((currentPrice * 0.92).toFixed(2)));
+
+  async function handleTrack() {
+    setTracking(true);
+    try {
+      const payload = {
+        asset_id: assetId,
+        asset_name: asset.name || 'Nepoznato',
+        ticker,
+        asset_type: assetType,
+        current_price: currentPrice,
+        expected_price_7d: expPrice,
+        bull_case: bullPrice,
+        bear_case: bearPrice,
+        model_confidence: Number(forecast.confidence || 65),
+      };
+      const res = await fetch('/api/tracker', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        onShowToast(`${asset.name} je uspešno dodat u Tracker!`);
+        onTrackedChange();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        onShowToast(err.detail || 'Instrument je već u Trackeru.', true);
+      }
+    } catch (err) {
+      onShowToast(`Mrežna greška: ${err instanceof Error ? err.message : String(err)}`, true);
+    } finally {
+      setTracking(false);
+    }
+  }
+
+  const stanceVal = (analysis?.stance || 'NEUTRAL').toUpperCase();
+  const stanceColor = stanceVal.includes('BULL')
+    ? 'text-green-400'
+    : stanceVal.includes('BEAR')
+      ? 'text-red-400'
+      : 'text-slate-300';
+
+  const recVal = (analysis?.recommendation || 'HOLD').toUpperCase();
+  const recColor = recVal.includes('BUY')
+    ? 'text-green-400 bg-green-400/10 border-green-400/20'
+    : recVal.includes('SELL')
+      ? 'text-red-400 bg-red-400/10 border-red-400/20'
+      : 'text-amber-400 bg-amber-400/10 border-amber-400/20';
+
+  const ind = telemetry?.indicators || {};
+  const rsi = typeof ind.RSI_14 === 'number' ? ind.RSI_14 : null;
+  const sma20 = typeof ind.SMA_20 === 'number' ? ind.SMA_20 : null;
+  const ema20 = typeof ind.EMA_20 === 'number' ? ind.EMA_20 : null;
+  const macd = typeof ind.MACD === 'number' ? ind.MACD : null;
+  const macdSig = typeof ind.MACD_signal === 'number' ? ind.MACD_signal : null;
+  const bbUp = typeof ind.BB_upper === 'number' ? ind.BB_upper : null;
+  const bbLow = typeof ind.BB_lower === 'number' ? ind.BB_lower : null;
+  const stochK = typeof ind.Stochastic_K === 'number' ? ind.Stochastic_K : null;
+  const willR = typeof ind.Williams_R === 'number' ? ind.Williams_R : null;
+
+  return (
+    <div className="space-y-4 pb-8">
+      {/* Daily Move Banner (Google Finance concept) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
+        <div className="flex items-center gap-2 text-xs text-slate-200 min-w-0">
+          <Sparkles className="w-4 h-4 text-blue-400 shrink-0" />
+          <span className="truncate">
+            Zašto se cena za <strong className="text-white">{ticker}</strong> pomerila{' '}
+            <span className={isPositive ? 'text-green-400 font-semibold' : 'text-red-400 font-semibold'}>
+              {isPositive ? '+' : ''}
+              {change.toFixed(2)}%
+            </span>
+            ?
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onAskExplore(
+              `Zašto se cena za ${asset.name} (${ticker}) pomerila ${isPositive ? '+' : ''}${change.toFixed(
+                2
+              )}% danas? Analiziraj vesti i tehničke nivoe.`
+            )
+          }
+          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0 transition-colors"
+        >
+          <span>Istraži detaljnije</span>
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Breadcrumb + Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1 hover:text-white transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Početna</span>
+            </button>
+            <span>/</span>
+            <span className="font-mono text-slate-300">
+              {ticker} · {ASSET_TYPE_LABELS[assetType] || assetType.toUpperCase()}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {asset.icon && asset.icon.startsWith('http') ? (
+              <img src={asset.icon} alt={asset.name} className="w-8 h-8 rounded-full shrink-0" />
+            ) : (
+              <div className="w-8 h-8 rounded-full bg-blue-500/15 text-blue-300 flex items-center justify-center shrink-0">
+                <Coins className="w-4 h-4" />
+              </div>
+            )}
+            <h1 className="text-2xl font-bold text-white truncate">{asset.name || ticker}</h1>
+          </div>
+
+          <div className="flex items-baseline gap-3 pt-0.5">
+            <span className="text-3xl font-bold text-white font-mono tabular-nums">
+              {fmtPrice(currentPrice)}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-md text-xs font-semibold tabular-nums ${
+                isPositive ? 'text-green-400 bg-green-400/10' : 'text-red-400 bg-red-400/10'
+              }`}
+            >
+              {isPositive ? '+' : ''}
+              {change.toFixed(2)}% (24h)
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={tracking}
+          onClick={handleTrack}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Zaprati u Trackeru</span>
+        </button>
+      </div>
+
+      {/* Interactive Price Chart */}
+      <PriceChart
+        points={history}
+        days={chartDays}
+        onChangeDays={setChartDays}
+        loading={historyLoading}
+      />
+
+      {/* Sub-navigation Tabs */}
+      <div className="border-b border-white/[0.08] flex items-center gap-6">
+        {(
+          [
+            { key: 'overview', label: 'Pregled' },
+            { key: 'indicators', label: 'Indikatori & L2' },
+            { key: 'news', label: 'Vesti & Polymarket' },
+          ] as const
+        ).map(({ key, label }) => {
+          const active = activeSubTab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveSubTab(key)}
+              className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                active
+                  ? 'border-blue-400 text-blue-300'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Sub-Tab 1: Pregled */}
+      {activeSubTab === 'overview' && (
+        <div className="space-y-3">
+          {loading && (
+            <div className="flex flex-col items-center justify-center py-10 space-y-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
+              <div className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs text-slate-400">Kvantitativna sinteza u toku...</p>
+            </div>
+          )}
+
+          {!loading && error && (
+            <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-400">
+              Greška: {error}
+            </div>
+          )}
+
+          {!loading && !error && analysis && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {/* Stance & Summary */}
+              <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400 font-medium">Tržišni stav (Stance)</span>
+                  <span className={`font-bold ${stanceColor}`}>{stanceVal}</span>
+                </div>
+                <div className="h-px bg-white/[0.07]" />
+                <p className="text-xs text-slate-300 leading-relaxed">{analysis.summary || ''}</p>
+                <div className="pt-1 flex items-center justify-between text-xs border-t border-white/[0.06]">
+                  <div>
+                    <span className="text-slate-400 mr-2">Preporuka:</span>
+                    <span className={`inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${recColor}`}>
+                      {recVal}
+                    </span>
+                  </div>
+                  <div className="text-slate-400">
+                    Rizik:{' '}
+                    <span className="text-slate-200 font-semibold capitalize">
+                      {(analysis.risk_level || 'Medium').toLowerCase()}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 7D Forecast */}
+              <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                    <TrendingUp className="w-4 h-4 text-blue-400" />
+                    <span>7D Projekcija cene</span>
+                  </div>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    Pouzdanost {Number(forecast.confidence || 65)}%
+                  </span>
+                </div>
+                <div className="h-px bg-white/[0.07]" />
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs text-slate-400">Očekivana cena (7D)</span>
+                  <span className="text-2xl font-bold text-white font-mono tabular-nums">
+                    {fmtPrice(expPrice)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
+                    <div className="text-[10px] font-semibold text-green-400 uppercase">Bull scenario</div>
+                    <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
+                      {fmtPrice(bullPrice)}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
+                    <div className="text-[10px] font-semibold text-red-400 uppercase">Bear scenario</div>
+                    <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
+                      {fmtPrice(bearPrice)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Catalysts */}
+              <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <Lightbulb className="w-4 h-4 text-amber-400" />
+                  <span>Ključni katalizatori</span>
+                </div>
+                <div className="h-px bg-white/[0.07]" />
+                <ul className="space-y-1.5">
+                  {(analysis.catalysts || []).map((cat, idx) => (
+                    <li key={idx} className="flex items-start gap-2 text-xs text-slate-300 leading-relaxed">
+                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 mt-1.5 shrink-0" />
+                      <span>{cat}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sub-Tab 2: Indikatori & L2 */}
+      {activeSubTab === 'indicators' && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            {[
+              {
+                label: 'RSI (14)',
+                val: rsi !== null ? rsi.toFixed(2) : 'N/A',
+                hint:
+                  rsi === null
+                    ? 'Nedovoljno podataka'
+                    : rsi > 70
+                      ? 'Prekupljeno (>70)'
+                      : rsi < 30
+                        ? 'Preprodato (<30)'
+                        : 'Neutralna zona',
+              },
+              {
+                label: 'SMA (20)',
+                val: sma20 !== null ? fmtPrice(sma20) : 'N/A',
+                hint:
+                  sma20 === null
+                    ? 'N/A'
+                    : currentPrice >= sma20
+                      ? 'Cena iznad proseka'
+                      : 'Cena ispod proseka',
+              },
+              {
+                label: 'EMA (20)',
+                val: ema20 !== null ? fmtPrice(ema20) : 'N/A',
+                hint: 'Eksponencijalni prosek',
+              },
+              {
+                label: 'MACD',
+                val: macd !== null ? macd.toFixed(3) : 'N/A',
+                hint: macdSig !== null ? `Signal: ${macdSig.toFixed(3)}` : 'Momentum linija',
+              },
+              {
+                label: 'Bollinger opseg',
+                val: bbLow !== null && bbUp !== null ? `${fmtPrice(bbLow)} – ${fmtPrice(bbUp)}` : 'N/A',
+                hint: 'Podrška / Otpor (2σ)',
+              },
+              {
+                label: 'Stochastic K / Williams %R',
+                val:
+                  stochK !== null && willR !== null
+                    ? `${stochK.toFixed(1)} / ${willR.toFixed(1)}`
+                    : 'N/A',
+                hint: 'Kratkoročni oscilator',
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08] space-y-1"
+              >
+                <div className="text-[11px] text-slate-400">{item.label}</div>
+                <div className="text-sm font-bold text-white font-mono tabular-nums truncate">
+                  {item.val}
+                </div>
+                <div className="text-[11px] text-slate-500">{item.hint}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <Activity className="w-4 h-4 text-emerald-400" />
+              <span>Binance L2 Order Book (Support / Resistance zidovi)</span>
+            </div>
+            <p className="text-xs text-slate-300 font-mono leading-relaxed">
+              {telemetry?.order_book || 'Učitavanje L2 dubine...'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Sub-Tab 3: Vesti & Polymarket */}
+      {activeSubTab === 'news' && (
+        <div className="space-y-3">
+          <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <Newspaper className="w-4 h-4 text-blue-400" />
+                <span>Najnovije vesti i medijski sentiment</span>
+              </div>
+              <span className="text-xs font-semibold text-slate-300">
+                Sentiment: {telemetry?.sentiment_category || analysis?.news_sentiment?.score || 'NEUTRAL'}
+              </span>
+            </div>
+
+            <div className="divide-y divide-white/[0.06]">
+              {(telemetry?.headlines || []).map((h, idx) => (
+                <div key={idx} className="py-2.5 first:pt-1 last:pb-0 flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    {h.link ? (
+                      <a
+                        href={h.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs font-medium text-slate-200 hover:text-blue-300 transition-colors inline-flex items-start gap-1.5"
+                      >
+                        <span>{h.text}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0 mt-0.5 text-slate-500" />
+                      </a>
+                    ) : (
+                      <div className="text-xs text-slate-300">{h.text}</div>
+                    )}
+                    <div className="text-[11px] text-slate-500">
+                      {h.source || 'RSS'} · {h.sentiment.toUpperCase()}
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {(!telemetry?.headlines || telemetry.headlines.length === 0) && (
+                <p className="text-xs text-slate-500 py-2">Trenutno nema dostupnih vesti.</p>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+            <div className="text-xs font-semibold text-white">Polymarket predikcije</div>
+            {telemetry?.polymarket && telemetry.polymarket.length > 0 ? (
+              <div className="space-y-2">
+                {telemetry.polymarket.map((pm, idx) => (
+                  <div
+                    key={idx}
+                    className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="text-xs text-slate-200">{pm.question}</span>
+                    <span className="text-xs font-mono font-semibold text-blue-300 tabular-nums">
+                      {pm.odds}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Nema aktivnih finansijskih Polymarket opklada za ovaj instrument.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
