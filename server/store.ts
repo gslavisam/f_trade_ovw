@@ -96,6 +96,17 @@ function initDatabase(): { db: DatabaseSync | null; dbPath: string; persistent: 
         ai_provider TEXT NOT NULL DEFAULT 'quantitative-engine',
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS watchlist_instruments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        asset_id TEXT NOT NULL,
+        asset_name TEXT NOT NULL,
+        ticker TEXT NOT NULL,
+        asset_type TEXT NOT NULL DEFAULT 'stock',
+        icon TEXT NOT NULL DEFAULT '',
+        added_at TEXT NOT NULL,
+        UNIQUE(asset_id, asset_type)
+      );
     `);
 
     // Ensure newer columns exist on pre-existing tables
@@ -447,5 +458,133 @@ export const AssetIndicatorCacheService = {
       cachedAt: now,
       expiresAt: now + 4 * 60 * 60 * 1000,
     });
+  },
+};
+
+export interface WatchlistItem {
+  id: number;
+  asset_id: string;
+  asset_name: string;
+  ticker: string;
+  asset_type: string;
+  icon: string;
+  added_at: string;
+}
+
+let nextWatchlistId = 1;
+const memoryWatchlist: WatchlistItem[] = [];
+let watchlistRevision = 1;
+
+export const WatchlistService = {
+  getRevision(): number {
+    return watchlistRevision;
+  },
+
+  getAll(assetType?: string): WatchlistItem[] {
+    const db = sqliteState.db;
+    const normType = assetType ? assetType.toLowerCase() : null;
+    if (db) {
+      if (normType) {
+        return db
+          .prepare('SELECT * FROM watchlist_instruments WHERE LOWER(asset_type) = ? ORDER BY id DESC')
+          .all(normType) as unknown as WatchlistItem[];
+      }
+      return db
+        .prepare('SELECT * FROM watchlist_instruments ORDER BY id DESC')
+        .all() as unknown as WatchlistItem[];
+    }
+    return normType
+      ? memoryWatchlist.filter((w) => w.asset_type.toLowerCase() === normType)
+      : [...memoryWatchlist];
+  },
+
+  add(params: {
+    asset_id: string;
+    asset_name: string;
+    ticker: string;
+    asset_type: string;
+    icon?: string;
+  }): { success?: boolean; item?: WatchlistItem; error?: string } {
+    const assetId = String(params.asset_id || '').trim();
+    const assetType = String(params.asset_type || 'stock').trim().toLowerCase();
+    const ticker = String(params.ticker || assetId).trim().toUpperCase();
+    const assetName = String(params.asset_name || ticker).trim();
+    const icon = String(params.icon || '').trim();
+    if (!assetId) return { error: 'Nedostaje ID instrumenta.' };
+
+    const addedAt = formatTimestamp(new Date());
+    const db = sqliteState.db;
+
+    if (db) {
+      const existing = db
+        .prepare(
+          'SELECT * FROM watchlist_instruments WHERE LOWER(asset_id) = LOWER(?) AND LOWER(asset_type) = ? LIMIT 1'
+        )
+        .get(assetId, assetType) as unknown as WatchlistItem | undefined;
+      if (existing) {
+        return { error: 'Instrument je već dodat u ovu kategoriju.' };
+      }
+      const info = db
+        .prepare(
+          'INSERT INTO watchlist_instruments (asset_id, asset_name, ticker, asset_type, icon, added_at) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(assetId, assetName, ticker, assetType, icon, addedAt);
+      watchlistRevision += 1;
+      return {
+        success: true,
+        item: {
+          id: Number(info.lastInsertRowid),
+          asset_id: assetId,
+          asset_name: assetName,
+          ticker,
+          asset_type: assetType,
+          icon,
+          added_at: addedAt,
+        },
+      };
+    }
+
+    const exists = memoryWatchlist.find(
+      (w) => w.asset_id.toLowerCase() === assetId.toLowerCase() && w.asset_type === assetType
+    );
+    if (exists) {
+      return { error: 'Instrument je već dodat u ovu kategoriju.' };
+    }
+    const item: WatchlistItem = {
+      id: nextWatchlistId++,
+      asset_id: assetId,
+      asset_name: assetName,
+      ticker,
+      asset_type: assetType,
+      icon,
+      added_at: addedAt,
+    };
+    memoryWatchlist.unshift(item);
+    watchlistRevision += 1;
+    return { success: true, item };
+  },
+
+  remove(assetId: string, assetType: string): boolean {
+    const normType = String(assetType || '').toLowerCase();
+    const db = sqliteState.db;
+    if (db) {
+      const info = db
+        .prepare('DELETE FROM watchlist_instruments WHERE LOWER(asset_id) = LOWER(?) AND LOWER(asset_type) = ?')
+        .run(assetId, normType);
+      if (Number(info.changes) > 0) {
+        watchlistRevision += 1;
+        return true;
+      }
+      return false;
+    }
+    const idx = memoryWatchlist.findIndex(
+      (w) => w.asset_id.toLowerCase() === assetId.toLowerCase() && w.asset_type === normType
+    );
+    if (idx >= 0) {
+      memoryWatchlist.splice(idx, 1);
+      watchlistRevision += 1;
+      return true;
+    }
+    return false;
   },
 };

@@ -7,16 +7,21 @@ import {
   Gauge,
   LineChart,
   PieChart,
+  Plus,
   Search,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import type { AssetType, GlobalMarketResponse, MarketAsset, StatCard } from '../types.ts';
 
 interface DashboardTabProps {
   selectedAssetType: AssetType;
+  watchlistRefreshKey: number;
   onChangeAssetType: (type: AssetType) => void;
   onSelectAsset: (asset: MarketAsset) => void;
   onContextUpdate: (firstAsset?: MarketAsset) => void;
+  onOpenPicker: () => void;
+  onWatchlistChanged: (msg?: string) => void;
 }
 
 const COLOR_MAP: Record<string, string> = {
@@ -84,15 +89,19 @@ const SECTION_TITLES: Record<AssetType, string> = {
 
 export function DashboardTab({
   selectedAssetType,
+  watchlistRefreshKey,
   onChangeAssetType,
   onSelectAsset,
   onContextUpdate,
+  onOpenPicker,
+  onWatchlistChanged,
 }: DashboardTabProps) {
   const [cards, setCards] = useState<StatCard[]>([]);
   const [assets, setAssets] = useState<MarketAsset[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
+  const [removingKey, setRemovingKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,7 +141,30 @@ export function DashboardTab({
     return () => {
       cancelled = true;
     };
-  }, [selectedAssetType]);
+  }, [selectedAssetType, watchlistRefreshKey]);
+
+  async function handleRemoveCustom(
+    e: React.MouseEvent,
+    asset: MarketAsset
+  ) {
+    e.stopPropagation();
+    const assetType = String(asset.asset_type || selectedAssetType);
+    const key = `${assetType}:${asset.id}`;
+    setRemovingKey(key);
+    try {
+      const res = await fetch(
+        `/api/watchlist?asset_id=${encodeURIComponent(asset.id)}&asset_type=${encodeURIComponent(assetType)}`,
+        { method: 'DELETE' }
+      );
+      if (res.ok) {
+        onWatchlistChanged(`${asset.ticker} uklonjen iz liste.`);
+      }
+    } catch {
+      onWatchlistChanged('Greška pri uklanjanju instrumenta.');
+    } finally {
+      setRemovingKey(null);
+    }
+  }
 
   const filteredAssets = filterQuery.trim()
     ? assets.filter(
@@ -216,15 +248,25 @@ export function DashboardTab({
           <h2 className="text-sm font-bold text-white">
             {SECTION_TITLES[selectedAssetType] || 'Instrumenti'}
           </h2>
-          <div className="relative w-full sm:w-56">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={filterQuery}
-              onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder="Filtriraj listu..."
-              className="w-full bg-[#0d1016] border border-white/[0.08] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
-            />
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-52">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Filtriraj listu..."
+                className="w-full bg-[#0d1016] border border-white/[0.08] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={onOpenPicker}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-500/15 text-blue-300 border border-blue-400/30 hover:bg-blue-500/25 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Dodaj instrument</span>
+            </button>
           </div>
         </div>
 
@@ -274,7 +316,14 @@ export function DashboardTab({
                           </div>
                         )}
                         <div className="min-w-0">
-                          <div className="text-sm font-semibold text-white truncate">{a.name}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sm font-semibold text-white truncate">{a.name}</span>
+                            {a.is_custom && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/15 text-blue-300 shrink-0">
+                                Dodat
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] font-mono text-slate-400">
                             {a.ticker || 'UNK'} · {(a.asset_type || selectedAssetType).toUpperCase()}
                           </div>
@@ -294,16 +343,30 @@ export function DashboardTab({
                       })}
                     </td>
                     <td className="py-2.5 px-4 text-right tabular-nums">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded text-xs font-semibold ${
-                          isPositive
-                            ? 'text-green-400 bg-green-400/10'
-                            : 'text-red-400 bg-red-400/10'
-                        }`}
-                      >
-                        {isPositive ? '+' : ''}
-                        {change.toFixed(2)}%
-                      </span>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-xs font-semibold ${
+                            isPositive
+                              ? 'text-green-400 bg-green-400/10'
+                              : 'text-red-400 bg-red-400/10'
+                          }`}
+                        >
+                          {isPositive ? '+' : ''}
+                          {change.toFixed(2)}%
+                        </span>
+                        {a.is_custom && (
+                          <button
+                            type="button"
+                            disabled={removingKey === `${a.asset_type || selectedAssetType}:${a.id}`}
+                            onClick={(e) => void handleRemoveCustom(e, a)}
+                            title="Ukloni dodat instrument"
+                            aria-label={`Ukloni ${a.ticker}`}
+                            className="p-1 rounded text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-40"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

@@ -5,6 +5,7 @@ import {
   AIServiceProvider,
   FinancialAgentService,
   MultiAssetDataProvider,
+  type MarketAssetItem,
 } from './externalApis.ts';
 import {
   ForecastTrackerService,
@@ -12,6 +13,7 @@ import {
   MarketAnalysisService,
   NewsAndSentimentService,
   PriceHistoryCacheService,
+  WatchlistService,
 } from './store.ts';
 
 export const apiRouter = express.Router();
@@ -50,31 +52,141 @@ apiRouter.get('/market/top', async (req, res) => {
   try {
     const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
     const limit = Number.parseInt(String(req.query.limit || '10'), 10) || 10;
-    const cacheKey = `top_assets_${assetType}_${limit}`;
+    const rev = WatchlistService.getRevision();
+    const cacheKey = `top_assets_${assetType}_${limit}_v${rev}`;
     const cached = marketCache.get(cacheKey);
     if (cached) {
       return res.json(cached);
     }
 
-    const data = await MultiAssetDataProvider.getTopAssets(assetType, limit);
-    if (data && data.length > 0) {
-      marketCache.set(cacheKey, data, 60);
+    const baseData = await MultiAssetDataProvider.getTopAssets(assetType, limit);
+    const customRows = WatchlistService.getAll(assetType);
+
+    if (customRows.length === 0) {
+      if (baseData && baseData.length > 0) {
+        marketCache.set(cacheKey, baseData, 60);
+      }
+      return res.json(baseData);
     }
-    return res.json(data);
+
+    const customLookup = new Set(customRows.map((r) => r.asset_id.toLowerCase()));
+    const markedBase: MarketAssetItem[] = baseData.map((item) =>
+      customLookup.has(item.id.toLowerCase()) ? { ...item, is_custom: true } : item
+    );
+    const baseIds = new Set(baseData.map((item) => item.id.toLowerCase()));
+    const missingCustom = customRows.filter((row) => !baseIds.has(row.asset_id.toLowerCase()));
+
+    const extraItems: MarketAssetItem[] = await Promise.all(
+      missingCustom.map(async (row) => {
+        try {
+          const det = await MultiAssetDataProvider.getAssetDetails(row.asset_id, row.asset_type);
+          if (det) {
+            return {
+              ...det,
+              name: det.name || row.asset_name,
+              ticker: det.ticker || row.ticker,
+              icon: det.icon || row.icon || '',
+              is_custom: true,
+            };
+          }
+        } catch {
+          // fallback below
+        }
+        return {
+          id: row.asset_id,
+          name: row.asset_name,
+          ticker: row.ticker,
+          current_price: 0,
+          market_cap: 0,
+          volume_24h: 0,
+          change_24h: 0,
+          icon: row.icon || '',
+          asset_type: row.asset_type,
+          is_custom: true,
+        };
+      })
+    );
+
+    const combined = [...extraItems, ...markedBase];
+    if (combined.length > 0) {
+      marketCache.set(cacheKey, combined, 60);
+    }
+    return res.json(combined);
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška na serveru' });
   }
+});
+
+apiRouter.get('/market/discover', async (req, res) => {
+  try {
+    const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
+    const rawMode = String(req.query.mode || 'trending').toLowerCase();
+    const mode = (
+      rawMode === 'most_traded' || rawMode === 'movers' ? rawMode : 'trending'
+    ) as 'trending' | 'most_traded' | 'movers';
+
+    const cacheKey = `discover_${assetType}_${mode}`;
+    const cached = marketCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
+    const data = await MultiAssetDataProvider.getDiscoveryAssets(assetType, mode);
+    if (data && data.length > 0) {
+      marketCache.set(cacheKey, data, 120);
+    }
+    return res.json(data);
+  } catch (err) {
+    return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška pri otkrivanju tržišta' });
+  }
+});
+
+apiRouter.get('/watchlist', (req, res) => {
+  const assetType = req.query.asset_type ? String(req.query.asset_type).toLowerCase() : undefined;
+  return res.json(WatchlistService.getAll(assetType));
+});
+
+apiRouter.post('/watchlist', (req, res) => {
+  const { asset_id, asset_name, ticker, asset_type = 'stock', icon = '' } = req.body || {};
+  const result = WatchlistService.add({
+    asset_id: String(asset_id || ''),
+    asset_name: String(asset_name || ticker || asset_id || ''),
+    ticker: String(ticker || asset_id || ''),
+    asset_type: String(asset_type || 'stock'),
+    icon: String(icon || ''),
+  });
+
+  if (result.error) {
+    return res.status(400).json({ detail: result.error });
+  }
+  return res.json({ success: true, item: result.item });
+});
+
+apiRouter.delete('/watchlist', (req, res) => {
+  const assetId = String(req.query.asset_id || req.body?.asset_id || '').trim();
+  const assetType = String(req.query.asset_type || req.body?.asset_type || '').trim();
+  if (!assetId || !assetType) {
+    return res.status(400).json({ detail: 'Potrebni su asset_id i asset_type.' });
+  }
+  const ok = WatchlistService.remove(assetId, assetType);
+  if (!ok) {
+    return res.status(404).json({ detail: 'Instrument nije pronađen u listi.' });
+  }
+  return res.json({ success: true });
 });
 
 apiRouter.get('/asset/search', async (req, res) => {
   try {
     const q = String(req.query.q || '').trim();
     if (!q) return res.json([]);
-    const cacheKey = `search_${q.toLowerCase()}`;
+    const assetTypeFilter = req.query.asset_type
+      ? String(req.query.asset_type).toLowerCase()
+      : undefined;
+    const cacheKey = `search_${assetTypeFilter || 'all'}_${q.toLowerCase()}`;
     const cached = marketCache.get(cacheKey);
     if (cached) return res.json(cached);
 
-    const results = await MultiAssetDataProvider.searchAssets(q);
+    const results = await MultiAssetDataProvider.searchAssets(q, assetTypeFilter);
     marketCache.set(cacheKey, results, 120);
     return res.json(results);
   } catch (err) {

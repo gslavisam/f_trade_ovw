@@ -11,6 +11,7 @@ import {
 import { DashboardTab } from './components/DashboardTab.tsx';
 import { DetailsView } from './components/DetailsView.tsx';
 import { ExplorePanel } from './components/ExplorePanel.tsx';
+import { InstrumentPickerModal } from './components/InstrumentPickerModal.tsx';
 import { ReportsTab } from './components/ReportsTab.tsx';
 import { SidebarWatchlist } from './components/SidebarWatchlist.tsx';
 import { TrackerTab } from './components/TrackerTab.tsx';
@@ -35,6 +36,8 @@ export default function App() {
   });
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
   const [trackerRefreshKey, setTrackerRefreshKey] = useState(0);
+  const [watchlistRefreshKey, setWatchlistRefreshKey] = useState(0);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [promptTrigger, setPromptTrigger] = useState<ExplorePromptTrigger | null>(null);
 
   // Global Search Bar state
@@ -47,6 +50,11 @@ export default function App() {
   function showToast(msg: string, isError = false) {
     setToast({ msg, isError });
     setTimeout(() => setToast(null), 3200);
+  }
+
+  function handleWatchlistChanged(msg?: string) {
+    setWatchlistRefreshKey((k) => k + 1);
+    if (msg) showToast(msg);
   }
 
   function handleSelectAsset(asset: MarketAsset) {
@@ -290,7 +298,9 @@ export default function App() {
           }}
           onSelectAsset={handleSelectAsset}
           onOpenTracker={() => switchTab('tracker')}
+          onOpenPicker={() => setPickerOpen(true)}
           trackerRefreshKey={trackerRefreshKey}
+          watchlistRefreshKey={watchlistRefreshKey}
         />
 
         {/* Center Workspace */}
@@ -309,12 +319,15 @@ export default function App() {
             {activeTab === 'home' && !selectedAsset && (
               <DashboardTab
                 selectedAssetType={selectedAssetType}
+                watchlistRefreshKey={watchlistRefreshKey}
                 onChangeAssetType={(t) => {
                   setSelectedAssetType(t);
                   setDashboardContext((prev) => ({ ...prev, asset_type: t }));
                 }}
                 onSelectAsset={handleSelectAsset}
                 onContextUpdate={handleContextUpdate}
+                onOpenPicker={() => setPickerOpen(true)}
+                onWatchlistChanged={handleWatchlistChanged}
               />
             )}
 
@@ -341,6 +354,18 @@ export default function App() {
         {/* Right Contextual AI Panel ("Istražite") on xl+ desktop */}
         <ExplorePanel selectedAsset={selectedAsset} promptTrigger={promptTrigger} />
       </div>
+
+      {/* Instrument Discovery & Picker Modal */}
+      <InstrumentPickerModal
+        isOpen={pickerOpen}
+        initialAssetType={selectedAssetType}
+        onClose={() => setPickerOpen(false)}
+        onWatchlistChanged={handleWatchlistChanged}
+        onSelectAsset={(asset) => {
+          setPickerOpen(false);
+          handleSelectAsset(asset);
+        }}
+      />
 
       {/* Snackbar Toast */}
       {toast && (

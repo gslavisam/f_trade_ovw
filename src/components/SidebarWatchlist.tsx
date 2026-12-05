@@ -8,7 +8,9 @@ interface SidebarWatchlistProps {
   onChangeAssetType: (t: AssetType) => void;
   onSelectAsset: (asset: MarketAsset) => void;
   onOpenTracker: () => void;
+  onOpenPicker: () => void;
   trackerRefreshKey: number;
+  watchlistRefreshKey: number;
 }
 
 const ASSET_CLASSES: Array<{ key: AssetType; label: string }> = [
@@ -24,7 +26,9 @@ export function SidebarWatchlist({
   onChangeAssetType,
   onSelectAsset,
   onOpenTracker,
+  onOpenPicker,
   trackerRefreshKey,
+  watchlistRefreshKey,
 }: SidebarWatchlistProps) {
   const [tracked, setTracked] = useState<TrackedSnapshot[]>([]);
   const [quickAssets, setQuickAssets] = useState<MarketAsset[]>([]);
@@ -42,7 +46,7 @@ export function SidebarWatchlist({
   useEffect(() => {
     let cancelled = false;
     setLoadingQuick(true);
-    fetch(`/api/market/top?limit=6&asset_type=${selectedAssetType}`)
+    fetch(`/api/market/top?limit=8&asset_type=${selectedAssetType}`)
       .then((r) => (r.ok ? r.json() : []))
       .then((data) => {
         if (!cancelled && Array.isArray(data)) setQuickAssets(data);
@@ -54,7 +58,7 @@ export function SidebarWatchlist({
     return () => {
       cancelled = true;
     };
-  }, [selectedAssetType]);
+  }, [selectedAssetType, watchlistRefreshKey]);
 
   return (
     <aside className="hidden lg:flex lg:flex-col w-[264px] shrink-0 border-r border-white/[0.08] bg-[#10141c] h-[calc(100vh-56px)] sticky top-14 overflow-y-auto">
@@ -138,9 +142,20 @@ export function SidebarWatchlist({
 
       {/* Market Quick Switcher */}
       <div className="p-3.5 space-y-3 flex-1">
-        <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-          <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Tržišta</span>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Tržišta</span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenPicker}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-400 hover:text-blue-300 transition-colors"
+            title="Dodaj instrumente ili istraži trendove"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Dodaj</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-2 gap-1 bg-[#0d1016] p-1 rounded-lg border border-white/[0.06]">

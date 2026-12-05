@@ -104,12 +104,24 @@ function getProviderCandidates(): ProviderCandidate[] {
   const lmModel = (process.env.LMSTUDIO_MODEL || 'local-model').trim();
   const lmKey = (process.env.LMSTUDIO_API_KEY || 'lm-studio').trim();
 
+  const orModelEnv = (process.env.OPENROUTER_MODEL || '').trim();
+  const orDefaultModels = [
+    'baidu/ernie-5.5-flash-preview:free',
+    'nvidia/nemotron-3.5-super-vl:free',
+    'openrouter/free',
+  ];
+  const orModels = orModelEnv
+    ? Array.from(
+        new Set([...orModelEnv.split(',').map((s) => s.trim()).filter(Boolean), ...orDefaultModels])
+      )
+    : orDefaultModels;
+
   const map: Record<string, ProviderCandidate | null> = {
     openrouter: orKey
       ? {
           provider: 'openrouter',
           client: new OpenAI({ apiKey: orKey, baseURL: 'https://openrouter.ai/api/v1' }),
-          models: ['openrouter/free', 'meta-llama/llama-3-8b-instruct:free', 'google/gemma-2-9b-it:free'],
+          models: orModels,
         }
       : null,
     groq: gqKey
@@ -905,6 +917,7 @@ export interface MarketAssetItem {
   change_24h: number;
   icon: string;
   asset_type: string;
+  is_custom?: boolean;
 }
 
 export const CryptoDataProvider = {
@@ -1186,16 +1199,33 @@ const KNOWN_META: Record<string, { name: string; approxMarketCap?: number }> = {
   AMZN: { name: 'Amazon.com, Inc.', approxMarketCap: 2.3e12 },
   GOOG: { name: 'Alphabet Inc.', approxMarketCap: 2.2e12 },
   META: { name: 'Meta Platforms, Inc.', approxMarketCap: 1.5e12 },
+  TSLA: { name: 'Tesla, Inc.', approxMarketCap: 1.1e12 },
+  AVGO: { name: 'Broadcom Inc.', approxMarketCap: 8.5e11 },
+  AMD: { name: 'Advanced Micro Devices, Inc.', approxMarketCap: 2.5e11 },
+  JPM: { name: 'JPMorgan Chase & Co.', approxMarketCap: 6.8e11 },
+  NFLX: { name: 'Netflix, Inc.', approxMarketCap: 3.8e11 },
   '^GSPC': { name: 'S&P 500', approxMarketCap: 49e12 },
   '^IXIC': { name: 'NASDAQ Composite', approxMarketCap: 28e12 },
   '^DJI': { name: 'Dow Jones Industrial Average', approxMarketCap: 16e12 },
+  '^RUT': { name: 'Russell 2000', approxMarketCap: 3.1e12 },
+  '^VIX': { name: 'CBOE Volatility Index (VIX)' },
   '^GDAXI': { name: 'DAX PERFORMANCE-INDEX', approxMarketCap: 2.2e12 },
   '^FTSE': { name: 'FTSE 100', approxMarketCap: 2.8e12 },
+  '^FCHI': { name: 'CAC 40 (Paris)', approxMarketCap: 2.6e12 },
+  '^STOXX50E': { name: 'EURO STOXX 50', approxMarketCap: 4.5e12 },
+  '^N225': { name: 'Nikkei 225 (Tokyo)', approxMarketCap: 6.2e12 },
+  '^HSI': { name: 'Hang Seng Index', approxMarketCap: 3.0e12 },
   'GC=F': { name: 'Gold Futures' },
   'SI=F': { name: 'Silver Futures' },
-  'CL=F': { name: 'Crude Oil Futures' },
+  'PL=F': { name: 'Platinum Futures' },
+  'PA=F': { name: 'Palladium Futures' },
+  'CL=F': { name: 'Crude Oil WTI Futures' },
+  'BZ=F': { name: 'Brent Crude Oil Futures' },
   'NG=F': { name: 'Natural Gas Futures' },
   'HG=F': { name: 'Copper Futures' },
+  'ZW=F': { name: 'Wheat Futures' },
+  'ZC=F': { name: 'Corn Futures' },
+  'KC=F': { name: 'Coffee Futures' },
 };
 
 const STOCK_ICONS: Record<string, string> = {
@@ -1236,6 +1266,11 @@ const DEFAULT_WATCHLIST: Record<string, string[]> = {
   stock: ['NVDA', 'MSFT', 'AAPL', 'AMZN', 'GOOG', 'META'],
   index: ['^GSPC', '^IXIC', '^DJI', '^GDAXI', '^FTSE'],
   commodity: ['GC=F', 'SI=F', 'CL=F', 'NG=F', 'HG=F'],
+};
+
+const DISCOVERY_CATALOG: Record<'index' | 'commodity', string[]> = {
+  index: ['^GSPC', '^IXIC', '^DJI', '^RUT', '^VIX', '^GDAXI', '^FTSE', '^FCHI', '^STOXX50E', '^N225', '^HSI'],
+  commodity: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'PL=F', 'PA=F', 'ZW=F', 'ZC=F', 'KC=F'],
 };
 
 interface YahooChartResponse {
@@ -1630,14 +1665,242 @@ export const MultiAssetDataProvider = {
     return MultiAssetDataProvider._getYahooHistory(resolved.asset_id, days);
   },
 
-  async searchAssets(rawQuery: string): Promise<Array<{ id: string; name: string; ticker: string; asset_type: string; icon: string }>> {
+  async getDiscoveryAssets(
+    assetType = 'crypto',
+    mode: 'trending' | 'most_traded' | 'movers' = 'trending'
+  ): Promise<MarketAssetItem[]> {
+    const normType = (assetType || 'crypto').toLowerCase();
+    const parseCompactStr = (raw?: string | number): number => {
+      if (typeof raw === 'number') return raw;
+      if (!raw) return 0;
+      const cleaned = String(raw).replace(/[^0-9.-]/g, '');
+      return Number(cleaned) || 0;
+    };
+
+    if (normType === 'crypto') {
+      if (mode === 'trending') {
+        const res = await CryptoDataProvider.fetchJson<{
+          coins?: Array<{
+            item?: {
+              id?: string;
+              name?: string;
+              symbol?: string;
+              small?: string;
+              thumb?: string;
+              data?: {
+                price?: number;
+                market_cap?: string;
+                total_volume?: string;
+                price_change_percentage_24h?: { usd?: number };
+              };
+            };
+          }>;
+        }>(`${CryptoDataProvider.COINGECKO_BASE_URL}/search/trending`);
+        const coins = (res?.coins || [])
+          .map((c) => c.item)
+          .filter((it): it is NonNullable<typeof it> => Boolean(it?.id))
+          .slice(0, 12);
+        if (coins.length > 0) {
+          return coins.map((c) => ({
+            id: c.id || '',
+            name: c.name || c.id || '',
+            ticker: (c.symbol || '').toUpperCase(),
+            current_price: Number(c.data?.price || 0),
+            market_cap: parseCompactStr(c.data?.market_cap),
+            volume_24h: parseCompactStr(c.data?.total_volume),
+            change_24h: Number(c.data?.price_change_percentage_24h?.usd || 0),
+            icon: c.small || c.thumb || '🪙',
+            asset_type: 'crypto',
+          }));
+        }
+      }
+
+      if (mode === 'most_traded') {
+        const data = await CryptoDataProvider.fetchJson<
+          Array<{
+            id?: string;
+            name?: string;
+            symbol?: string;
+            current_price?: number;
+            market_cap?: number;
+            total_volume?: number;
+            price_change_percentage_24h?: number;
+            image?: string;
+          }>
+        >(`${CryptoDataProvider.COINGECKO_BASE_URL}/coins/markets`, {
+          vs_currency: 'usd',
+          order: 'volume_desc',
+          per_page: 20,
+          page: 1,
+          sparkline: 'false',
+        });
+        if (Array.isArray(data) && data.length > 0) {
+          const stableIds = new Set(['tether', 'usd-coin', 'first-digital-usd', 'dai', 'ethena-usde', 'usds']);
+          return data
+            .filter((c) => c.id && !stableIds.has(c.id))
+            .slice(0, 12)
+            .map((c) => ({
+              id: c.id || '',
+              name: c.name || '',
+              ticker: (c.symbol || '').toUpperCase(),
+              current_price: Number(c.current_price || 0),
+              market_cap: Number(c.market_cap || 0),
+              volume_24h: Number(c.total_volume || 0),
+              change_24h: Number(c.price_change_percentage_24h || 0),
+              icon: c.image || '🪙',
+              asset_type: 'crypto',
+            }));
+        }
+      }
+
+      // 'movers' (or fallback)
+      const data = await CryptoDataProvider.fetchJson<
+        Array<{
+          id?: string;
+          name?: string;
+          symbol?: string;
+          current_price?: number;
+          market_cap?: number;
+          total_volume?: number;
+          price_change_percentage_24h?: number;
+          image?: string;
+        }>
+      >(`${CryptoDataProvider.COINGECKO_BASE_URL}/coins/markets`, {
+        vs_currency: 'usd',
+        order: 'market_cap_desc',
+        per_page: 45,
+        page: 1,
+        sparkline: 'false',
+      });
+      if (Array.isArray(data) && data.length > 0) {
+        return data
+          .filter((c) => c.id)
+          .sort((a, b) => Math.abs(Number(b.price_change_percentage_24h || 0)) - Math.abs(Number(a.price_change_percentage_24h || 0)))
+          .slice(0, 12)
+          .map((c) => ({
+            id: c.id || '',
+            name: c.name || '',
+            ticker: (c.symbol || '').toUpperCase(),
+            current_price: Number(c.current_price || 0),
+            market_cap: Number(c.market_cap || 0),
+            volume_24h: Number(c.total_volume || 0),
+            change_24h: Number(c.price_change_percentage_24h || 0),
+            icon: c.image || '🪙',
+            asset_type: 'crypto',
+          }));
+      }
+      return CryptoDataProvider.getTopAssets(10);
+    }
+
+    if (normType === 'stock') {
+      interface YahooScreenerQuote {
+        symbol?: string;
+        longName?: string;
+        shortName?: string;
+        regularMarketPrice?: number;
+        regularMarketChangePercent?: number;
+        regularMarketVolume?: number;
+        marketCap?: number;
+        quoteType?: string;
+      }
+
+      const fetchYahooScreener = async (scrId: string): Promise<MarketAssetItem[]> => {
+        try {
+          const url = `https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?scrIds=${encodeURIComponent(scrId)}&count=15`;
+          const res = await fetch(url, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (!res.ok) return [];
+          const json = (await res.json()) as { finance?: { result?: Array<{ quotes?: YahooScreenerQuote[] }> } };
+          const quotes = json.finance?.result?.[0]?.quotes || [];
+          return quotes
+            .filter((q) => q.symbol && !q.symbol.includes('-USD') && !q.symbol.startsWith('^'))
+            .slice(0, 12)
+            .map((q) => ({
+              id: q.symbol || '',
+              name: q.longName || q.shortName || q.symbol || '',
+              ticker: q.symbol || '',
+              current_price: Number(q.regularMarketPrice || 0),
+              market_cap: Number(q.marketCap || 0),
+              volume_24h: Number(q.regularMarketVolume || 0),
+              change_24h: Number(q.regularMarketChangePercent || 0),
+              icon: STOCK_ICONS.stock,
+              asset_type: 'stock',
+            }));
+        } catch {
+          return [];
+        }
+      };
+
+      if (mode === 'most_traded') {
+        const items = await fetchYahooScreener('most_actives');
+        if (items.length > 0) return items;
+      } else if (mode === 'movers') {
+        const items = await fetchYahooScreener('day_gainers');
+        if (items.length > 0) return items;
+      } else {
+        // 'trending': Yahoo Finance Trending US tickers
+        try {
+          const url = 'https://query1.finance.yahoo.com/v1/finance/trending/US?count=18';
+          const res = await fetch(url, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (res.ok) {
+            const json = (await res.json()) as {
+              finance?: { result?: Array<{ quotes?: Array<{ symbol?: string }> }> };
+            };
+            const syms = (json.finance?.result?.[0]?.quotes || [])
+              .map((q) => q.symbol || '')
+              .filter((s) => s && !s.includes('-USD') && !s.startsWith('^') && !s.includes('=F'))
+              .slice(0, 10);
+            if (syms.length > 0) {
+              const details = await Promise.all(
+                syms.map((s) => MultiAssetDataProvider._getYahooAssetDetails(s, 'stock'))
+              );
+              const valid = details.filter((d) => d.current_price > 0);
+              if (valid.length > 0) return valid;
+            }
+          }
+        } catch {
+          // fallback to screener
+        }
+        const fallback = await fetchYahooScreener('most_actives');
+        if (fallback.length > 0) return fallback;
+      }
+      return MultiAssetDataProvider.getTopAssets('stock', 10);
+    }
+
+    // 'index' or 'commodity': expanded global catalog with live prices
+    const catalog =
+      normType === 'index' ? DISCOVERY_CATALOG.index : DISCOVERY_CATALOG.commodity;
+    const items = await Promise.all(
+      catalog.map((t) => MultiAssetDataProvider._getYahooAssetDetails(t, normType))
+    );
+    const valid = items.filter((it) => it.current_price > 0);
+    if (mode === 'most_traded') {
+      return valid.sort((a, b) => (b.volume_24h || 0) - (a.volume_24h || 0));
+    }
+    if (mode === 'movers') {
+      return valid.sort((a, b) => Math.abs(b.change_24h || 0) - Math.abs(a.change_24h || 0));
+    }
+    return valid;
+  },
+
+  async searchAssets(
+    rawQuery: string,
+    filterAssetType?: string
+  ): Promise<Array<{ id: string; name: string; ticker: string; asset_type: string; icon: string }>> {
     const q = (rawQuery || '').trim();
     if (!q) return [];
     const key = q.toLowerCase();
+    const normFilter = filterAssetType ? filterAssetType.toLowerCase() : '';
     const results: Array<{ id: string; name: string; ticker: string; asset_type: string; icon: string }> = [];
     const seen = new Set<string>();
 
     const pushUnique = (item: { id: string; name: string; ticker: string; asset_type: string; icon: string }) => {
+      if (normFilter && item.asset_type.toLowerCase() !== normFilter) return;
       const k = `${item.asset_type}:${item.id.toLowerCase()}`;
       if (!seen.has(k)) {
         seen.add(k);
@@ -1656,26 +1919,33 @@ export const MultiAssetDataProvider = {
       });
     }
 
+    const fetchYahoo = normFilter !== 'crypto';
+    const fetchCg = !normFilter || normFilter === 'crypto';
+
     const [yahooRes, cgRes] = await Promise.all([
-      (async () => {
-        try {
-          const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=5&newsCount=0`;
-          const res = await fetch(url, {
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-            signal: AbortSignal.timeout(4000),
-          });
-          if (!res.ok) return [];
-          const json = (await res.json()) as {
-            quotes?: Array<{ symbol?: string; shortname?: string; longname?: string; quoteType?: string }>;
-          };
-          return json.quotes || [];
-        } catch {
-          return [];
-        }
-      })(),
-      CryptoDataProvider.fetchJson<{
-        coins?: Array<{ id?: string; name?: string; symbol?: string; thumb?: string }>;
-      }>(`${CryptoDataProvider.COINGECKO_BASE_URL}/search`, { query: q }),
+      fetchYahoo
+        ? (async () => {
+            try {
+              const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=8&newsCount=0`;
+              const res = await fetch(url, {
+                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+                signal: AbortSignal.timeout(4000),
+              });
+              if (!res.ok) return [];
+              const json = (await res.json()) as {
+                quotes?: Array<{ symbol?: string; shortname?: string; longname?: string; quoteType?: string }>;
+              };
+              return json.quotes || [];
+            } catch {
+              return [];
+            }
+          })()
+        : Promise.resolve([]),
+      fetchCg
+        ? CryptoDataProvider.fetchJson<{
+            coins?: Array<{ id?: string; name?: string; symbol?: string; thumb?: string }>;
+          }>(`${CryptoDataProvider.COINGECKO_BASE_URL}/search`, { query: q })
+        : Promise.resolve(null),
     ]);
 
     for (const quote of yahooRes) {
@@ -1697,7 +1967,7 @@ export const MultiAssetDataProvider = {
       });
     }
 
-    for (const coin of (cgRes?.coins || []).slice(0, 4)) {
+    for (const coin of (cgRes?.coins || []).slice(0, 6)) {
       if (!coin.id) continue;
       pushUnique({
         id: coin.id,
@@ -1708,7 +1978,7 @@ export const MultiAssetDataProvider = {
       });
     }
 
-    return results.slice(0, 8);
+    return results.slice(0, 10);
   },
 };
 

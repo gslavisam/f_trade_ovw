@@ -14,6 +14,8 @@ export interface GlobalMarketResponse {
   cards: StatCard[];
 }
 
+export type DiscoveryMode = 'trending' | 'most_traded' | 'movers';
+
 export interface MarketAsset {
   id: string;
   name: string;
@@ -24,6 +26,7 @@ export interface MarketAsset {
   change_24h: number;
   icon?: string;
   asset_type: AssetType | string;
+  is_custom?: boolean;
 }
 
 export interface SearchAssetResult {
