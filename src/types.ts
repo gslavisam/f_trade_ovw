@@ -48,6 +48,8 @@ export interface NewsHeadline {
   sentiment: string;
   link?: string;
   source?: string;
+  age_label?: string;
+  pub_ts?: number;
 }
 
 export interface PolymarketItem {
@@ -71,10 +73,50 @@ export interface SwingTradeSetup {
   resistance_level: number;
 }
 
+export interface OrderBookZones {
+  mid_price: number;
+  bid_usd_2pct: number;
+  ask_usd_2pct: number;
+  bid_usd_5pct: number;
+  ask_usd_5pct: number;
+  imbalance_2pct: number;
+  support_wall_price: number;
+  support_wall_usd: number;
+  resistance_wall_price: number;
+  resistance_wall_usd: number;
+  summary: string;
+}
+
+export interface BinanceFuturesMetrics {
+  symbol: string;
+  funding_rate_pct: number;
+  mark_price: number;
+  open_interest: number;
+  open_interest_usd: number;
+  bias: 'LONG_CROWDED' | 'SHORT_CROWDED' | 'NEUTRAL';
+}
+
+export interface RelativeStrengthInfo {
+  benchmark: string;
+  asset_return_30d: number;
+  benchmark_return_30d: number;
+  spread_pct: number;
+  status: 'OUTPERFORM' | 'UNDERPERFORM' | 'INLINE';
+}
+
 export interface AssetTelemetry {
   indicators: Record<string, number | null>;
   trade_setup?: SwingTradeSetup | null;
+  trend_regime?: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  rvol?: number | null;
+  obv_trend?: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
+  obv_trend_pct?: number | null;
   order_book: string;
+  l2_zones?: OrderBookZones | null;
+  futures?: BinanceFuturesMetrics | null;
+  relative_strength?: RelativeStrengthInfo | null;
+  earnings_alert?: boolean;
+  earnings_headline?: string;
   sentiment_category: string;
   overall_sentiment: number;
   headlines: NewsHeadline[];
@@ -98,6 +140,14 @@ export interface AIAnalysisResult {
     confidence?: number;
   };
   trade_setup?: SwingTradeSetup;
+  trend_regime?: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  rvol?: number | null;
+  obv_trend?: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
+  relative_strength?: RelativeStrengthInfo | null;
+  futures?: BinanceFuturesMetrics | null;
+  l2_zones?: OrderBookZones | null;
+  earnings_alert?: boolean;
+  earnings_headline?: string;
 }
 
 export interface TrackedSnapshot {

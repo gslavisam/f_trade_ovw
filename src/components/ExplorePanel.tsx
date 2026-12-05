@@ -306,7 +306,10 @@ export function ExplorePanel({
                     {src.text}
                   </div>
                   <div className="flex items-center justify-between mt-1.5 text-[11px] text-slate-500">
-                    <span className="truncate">{src.source || 'Google News'}</span>
+                    <span className="truncate">
+                      {src.source || 'Google News'}
+                      {src.age_label ? ` · ${src.age_label}` : ''}
+                    </span>
                     <ExternalLink className="w-3 h-3 shrink-0 text-slate-500 group-hover:text-blue-300" />
                   </div>
                 </a>

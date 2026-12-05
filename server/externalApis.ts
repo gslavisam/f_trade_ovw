@@ -30,10 +30,25 @@ export interface RssHeadlineItem {
   sentiment: string;
   link?: string;
   source?: string;
+  age_label?: string;
+  pub_ts?: number;
 }
 
-function extractRssItems(xml: string, limit = 6): Array<{ title: string; link?: string; source?: string }> {
-  const items: Array<{ title: string; link?: string; source?: string }> = [];
+function formatAgeLabel(pubTs?: number): string | undefined {
+  if (!pubTs || !Number.isFinite(pubTs)) return undefined;
+  const diffHours = Math.max(0, (Date.now() - pubTs) / (1000 * 60 * 60));
+  if (diffHours < 1) return 'pre <1h';
+  if (diffHours < 24) return `pre ${Math.round(diffHours)}h`;
+  const days = Math.round(diffHours / 24);
+  if (days < 7) return `pre ${days}d`;
+  return `pre ${Math.max(1, Math.round(days / 7))} ned.`;
+}
+
+function extractRssItems(
+  xml: string,
+  limit = 6
+): Array<{ title: string; link?: string; source?: string; pub_ts?: number; age_label?: string }> {
+  const items: Array<{ title: string; link?: string; source?: string; pub_ts?: number; age_label?: string }> = [];
   const itemRegex = /<item[\s\S]*?<\/item>/gi;
   let match: RegExpExecArray | null;
   while ((match = itemRegex.exec(xml)) !== null && items.length < limit) {
@@ -41,6 +56,7 @@ function extractRssItems(xml: string, limit = 6): Array<{ title: string; link?: 
     const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(block);
     const linkMatch = /<link[^>]*>([\s\S]*?)<\/link>/i.exec(block);
     const sourceMatch = /<source[^>]*>([\s\S]*?)<\/source>/i.exec(block);
+    const pubDateMatch = /<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i.exec(block);
 
     if (titleMatch && titleMatch[1]) {
       let cleaned = decodeXmlEntities(titleMatch[1]);
@@ -53,7 +69,11 @@ function extractRssItems(xml: string, limit = 6): Array<{ title: string; link?: 
         }
       }
       const link = linkMatch?.[1] ? decodeXmlEntities(linkMatch[1]) : undefined;
-      if (cleaned) items.push({ title: cleaned, link, source });
+      const rawDate = pubDateMatch?.[1] ? decodeXmlEntities(pubDateMatch[1]) : undefined;
+      const parsedTs = rawDate ? Date.parse(rawDate) : Number.NaN;
+      const pub_ts = Number.isFinite(parsedTs) ? parsedTs : undefined;
+      const age_label = formatAgeLabel(pub_ts);
+      if (cleaned) items.push({ title: cleaned, link, source, pub_ts, age_label });
     }
   }
   return items;
@@ -144,61 +164,206 @@ function getProviderCandidates(): ProviderCandidate[] {
   return candidates;
 }
 
+export interface OrderBookZones {
+  mid_price: number;
+  bid_usd_2pct: number;
+  ask_usd_2pct: number;
+  bid_usd_5pct: number;
+  ask_usd_5pct: number;
+  imbalance_2pct: number;
+  support_wall_price: number;
+  support_wall_usd: number;
+  resistance_wall_price: number;
+  resistance_wall_usd: number;
+  summary: string;
+}
+
+export interface BinanceFuturesMetrics {
+  symbol: string;
+  funding_rate_pct: number;
+  mark_price: number;
+  open_interest: number;
+  open_interest_usd: number;
+  bias: 'LONG_CROWDED' | 'SHORT_CROWDED' | 'NEUTRAL';
+}
+
+export interface RelativeStrengthInfo {
+  benchmark: string;
+  asset_return_30d: number;
+  benchmark_return_30d: number;
+  spread_pct: number;
+  status: 'OUTPERFORM' | 'UNDERPERFORM' | 'INLINE';
+}
+
+function formatCompactUsd(v: number): string {
+  if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+  if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
+function reconcileForecastWithSetup(
+  forecastRaw: { expected?: unknown; bull?: unknown; bear?: unknown; confidence?: unknown } | undefined,
+  price: number,
+  setup: SwingTradeSetup,
+  stance: string
+): { expected: number; bull: number; bear: number; confidence: number } {
+  const p = price > 0 ? price : 1;
+  const dec = p < 1 ? 4 : 2;
+  const rnd = (v: number) => Number(v.toFixed(dec));
+  const atr = setup.atr14 > 0 ? setup.atr14 : p * 0.025;
+
+  const isBear = stance.toUpperCase().includes('BEAR') || setup.direction === 'SHORT';
+  const isBull = stance.toUpperCase().includes('BULL') || setup.direction === 'LONG';
+
+  const defaultExpected = isBear
+    ? Math.max(p * 0.65, setup.target_1)
+    : isBull
+      ? setup.target_1
+      : rnd(p + atr * 0.6);
+  const defaultBull = isBear ? rnd(Math.max(p * 1.02, setup.stop_loss)) : setup.target_2;
+  const defaultBear = isBear ? setup.target_2 : rnd(Math.max(p * 0.65, setup.stop_loss));
+
+  const rawExp = Number(forecastRaw?.expected || 0);
+  const rawBull = Number(forecastRaw?.bull || 0);
+  const rawBear = Number(forecastRaw?.bear || 0);
+  const rawConf = Number(forecastRaw?.confidence || 65);
+
+  const inBounds = (v: number) => Number.isFinite(v) && v >= p * 0.65 && v <= p * 1.55;
+
+  // Keep expected aligned on the same directional side as stance/Target 1 so 7D forecast & Swing Plan agree
+  let expected = inBounds(rawExp) ? rawExp : defaultExpected;
+  if (isBull && expected <= p) {
+    expected = Number(((setup.target_1 + p * 1.02) / 2).toFixed(dec));
+  } else if (isBear && expected >= p) {
+    expected = Number(((setup.target_1 + p * 0.98) / 2).toFixed(dec));
+  } else if (inBounds(rawExp)) {
+    expected = Number((rawExp * 0.45 + defaultExpected * 0.55).toFixed(dec));
+  }
+
+  let bull = inBounds(rawBull) && rawBull > expected ? rawBull : Math.max(defaultBull, expected * 1.03);
+  let bear = inBounds(rawBear) && rawBear < expected ? rawBear : Math.min(defaultBear, expected * 0.96);
+  if (bull <= expected) bull = expected * 1.04;
+  if (bear >= expected) bear = Math.max(0.0001, expected * 0.95);
+
+  return {
+    expected: rnd(expected),
+    bull: rnd(bull),
+    bear: rnd(bear),
+    confidence: Math.min(88, Math.max(48, Math.round(Number.isFinite(rawConf) ? rawConf : 65))),
+  };
+}
+
 function buildQuantitativeAnalysis(params: {
   assetName: string;
   ticker: string;
   assetType: string;
   price: number;
   change24h: number;
-  indicators: Record<string, number>;
+  fullIndicators: Record<string, number | null>;
+  trendRegime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  rvol: number | null;
+  obvTrend: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
   newsSentimentData: {
     overall_sentiment: number;
     sentiment_category: string;
-    headlines: Array<{ text: string; sentiment: string }>;
+    headlines: RssHeadlineItem[];
+    earnings_alert?: boolean;
+    earnings_headline?: string;
   };
-  orderBookData: string;
+  orderBookZones: OrderBookZones | null;
+  futures: BinanceFuturesMetrics | null;
+  relativeStrength: RelativeStrengthInfo | null;
   premiumNews: Array<{ source: string; text: string }>;
 }): Record<string, unknown> {
-  const { assetName, ticker, assetType, price, change24h, indicators, newsSentimentData, orderBookData, premiumNews } =
-    params;
+  const {
+    assetName,
+    ticker,
+    assetType,
+    price,
+    change24h,
+    fullIndicators,
+    trendRegime,
+    rvol,
+    obvTrend,
+    newsSentimentData,
+    orderBookZones,
+    futures,
+    relativeStrength,
+    premiumNews,
+  } = params;
 
   let score = 0;
-  if (change24h > 1.0) score += 1;
-  else if (change24h < -1.0) score -= 1;
+  if (change24h > 1.2) score += 1;
+  else if (change24h < -1.2) score -= 1;
 
-  const rsi = indicators.RSI_14 ?? indicators.rsi14;
+  const rsi = fullIndicators.RSI_14;
   if (typeof rsi === 'number') {
     if (rsi < 35) score += 1;
-    else if (rsi > 70) score -= 1;
+    else if (rsi > 72) score -= 1;
   }
 
-  const sma20 = indicators.SMA_20 ?? indicators.sma20;
+  const sma20 = fullIndicators.SMA_20;
   if (typeof sma20 === 'number' && price > 0) {
     if (price > sma20) score += 1;
     else if (price < sma20) score -= 1;
   }
 
-  const macd = indicators.MACD ?? indicators.macd;
-  if (typeof macd === 'number') {
-    if (macd > 0) score += 1;
-    else if (macd < 0) score -= 1;
+  // Long-horizon trend alignment (SMA50 / SMA200)
+  if (trendRegime === 'UPTREND') score += 1.5;
+  else if (trendRegime === 'DOWNTREND') score -= 1.5;
+
+  const macdHist = fullIndicators.MACD_histogram;
+  const macd = fullIndicators.MACD;
+  if (typeof macdHist === 'number') {
+    if (macdHist > 0) score += 0.75;
+    else if (macdHist < 0) score -= 0.75;
+  } else if (typeof macd === 'number') {
+    if (macd > 0) score += 0.75;
+    else if (macd < 0) score -= 0.75;
+  }
+
+  // Volume confirmation (RVOL + OBV)
+  if (rvol !== null && rvol >= 1.25) {
+    if (change24h >= 0 || obvTrend === 'AKUMULACIJA') score += 0.75;
+    else score -= 0.75;
+  }
+  if (obvTrend === 'AKUMULACIJA') score += 0.5;
+  else if (obvTrend === 'DISTRIBUCIJA') score -= 0.5;
+
+  // Relative strength vs benchmark (S&P 500 or BTC)
+  if (relativeStrength) {
+    if (relativeStrength.status === 'OUTPERFORM') score += 0.5;
+    else if (relativeStrength.status === 'UNDERPERFORM') score -= 0.5;
+  }
+
+  // L2 cumulative ±2% order book imbalance for crypto
+  if (orderBookZones) {
+    if (orderBookZones.imbalance_2pct >= 12) score += 0.5;
+    else if (orderBookZones.imbalance_2pct <= -12) score -= 0.5;
+  }
+
+  // Crowded futures guard
+  if (futures) {
+    if (futures.bias === 'LONG_CROWDED' && typeof rsi === 'number' && rsi > 65) score -= 0.5;
+    if (futures.bias === 'SHORT_CROWDED' && typeof rsi === 'number' && rsi < 40) score += 0.5;
   }
 
   const newsCat = (newsSentimentData.sentiment_category || 'NEUTRAL').toUpperCase();
   if (newsCat === 'POSITIVE') score += 1;
   else if (newsCat === 'NEGATIVE') score -= 1;
 
-  const stance = score >= 1 ? 'BULLISH' : score <= -1 ? 'BEARISH' : 'NEUTRAL';
-  const recommendation = score >= 2 ? 'BUY' : score <= -2 ? 'SELL' : 'HOLD';
+  const stance = score >= 1.25 ? 'BULLISH' : score <= -1.25 ? 'BEARISH' : 'NEUTRAL';
+  const recommendation = score >= 2.25 ? 'BUY' : score <= -2.25 ? 'SELL' : 'HOLD';
   const newsScore = newsCat === 'POSITIVE' ? 'BULLISH' : newsCat === 'NEGATIVE' ? 'BEARISH' : 'NEUTRAL';
 
-  const bbUpper = indicators.bb_upper;
-  const bbLower = indicators.bb_lower;
-  const bbWidthPct =
-    typeof bbUpper === 'number' && typeof bbLower === 'number' && price > 0
-      ? ((bbUpper - bbLower) / price) * 100
-      : Math.abs(change24h) * 2;
-  const riskLevel = bbWidthPct > 12 || Math.abs(change24h) > 5 ? 'HIGH' : bbWidthPct > 5 ? 'MEDIUM' : 'LOW';
+  const atrPct = typeof fullIndicators.ATR_pct === 'number' ? fullIndicators.ATR_pct : Math.abs(change24h);
+  const riskLevel =
+    atrPct > 5 || Math.abs(change24h) > 5 || Boolean(newsSentimentData.earnings_alert)
+      ? 'HIGH'
+      : atrPct > 2.2
+        ? 'MEDIUM'
+        : 'LOW';
 
   const topHeadline =
     premiumNews[0]?.text ||
@@ -207,26 +372,47 @@ function buildQuantitativeAnalysis(params: {
 
   const catalysts: string[] = [];
   catalysts.push(
-    `24h promena za ${assetName} (${ticker}): ${change24h >= 0 ? '+' : ''}${change24h.toFixed(2)}% pri ceni $${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+    `Trend režim (200D): ${trendRegime}${typeof fullIndicators.SMA_50 === 'number' ? ` · SMA(50)=$${fullIndicators.SMA_50.toFixed(2)}` : ''}${typeof fullIndicators.SMA_200 === 'number' ? ` · SMA(200)=$${fullIndicators.SMA_200.toFixed(2)}` : ''}.`
   );
-  if (typeof rsi === 'number' || typeof sma20 === 'number' || typeof macd === 'number') {
-    const parts: string[] = [];
-    if (typeof rsi === 'number') parts.push(`RSI(14)=${rsi}`);
-    if (typeof sma20 === 'number') parts.push(`SMA(20)=$${sma20.toFixed(2)}`);
-    if (typeof macd === 'number') parts.push(`MACD=${macd}`);
-    catalysts.push(`Tehnički indikatori (30d): ${parts.join(', ')}.`);
+  if (rvol !== null || obvTrend !== 'NEUTRALNO') {
+    catalysts.push(
+      `Volumen & Tok: RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} u odnosu na 20D prosek · OBV (10D): ${obvTrend}.`
+    );
   }
-  if (assetType === 'crypto' && orderBookData && !orderBookData.includes('nije dostupan')) {
-    catalysts.push(orderBookData);
-  } else if (newsSentimentData.headlines?.[0]?.text && !newsSentimentData.headlines[0].text.startsWith('Nema pronađenih')) {
-    catalysts.push(`Google News: ${newsSentimentData.headlines[0].text}`);
+  if (relativeStrength) {
+    catalysts.push(
+      `Relativna snaga (30D): ${ticker} ${relativeStrength.asset_return_30d >= 0 ? '+' : ''}${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d >= 0 ? '+' : ''}${relativeStrength.benchmark_return_30d}% (${relativeStrength.status === 'OUTPERFORM' ? 'nadmašuje' : relativeStrength.status === 'UNDERPERFORM' ? 'zaostaje' : 'u liniji'}).`
+    );
+  }
+  if (assetType === 'crypto' && orderBookZones) {
+    catalysts.push(orderBookZones.summary);
+  }
+  if (assetType === 'crypto' && futures) {
+    catalysts.push(
+      `Binance Futures: Funding Rate ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% · Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias === 'LONG_CROWDED' ? 'pregrejan long' : futures.bias === 'SHORT_CROWDED' ? 'short pritisak' : 'balansiran'}).`
+    );
+  }
+  if (newsSentimentData.earnings_alert) {
+    catalysts.push(
+      `Upozorenje na izveštaj (Earnings prozor <72h): ${newsSentimentData.earnings_headline || 'Povišen rizik objave kvartalnih rezultata.'}`
+    );
+  } else if (
+    newsSentimentData.headlines?.[0]?.text &&
+    !newsSentimentData.headlines[0].text.startsWith('Nema pronađenih')
+  ) {
+    const h0 = newsSentimentData.headlines[0];
+    catalysts.push(`Vesti (${h0.age_label || 'sveže'}): ${h0.text}`);
   }
 
-  const drift = stance === 'BULLISH' ? 1.035 : stance === 'BEARISH' ? 0.965 : 1.005;
-  const expected = Number((price * drift).toFixed(price < 1 ? 4 : 2));
-  const bull = Number((price * (drift + 0.065)).toFixed(price < 1 ? 4 : 2));
-  const bear = Number((price * (drift - 0.075)).toFixed(price < 1 ? 4 : 2));
-  const confidence = Math.min(82, Math.max(52, 60 + Math.abs(score) * 5));
+  const tradeSetup = calcSwingTradeSetup({
+    price,
+    stance,
+    recommendation,
+    indicators: fullIndicators,
+  });
+
+  const forecast = reconcileForecastWithSetup(undefined, price, tradeSetup, stance);
+  forecast.confidence = Math.min(85, Math.max(52, Math.round(58 + Math.abs(score) * 4.5)));
 
   return {
     news_sentiment: {
@@ -234,16 +420,12 @@ function buildQuantitativeAnalysis(params: {
       headline: topHeadline,
     },
     stance,
-    summary: `Kvantitativna analiza za ${assetName} (${ticker}) na osnovu 30-dnevne istorije cena, tehničkih indikatora i sentimenta vesti pokazuje ${stance.toLowerCase()} signal (${recommendation}).`,
-    catalysts,
+    summary: `Swing sinteza (200D + volumen + L2/derivati) za ${assetName} (${ticker}): tržišni režim je ${trendRegime}, RSI(14)=${rsi ?? 'N/A'}, RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'}, uz ${stance.toLowerCase()} signal (${recommendation}) i Target 1 na $${tradeSetup.target_1}.`,
+    catalysts: catalysts.slice(0, 5),
     recommendation,
     risk_level: riskLevel,
-    forecast: {
-      expected,
-      bull,
-      bear,
-      confidence,
-    },
+    forecast,
+    trade_setup: tradeSetup,
   };
 }
 
@@ -255,18 +437,50 @@ function buildQuantitativeReport(params: {
   change: number;
   series: number[];
   ind: Record<string, number | null>;
-  news: { sentiment_category?: string; headlines?: Array<{ text?: string }> };
+  trendRegime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  rvol: number | null;
+  obvTrend: string;
+  relativeStrength: RelativeStrengthInfo | null;
+  futures: BinanceFuturesMetrics | null;
+  l2Summary: string;
+  news: { sentiment_category?: string; earnings_alert?: boolean; headlines?: Array<{ text?: string; age_label?: string }> };
   poly: string;
 }): string {
-  const { instrumentName, ticker, assetType, price, change, series, ind, news, poly } = params;
+  const {
+    instrumentName,
+    ticker,
+    assetType,
+    price,
+    change,
+    series,
+    ind,
+    trendRegime,
+    rvol,
+    obvTrend,
+    relativeStrength,
+    futures,
+    l2Summary,
+    news,
+    poly,
+  } = params;
   const now = new Date();
   const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
   const fmt = (v: unknown) => (v !== null && v !== undefined ? String(v) : 'N/A');
   const rsi = typeof ind.RSI_14 === 'number' ? ind.RSI_14 : 50;
   const sma20 = typeof ind.SMA_20 === 'number' ? ind.SMA_20 : price;
-  const trendLabel = price >= sma20 ? 'iznad SMA_20 (pozitivan zamah)' : 'ispod SMA_20 (pritisak prodaje)';
+  const trendLabel = price >= sma20 ? 'iznad SMA_20 (kratkoročna podrška)' : 'ispod SMA_20 (kratkoročni otpor)';
   const rsiLabel = rsi > 70 ? 'prekupljeno (>70)' : rsi < 30 ? 'preprodato (<30)' : 'neutralna zona (30-70)';
-  const heads = (news.headlines || []).slice(0, 4).map((h) => `- ${h.text || ''}`).join('\n');
+  const heads = (news.headlines || [])
+    .slice(0, 4)
+    .map((h) => `- ${h.text || ''}${h.age_label ? ` (${h.age_label})` : ''}`)
+    .join('\n');
+
+  const setup = calcSwingTradeSetup({
+    price,
+    stance: trendRegime === 'UPTREND' ? 'BULLISH' : trendRegime === 'DOWNTREND' ? 'BEARISH' : 'NEUTRAL',
+    recommendation: trendRegime === 'UPTREND' && rsi < 70 ? 'BUY' : trendRegime === 'DOWNTREND' ? 'SELL' : 'HOLD',
+    indicators: ind,
+  });
 
   return `# Finansijski Izveštaj: ${instrumentName} (${ticker})
 
@@ -274,29 +488,34 @@ function buildQuantitativeReport(params: {
 
 ---
 
-## 1. Tehnička analiza (${instrumentName})
-- **Cena u odnosu na prosek:** Cena se nalazi ${trendLabel}.
-- **SMA_20:** ${fmt(ind.SMA_20)} | **EMA_20:** ${fmt(ind.EMA_20)}
-- **RSI_14:** ${fmt(ind.RSI_14)} (${rsiLabel})
+## 1. Tehnička analiza i Režim trenda (200D)
+- **Strukturni režim:** **${trendRegime}** | Kratkoročno ${trendLabel}
+- **SMA_20 / SMA_50 / SMA_200:** ${fmt(ind.SMA_20)} / ${fmt(ind.SMA_50)} / ${fmt(ind.SMA_200)}
+- **52W Opseg (High / Low):** ${fmt(ind.High_52W)} / ${fmt(ind.Low_52W)}
+- **Volumen & Tok:** RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} | OBV (10D)=${obvTrend}
+- **ATR (14):** ${fmt(ind.ATR_14)} (${fmt(ind.ATR_pct)}%) | **RSI_14:** ${fmt(ind.RSI_14)} (${rsiLabel})
 - **MACD:** ${fmt(ind.MACD)} | **Signal:** ${fmt(ind.MACD_signal)} | **Histogram:** ${fmt(ind.MACD_histogram)}
 - **Bollinger Bands:** Gornja ${fmt(ind.BB_upper)} | Srednja ${fmt(ind.BB_middle)} | Donja ${fmt(ind.BB_lower)}
 - **Stochastic K/D:** ${fmt(ind.Stochastic_K)} / ${fmt(ind.Stochastic_D)} | **Williams %R:** ${fmt(ind.Williams_R)}
 - **Poslednjih 10 perioda:** ${series.join(', ') || 'N/A'}
 
-## 2. Fundamentalni faktori i tržišni kontekst
-- **Sentiment vesti:** ${news.sentiment_category || 'NEUTRAL'}
+## 2. Fundamentalni kontekst, Likvidnost i Benchmark
+- **Relativna snaga (30D):** ${relativeStrength ? `${ticker} ${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d}% (spread ${relativeStrength.spread_pct >= 0 ? '+' : ''}${relativeStrength.spread_pct}%)` : 'N/A'}
+${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}- **Dubina tržišta / L2:** ${l2Summary}
+- **Sentiment vesti:** ${news.sentiment_category || 'NEUTRAL'}${news.earnings_alert ? ' ⚠️ DETEKTOVAN EARNINGS PROZOR (<72h)' : ''}
 - **Polymarket:** ${String(poly).slice(0, 200)}
 
 ${heads || '- Nema izdvojenih naslova u ovom trenutku.'}
 
-## 3. Prognoza (kratkoročna i srednjoročna)
-- **Podrška (Support):** $${fmt(ind.BB_lower ?? Number((price * 0.94).toFixed(2)))}
-- **Otpor (Resistance):** $${fmt(ind.BB_upper ?? Number((price * 1.06).toFixed(2)))}
-- **7D projekcija:** Raspon $${(price * 0.94).toFixed(2)} – $${(price * 1.06).toFixed(2)} u zavisnosti od održavanja nivoa SMA_20.
+## 3. Swing Prognoza (3–14 dana)
+- **Podrška / Otpor (20D):** $${setup.support_level} / $${setup.resistance_level}
+- **Zona ulaza:** $${setup.entry_low} – $${setup.entry_high}
+- **Target 1 / Target 2:** $${setup.target_1} / $${setup.target_2}
+- **Stop-Loss (1.5×ATR):** $${setup.stop_loss} (R:R 1:${setup.risk_reward})
 
 ## 4. Preporuka i nivo rizika
-- **Kvantitativni signal:** ${price >= sma20 && rsi < 70 ? 'HOLD / BUY' : price < sma20 && rsi > 35 ? 'HOLD / OPREZ' : 'HOLD'}
-- **Napomena:** Izveštaj je generisan iz živih tržišnih i tehničkih podataka. Za punu AI narativnu sintezu podesite važeći API ključ (\`OPENROUTER_API_KEY\`, \`GROQ_API_KEY\`, \`OPENAI_API_KEY\` ili \`GEMINI_API_KEY\`).`;
+- **Kvantitativni signal:** ${trendRegime === 'UPTREND' && rsi < 70 ? 'BUY (Trend + Momentum)' : trendRegime === 'DOWNTREND' && rsi > 35 ? 'OPREZ / SELL' : 'HOLD'}
+- **Napomena:** Izveštaj je generisan iz 200D istorijskih i živih tržišnih podataka.`;
 }
 
 const BINANCE_COIN_MAP: Record<string, { symbol: string; name: string; ticker: string }> = {
@@ -517,9 +736,9 @@ export const CryptoDataProvider = {
     const mapped = BINANCE_COIN_MAP[assetId.toLowerCase()];
     const symbol = mapped ? mapped.symbol : `${assetId.toUpperCase()}USDT`;
     const interval = days <= 7 ? '4h' : '1d';
-    const limit = days <= 7 ? 42 : Math.min(days, 90);
+    const limit = days <= 7 ? 42 : Math.min(days, 250);
 
-    // Prefer Binance klines when pair exists for accurate OHLC + volume candles
+    // Prefer Binance klines when pair exists for accurate OHLC + volume candles (up to 250d)
     const klines = await CryptoDataProvider.fetchJson<Array<[number, string, string, string, string, string]>>(
       'https://api.binance.com/api/v3/klines',
       { symbol, interval, limit }
@@ -536,7 +755,7 @@ export const CryptoDataProvider = {
     }
 
     // Fallback to CoinGecko OHLC + market_chart volume
-    const cgDays = days <= 7 ? 7 : days <= 30 ? 30 : 90;
+    const cgDays = days <= 7 ? 7 : days <= 30 ? 30 : days <= 90 ? 90 : 365;
     const [ohlcData, chartData] = await Promise.all([
       CryptoDataProvider.fetchJson<Array<[number, number, number, number, number]>>(
         `${CryptoDataProvider.COINGECKO_BASE_URL}/coins/${encodeURIComponent(assetId)}/ohlc`,
@@ -547,9 +766,20 @@ export const CryptoDataProvider = {
         total_volumes?: Array<[number, number]>;
       }>(
         `${CryptoDataProvider.COINGECKO_BASE_URL}/coins/${encodeURIComponent(assetId)}/market_chart`,
-        { vs_currency: 'usd', days }
+        { vs_currency: 'usd', days: Math.min(days, 365) }
       ),
     ]);
+
+    if (chartData?.prices && chartData.prices.length > 20 && days > 90) {
+      // For 200D technical analysis prefer daily closes + volumes from market_chart (up to 250 points)
+      const volumes = chartData.total_volumes || [];
+      const history: PriceHistoryPoint[] = chartData.prices.map(([ts, price], i) => ({
+        date: formatChartDate(ts, false),
+        price: Number(price),
+        volume: volumes[i] ? Number(volumes[i][1] || 0) : 0,
+      }));
+      return history.slice(-Math.min(days, 250));
+    }
 
     if (Array.isArray(ohlcData) && ohlcData.length > 0) {
       const vols = chartData?.total_volumes || [];
@@ -564,8 +794,11 @@ export const CryptoDataProvider = {
           volume: volIdx >= 0 ? Number(vols[volIdx][1] || 0) : 0,
         };
       });
-      const step = Math.max(1, Math.floor(history.length / 60));
-      return history.filter((_, idx) => idx % step === 0);
+      if (days <= 90 && history.length > 90) {
+        const step = Math.max(1, Math.floor(history.length / 90));
+        return history.filter((_, idx) => idx % step === 0);
+      }
+      return history;
     }
 
     if (chartData?.prices && chartData.prices.length > 0) {
@@ -575,8 +808,7 @@ export const CryptoDataProvider = {
         price: Number(price),
         volume: volumes[i] ? Number(volumes[i][1] || 0) : 0,
       }));
-      const step = Math.max(1, Math.floor(history.length / 60));
-      return history.filter((_, idx) => idx % step === 0);
+      return history.slice(-Math.max(days, 60));
     }
 
     return [];
@@ -750,7 +982,7 @@ export const MultiAssetDataProvider = {
   },
 
   async _getYahooHistory(ticker: string, days = 7): Promise<PriceHistoryPoint[]> {
-    const range = days >= 60 ? '3mo' : days >= 30 ? '1mo' : '7d';
+    const range = days >= 180 ? '1y' : days >= 60 ? '3mo' : days >= 30 ? '1mo' : '7d';
     const chart = await fetchYahooChart(ticker, range, '1d');
     if (!chart) return [];
 
@@ -775,8 +1007,65 @@ export const MultiAssetDataProvider = {
         volume: typeof volumes[i] === 'number' ? Number(volumes[i]) : 0,
       });
     }
-    const step = Math.max(1, Math.floor(history.length / 60));
-    return history.filter((_, idx) => idx % step === 0);
+    return history;
+  },
+
+  async getRelativeStrength(
+    assetType: string,
+    assetId: string,
+    assetHistory: PriceHistoryPoint[]
+  ): Promise<RelativeStrengthInfo | null> {
+    if (assetHistory.length < 15) return null;
+    const normType = (assetType || 'crypto').toLowerCase();
+    const idLower = (assetId || '').toLowerCase();
+    const isNonBtcCrypto = normType === 'crypto' && idLower !== 'bitcoin' && idLower !== 'btc';
+    const isBtc = normType === 'crypto' && (idLower === 'bitcoin' || idLower === 'btc');
+
+    if (normType === 'index' && assetId === '^GSPC') return null;
+
+    const benchmarkLabel = isNonBtcCrypto ? 'BTC' : 'S&P 500';
+    const lookbackBars = normType === 'crypto' ? 30 : 21;
+    const sliceLen = Math.min(lookbackBars, assetHistory.length - 1);
+    if (sliceLen < 7) return null;
+
+    const endPx = assetHistory[assetHistory.length - 1].price;
+    const startPx = assetHistory[assetHistory.length - 1 - sliceLen].price;
+    if (!startPx || !endPx) return null;
+    const assetRet = ((endPx - startPx) / startPx) * 100;
+
+    const cacheKey = isNonBtcCrypto ? 'bench_ret_btc_30d' : 'bench_ret_sp500_30d';
+    let benchRet = marketCache.get<number>(cacheKey);
+    if (benchRet === null) {
+      const benchHist = isNonBtcCrypto
+        ? await CryptoDataProvider.getPriceHistory('bitcoin', 45)
+        : await MultiAssetDataProvider._getYahooHistory('^GSPC', 45);
+      const bBars = isNonBtcCrypto ? 30 : 21;
+      if (benchHist.length >= 10) {
+        const bStartIdx = Math.max(0, benchHist.length - 1 - Math.min(bBars, benchHist.length - 1));
+        const bStart = benchHist[bStartIdx].price;
+        const bEnd = benchHist[benchHist.length - 1].price;
+        if (bStart > 0 && bEnd > 0) {
+          benchRet = ((bEnd - bStart) / bStart) * 100;
+          marketCache.set(cacheKey, benchRet, 3600);
+        }
+      }
+    }
+
+    if (benchRet === null) return null;
+    const spread = assetRet - benchRet;
+    const status: RelativeStrengthInfo['status'] =
+      spread >= 2.0 ? 'OUTPERFORM' : spread <= -2.0 ? 'UNDERPERFORM' : 'INLINE';
+
+    // Suppress unused variable warning for isBtc (used conceptually: BTC also compares vs S&P 500)
+    void isBtc;
+
+    return {
+      benchmark: benchmarkLabel,
+      asset_return_30d: Number(assetRet.toFixed(2)),
+      benchmark_return_30d: Number(benchRet.toFixed(2)),
+      spread_pct: Number(spread.toFixed(2)),
+      status,
+    };
   },
 
   async getTopAssets(assetType = 'crypto', limit = 10): Promise<MarketAssetItem[]> {
@@ -1188,8 +1477,8 @@ export const PremiumNewsProvider = {
     CoinTelegraph: 'https://cointelegraph.com/rss',
   } as Record<string, string>,
 
-  async getPremiumNews(assetName: string): Promise<Array<{ source: string; text: string; sentiment: string; link?: string }>> {
-    const headlines: Array<{ source: string; text: string; sentiment: string; link?: string }> = [];
+  async getPremiumNews(assetName: string): Promise<Array<{ source: string; text: string; sentiment: string; link?: string; age_label?: string; pub_ts?: number }>> {
+    const headlines: Array<{ source: string; text: string; sentiment: string; link?: string; age_label?: string; pub_ts?: number }> = [];
     const target = assetName.toLowerCase();
 
     await Promise.all(
@@ -1201,7 +1490,14 @@ export const PremiumNewsProvider = {
           const items = extractRssItems(xml, 5);
           for (const item of items) {
             if (item.title.toLowerCase().includes(target)) {
-              headlines.push({ source: sourceName, text: item.title, sentiment: 'neutral', link: item.link });
+              headlines.push({
+                source: sourceName,
+                text: item.title,
+                sentiment: 'neutral',
+                link: item.link,
+                age_label: item.age_label,
+                pub_ts: item.pub_ts,
+              });
             }
           }
         } catch {
@@ -1282,6 +1578,7 @@ function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, num
   const closes = history.map((h) => h.price);
   const highs = history.map((h) => h.high ?? h.price);
   const lows = history.map((h) => h.low ?? h.price);
+  const volumes = history.map((h) => h.volume ?? 0);
   const n = closes.length;
   const n20 = Math.min(20, n);
   const n14 = Math.min(14, n);
@@ -1293,6 +1590,10 @@ function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, num
   const sma20 = last20.reduce((a, b) => a + b, 0) / n20;
   const variance20 = last20.reduce((a, p) => a + Math.pow(p - sma20, 2), 0) / Math.max(1, n20 - 1);
   const std20 = Math.sqrt(variance20);
+
+  const sma50 = n >= 50 ? closes.slice(-50).reduce((a, b) => a + b, 0) / 50 : null;
+  const sma200Len = Math.min(200, n);
+  const sma200 = n >= 160 ? closes.slice(-sma200Len).reduce((a, b) => a + b, 0) / sma200Len : null;
 
   const ema20Arr = emaSeries(closes, n20);
   const ema12Arr = emaSeries(closes, 12);
@@ -1322,9 +1623,39 @@ function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, num
 
   const swingHigh20 = Math.max(...highs.slice(-n20));
   const swingLow20 = Math.min(...lows.slice(-n20));
+  const high52W = Math.max(...highs);
+  const low52W = Math.min(...lows);
+
+  // RVOL (last bar volume vs 20-day average)
+  let rvol: number | null = null;
+  const volSlice20 = volumes.slice(-21, -1).filter((v) => v > 0);
+  const latestVol = volumes[n - 1] > 0 ? volumes[n - 1] : n >= 2 ? volumes[n - 2] : 0;
+  if (volSlice20.length >= 10 && latestVol > 0) {
+    const avgVol20 = volSlice20.reduce((a, b) => a + b, 0) / volSlice20.length;
+    if (avgVol20 > 0) rvol = Number((latestVol / avgVol20).toFixed(2));
+  }
+
+  // OBV 10-day accumulation/distribution flow %
+  let obvTrendPct: number | null = null;
+  if (n >= 12) {
+    let signedVol = 0;
+    let absVol = 0;
+    for (let i = n - 10; i < n; i++) {
+      const v = volumes[i] || 0;
+      if (v <= 0) continue;
+      absVol += v;
+      if (closes[i] > closes[i - 1]) signedVol += v;
+      else if (closes[i] < closes[i - 1]) signedVol -= v;
+    }
+    if (absVol > 0) {
+      obvTrendPct = Number(((signedVol / absVol) * 100).toFixed(1));
+    }
+  }
 
   return {
     SMA_20: round4(sma20),
+    SMA_50: round4(sma50),
+    SMA_200: round4(sma200),
     EMA_20: round4(ema20Arr[n - 1]),
     RSI_14: basic.rsi14 ?? 50.0,
     MACD: round4(macdArr[n - 1]),
@@ -1340,6 +1671,51 @@ function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, num
     ATR_pct: round4(atrPct),
     Swing_High_20: round4(swingHigh20),
     Swing_Low_20: round4(swingLow20),
+    High_52W: round4(high52W),
+    Low_52W: round4(low52W),
+    RVOL: rvol,
+    OBV_trend_pct: obvTrendPct,
+  };
+}
+
+function deriveMarketRegimeContext(
+  price: number,
+  indicators: Record<string, number | null>
+): {
+  trend_regime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  rvol: number | null;
+  obv_trend: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
+  obv_trend_pct: number | null;
+} {
+  const sma50 = indicators.SMA_50;
+  const sma200 = indicators.SMA_200;
+  const sma20 = indicators.SMA_20;
+
+  let trend_regime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS' = 'SIDEWAYS';
+  if (typeof sma50 === 'number' && price > 0) {
+    if (price > sma50 && (typeof sma200 !== 'number' || sma50 >= sma200 * 0.99)) {
+      trend_regime = 'UPTREND';
+    } else if (price < sma50 && (typeof sma200 !== 'number' || sma50 <= sma200 * 1.01)) {
+      trend_regime = 'DOWNTREND';
+    }
+  } else if (typeof sma20 === 'number' && price > 0) {
+    if (price > sma20 * 1.015) trend_regime = 'UPTREND';
+    else if (price < sma20 * 0.985) trend_regime = 'DOWNTREND';
+  }
+
+  const obvPct = typeof indicators.OBV_trend_pct === 'number' ? indicators.OBV_trend_pct : null;
+  const obv_trend: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO' =
+    obvPct !== null && obvPct >= 12
+      ? 'AKUMULACIJA'
+      : obvPct !== null && obvPct <= -12
+        ? 'DISTRIBUCIJA'
+        : 'NEUTRALNO';
+
+  return {
+    trend_regime,
+    rvol: typeof indicators.RVOL === 'number' ? indicators.RVOL : null,
+    obv_trend,
+    obv_trend_pct: obvPct,
   };
 }
 
@@ -1429,36 +1805,160 @@ export function calcSwingTradeSetup(params: {
 }
 
 export const AIServiceProvider = {
-  async getOrderBookWalls(ticker: string): Promise<string> {
-    const symbol = `${ticker.toUpperCase()}USDT`;
-    const url = `https://api.binance.com/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=100`;
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          bids?: Array<[string, string]>;
-          asks?: Array<[string, string]>;
-        };
-        const bids = data.bids || [];
-        const asks = data.asks || [];
-        if (!bids.length || !asks.length) return `Nema L2 podataka za ${symbol}.`;
+  async getOrderBookZones(ticker: string): Promise<OrderBookZones | null> {
+    const clean = ticker.toUpperCase();
+    const symbol = clean.endsWith('USDT') ? clean : `${clean}USDT`;
+    const cacheKey = `l2_zones_v1_${symbol}`;
+    const cached = marketCache.get<OrderBookZones>(cacheKey);
+    if (cached) return cached;
 
-        const bestBid = bids.reduce((a, b) => (Number(b[1]) > Number(a[1]) ? b : a));
-        const bestAsk = asks.reduce((a, b) => (Number(b[1]) > Number(a[1]) ? b : a));
-        return `L2 DUBINA (${ticker.toUpperCase()}): Glavni Support zid je na $${Number(bestBid[0]).toFixed(4)} (Vol: ${Number(bestBid[1]).toFixed(0)}). Glavni Resistance zid je na $${Number(bestAsk[0]).toFixed(4)} (Vol: ${Number(bestAsk[1]).toFixed(0)}).`;
+    const url = `https://api.binance.com/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=200`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        bids?: Array<[string, string]>;
+        asks?: Array<[string, string]>;
+      };
+      const bids = data.bids || [];
+      const asks = data.asks || [];
+      if (!bids.length || !asks.length) return null;
+
+      const topBid = Number(bids[0][0]);
+      const topAsk = Number(asks[0][0]);
+      const mid = (topBid + topAsk) / 2;
+      if (!mid || mid <= 0) return null;
+
+      let bidUsd2 = 0;
+      let bidUsd5 = 0;
+      let askUsd2 = 0;
+      let askUsd5 = 0;
+      const step = Math.max(mid * 0.005, 1e-8);
+      const bidBuckets = new Map<number, number>();
+      const askBuckets = new Map<number, number>();
+
+      for (const [pStr, qStr] of bids) {
+        const p = Number(pStr);
+        const q = Number(qStr);
+        const usd = p * q;
+        const dist = (mid - p) / mid;
+        if (dist <= 0.02) bidUsd2 += usd;
+        if (dist <= 0.05) bidUsd5 += usd;
+        const bucket = Math.round(p / step) * step;
+        bidBuckets.set(bucket, (bidBuckets.get(bucket) || 0) + usd);
       }
+
+      for (const [pStr, qStr] of asks) {
+        const p = Number(pStr);
+        const q = Number(qStr);
+        const usd = p * q;
+        const dist = (p - mid) / mid;
+        if (dist <= 0.02) askUsd2 += usd;
+        if (dist <= 0.05) askUsd5 += usd;
+        const bucket = Math.round(p / step) * step;
+        askBuckets.set(bucket, (askBuckets.get(bucket) || 0) + usd);
+      }
+
+      let supPrice = topBid;
+      let supUsd = 0;
+      for (const [bp, busd] of bidBuckets.entries()) {
+        if (busd > supUsd) {
+          supUsd = busd;
+          supPrice = bp;
+        }
+      }
+
+      let resPrice = topAsk;
+      let resUsd = 0;
+      for (const [ap, ausd] of askBuckets.entries()) {
+        if (ausd > resUsd) {
+          resUsd = ausd;
+          resPrice = ap;
+        }
+      }
+
+      const denom = bidUsd2 + askUsd2;
+      const imbalance2 = denom > 0 ? Number((((bidUsd2 - askUsd2) / denom) * 100).toFixed(1)) : 0;
+      const dec = mid < 1 ? 4 : 2;
+      const summary = `L2 DUBINA (${clean}, ±2%): Bid ${formatCompactUsd(bidUsd2)} vs Ask ${formatCompactUsd(askUsd2)} (Imbalans ${imbalance2 >= 0 ? '+' : ''}${imbalance2}%). Support zid: $${supPrice.toFixed(dec)} (${formatCompactUsd(supUsd)}) · Resistance zid: $${resPrice.toFixed(dec)} (${formatCompactUsd(resUsd)}).`;
+
+      const zones: OrderBookZones = {
+        mid_price: Number(mid.toFixed(dec)),
+        bid_usd_2pct: Math.round(bidUsd2),
+        ask_usd_2pct: Math.round(askUsd2),
+        bid_usd_5pct: Math.round(bidUsd5),
+        ask_usd_5pct: Math.round(askUsd5),
+        imbalance_2pct: imbalance2,
+        support_wall_price: Number(supPrice.toFixed(dec)),
+        support_wall_usd: Math.round(supUsd),
+        resistance_wall_price: Number(resPrice.toFixed(dec)),
+        resistance_wall_usd: Math.round(resUsd),
+        summary,
+      };
+      marketCache.set(cacheKey, zones, 60);
+      return zones;
     } catch {
-      // ignore
+      return null;
     }
-    return 'L2 Order Book trenutno nije dostupan.';
   },
 
-  async getNewsAndSentiment(assetName: string, assetType = 'crypto') {
-    const cacheKey = `news_v2_${assetType}_${assetName.toLowerCase()}`;
+  async getOrderBookWalls(ticker: string): Promise<string> {
+    const zones = await AIServiceProvider.getOrderBookZones(ticker);
+    return zones ? zones.summary : 'L2 Order Book trenutno nije dostupan.';
+  },
+
+  async getBinanceFuturesMetrics(ticker: string): Promise<BinanceFuturesMetrics | null> {
+    const clean = ticker.toUpperCase();
+    const symbol = clean.endsWith('USDT') ? clean : `${clean}USDT`;
+    const cacheKey = `futures_v1_${symbol}`;
+    const cached = marketCache.get<BinanceFuturesMetrics>(cacheKey);
+    if (cached) return cached;
+
+    try {
+      const [premRes, oiRes] = await Promise.all([
+        fetch(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`, {
+          signal: AbortSignal.timeout(3500),
+        }),
+        fetch(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${encodeURIComponent(symbol)}`, {
+          signal: AbortSignal.timeout(3500),
+        }),
+      ]);
+      if (!premRes.ok || !oiRes.ok) return null;
+      const prem = (await premRes.json()) as { markPrice?: string; lastFundingRate?: string };
+      const oi = (await oiRes.json()) as { openInterest?: string };
+      const markPrice = Number(prem.markPrice || 0);
+      const fundingPct = Number(prem.lastFundingRate || 0) * 100;
+      const openInterest = Number(oi.openInterest || 0);
+      if (!markPrice || !openInterest) return null;
+
+      const bias: BinanceFuturesMetrics['bias'] =
+        fundingPct >= 0.04 ? 'LONG_CROWDED' : fundingPct <= -0.02 ? 'SHORT_CROWDED' : 'NEUTRAL';
+
+      const metrics: BinanceFuturesMetrics = {
+        symbol,
+        funding_rate_pct: Number(fundingPct.toFixed(4)),
+        mark_price: Number(markPrice.toFixed(markPrice < 1 ? 4 : 2)),
+        open_interest: Number(openInterest.toFixed(2)),
+        open_interest_usd: Math.round(openInterest * markPrice),
+        bias,
+      };
+      marketCache.set(cacheKey, metrics, 120);
+      return metrics;
+    } catch {
+      return null;
+    }
+  },
+
+  async getNewsAndSentiment(assetName: string, assetType = 'crypto', ticker?: string) {
+    const normType = (assetType || 'crypto').toLowerCase();
+    const cleanTicker = (ticker || '').trim().toUpperCase();
+    const cacheKey = `news_v3_${normType}_${(cleanTicker || assetName).toLowerCase()}`;
     const cached = marketCache.get<{
       overall_sentiment: number;
       sentiment_category: string;
       headlines: RssHeadlineItem[];
+      earnings_alert: boolean;
+      earnings_headline?: string;
     }>(cacheKey);
     if (cached) return cached;
 
@@ -1468,74 +1968,152 @@ export const AIServiceProvider = {
       index: 'stock market index',
       commodity: 'commodity futures price',
     };
-    const suffix = suffixMap[assetType] || 'market';
+    const suffix = suffixMap[normType] || 'market';
     const query = encodeURIComponent(`${assetName} ${suffix}`);
-    const url = `https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`;
+    const googleUrl = `https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`;
+    const yahooRssUrl =
+      normType !== 'crypto' && cleanTicker
+        ? `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encodeURIComponent(cleanTicker)}&region=US&lang=en-US`
+        : null;
 
     const positiveWords = [
       'surge', 'jump', 'bull', 'high', 'gain', 'buy', 'up', 'soar',
-      'adopt', 'rally', 'rise', 'boost', 'record', 'growth', 'beats',
+      'adopt', 'rally', 'rise', 'boost', 'record', 'growth', 'beats', 'upgrade', 'outperform',
     ];
     const negativeWords = [
       'crash', 'drop', 'bear', 'low', 'lose', 'sell', 'down', 'hack',
       'scam', 'sue', 'sec', 'fall', 'slump', 'miss', 'recession',
-      'inflation', 'fear', 'concern', 'warning', 'cut', 'layoff',
+      'inflation', 'fear', 'concern', 'warning', 'cut', 'layoff', 'downgrade',
     ];
+    const earningsRegex = /\b(earnings|quarterly results|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|eps|guidance|revenue beat)\b/i;
+
+    const rawItems: Array<{ title: string; link?: string; source?: string; pub_ts?: number; age_label?: string; defaultSource: string }> = [];
+    await Promise.all([
+      (async () => {
+        try {
+          const res = await fetch(googleUrl, { signal: AbortSignal.timeout(5000) });
+          if (res.ok) {
+            const xml = await res.text();
+            for (const it of extractRssItems(xml, 7)) {
+              rawItems.push({ ...it, defaultSource: 'Google News' });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      })(),
+      yahooRssUrl
+        ? (async () => {
+            try {
+              const res = await fetch(yahooRssUrl, {
+                headers: { 'User-Agent': 'Mozilla/5.0' },
+                signal: AbortSignal.timeout(5000),
+              });
+              if (res.ok) {
+                const xml = await res.text();
+                for (const it of extractRssItems(xml, 6)) {
+                  rawItems.push({ ...it, defaultSource: 'Yahoo Finance' });
+                }
+              }
+            } catch {
+              // ignore
+            }
+          })()
+        : Promise.resolve(),
+    ]);
+
+    // Deduplicate cross-source titles & sort newest first
+    const seenKeys = new Set<string>();
+    const deduped = rawItems
+      .sort((a, b) => (b.pub_ts || 0) - (a.pub_ts || 0))
+      .filter((it) => {
+        const norm = it.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 52);
+        if (!norm || seenKeys.has(norm)) return false;
+        seenKeys.add(norm);
+        return true;
+      })
+      .slice(0, 10);
 
     const headlines: RssHeadlineItem[] = [];
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      if (res.ok) {
-        const xml = await res.text();
-        const items = extractRssItems(xml, 6);
-        for (const item of items) {
-          const lower = item.title.toLowerCase();
-          let sentiment = 'neutral';
-          if (positiveWords.some((w) => lower.includes(w))) sentiment = 'positive';
-          else if (negativeWords.some((w) => lower.includes(w))) sentiment = 'negative';
-          headlines.push({
-            text: item.title,
-            sentiment,
-            link: item.link,
-            source: item.source || 'Google News',
-          });
-        }
+    let weightedPos = 0;
+    let weightedNeg = 0;
+    let totalWeight = 0;
+    let earningsAlert = false;
+    let earningsHeadline: string | undefined;
+
+    for (const item of deduped) {
+      const lower = item.title.toLowerCase();
+      let sentiment = 'neutral';
+      if (positiveWords.some((w) => lower.includes(w))) sentiment = 'positive';
+      else if (negativeWords.some((w) => lower.includes(w))) sentiment = 'negative';
+
+      const ageHours = item.pub_ts ? (Date.now() - item.pub_ts) / (1000 * 60 * 60) : 999;
+      const weight = ageHours <= 24 ? 2.0 : ageHours <= 72 ? 1.2 : 0.5;
+      totalWeight += weight;
+      if (sentiment === 'positive') weightedPos += weight;
+      else if (sentiment === 'negative') weightedNeg += weight;
+
+      if (normType === 'stock' && ageHours <= 72 && earningsRegex.test(item.title)) {
+        earningsAlert = true;
+        if (!earningsHeadline) earningsHeadline = item.title;
       }
-    } catch {
-      // ignore
+
+      headlines.push({
+        text: item.title,
+        sentiment,
+        link: item.link,
+        source: item.source || item.defaultSource,
+        age_label: item.age_label,
+        pub_ts: item.pub_ts,
+      });
     }
 
     if (!headlines.length) {
       headlines.push({ text: `Nema pronađenih vesti za ${assetName}.`, sentiment: 'neutral' });
     }
 
-    const pos = headlines.filter((h) => h.sentiment === 'positive').length;
-    const neg = headlines.filter((h) => h.sentiment === 'negative').length;
-    const score = Math.max(0.1, Math.min(0.9, 0.5 + pos * 0.1 - neg * 0.1));
-    const cat = score > 0.6 ? 'POSITIVE' : score < 0.4 ? 'NEGATIVE' : 'NEUTRAL';
+    const netRatio = totalWeight > 0 ? (weightedPos - weightedNeg) / totalWeight : 0;
+    const score = Number(Math.max(0.1, Math.min(0.9, 0.5 + netRatio * 0.4)).toFixed(3));
+    const cat = score > 0.58 ? 'POSITIVE' : score < 0.42 ? 'NEGATIVE' : 'NEUTRAL';
 
-    const result = { overall_sentiment: score, sentiment_category: cat, headlines };
-    marketCache.set(cacheKey, result, 21600);
+    const result = {
+      overall_sentiment: score,
+      sentiment_category: cat,
+      headlines,
+      earnings_alert: earningsAlert,
+      earnings_headline: earningsHeadline,
+    };
+    marketCache.set(cacheKey, result, 14400);
     return result;
   },
 
   async getAssetTelemetry(assetId: string, assetType: string, assetName: string, ticker: string) {
     const resolved = MultiAssetDataProvider.resolveAsset(assetId || ticker, assetType);
-    const [hist90, news, orderBookRaw, polymarket, premiumNews] = await Promise.all([
-      MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 90),
-      AIServiceProvider.getNewsAndSentiment(assetName || ticker, resolved.asset_type),
+    const [hist200, news, l2Zones, futures, polymarket, premiumNews] = await Promise.all([
+      MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 200),
+      AIServiceProvider.getNewsAndSentiment(assetName || ticker, resolved.asset_type, ticker || resolved.asset_id),
       resolved.asset_type === 'crypto'
-        ? AIServiceProvider.getOrderBookWalls(ticker)
-        : Promise.resolve('L2 Order Book je dostupan samo za kripto parove.'),
+        ? AIServiceProvider.getOrderBookZones(ticker)
+        : Promise.resolve(null),
+      resolved.asset_type === 'crypto'
+        ? AIServiceProvider.getBinanceFuturesMetrics(ticker)
+        : Promise.resolve(null),
       PolymarketProvider.getStructuredOdds(assetName || ticker),
       resolved.asset_type === 'crypto'
         ? PremiumNewsProvider.getPremiumNews(assetName || ticker)
         : Promise.resolve([]),
     ]);
 
-    const indicators = computeFullIndicators(hist90);
-    const lastPrice = hist90.length > 0 ? hist90[hist90.length - 1].price : 0;
+    const indicators = computeFullIndicators(hist200);
+    const lastPrice = hist200.length > 0 ? hist200[hist200.length - 1].price : 0;
+    const regime = deriveMarketRegimeContext(lastPrice, indicators);
+    const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
+      resolved.asset_type,
+      resolved.asset_id,
+      hist200
+    );
     const tradeSetup = lastPrice > 0 ? calcSwingTradeSetup({ price: lastPrice, indicators }) : null;
+
     const mergedNews: RssHeadlineItem[] = [
       ...news.headlines,
       ...premiumNews.map((p) => ({
@@ -1543,16 +2121,31 @@ export const AIServiceProvider = {
         sentiment: p.sentiment,
         source: p.source,
         link: p.link,
+        age_label: p.age_label,
+        pub_ts: p.pub_ts,
       })),
     ];
 
     return {
       indicators,
       trade_setup: tradeSetup,
-      order_book: orderBookRaw,
+      trend_regime: regime.trend_regime,
+      rvol: regime.rvol,
+      obv_trend: regime.obv_trend,
+      obv_trend_pct: regime.obv_trend_pct,
+      order_book: l2Zones
+        ? l2Zones.summary
+        : resolved.asset_type === 'crypto'
+          ? 'L2 Order Book trenutno nije dostupan.'
+          : 'L2 Order Book je dostupan samo za kripto parove.',
+      l2_zones: l2Zones,
+      futures,
+      relative_strength: relativeStrength,
+      earnings_alert: news.earnings_alert,
+      earnings_headline: news.earnings_headline,
       sentiment_category: news.sentiment_category,
       overall_sentiment: news.overall_sentiment,
-      headlines: mergedNews.slice(0, 8),
+      headlines: mergedNews.slice(0, 10),
       polymarket,
     };
   },
@@ -1567,32 +2160,64 @@ export const AIServiceProvider = {
   ): Promise<Record<string, unknown>> {
     const now = new Date();
     const trenutniDatum = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
-    const allPrices = historyData.map((h) => Number(h.price.toFixed(4)));
-    const priceTrend = allPrices.slice(-10);
+    const resolved = MultiAssetDataProvider.resolveAsset(ticker || assetName, assetType);
 
-    const indicators = calcIndicators(allPrices);
-    const fullIndicators = computeFullIndicators(historyData);
-    const indStr =
-      Object.keys(indicators).length > 0
-        ? Object.entries(indicators)
-            .map(([k, v]) => `${k.toUpperCase()}=${v}`)
-            .join(', ')
-        : 'Nema dovoljno podataka';
-
-    const lastVolume = historyData.length > 0 ? historyData[historyData.length - 1].volume || 0 : 0;
-    const volStr = lastVolume ? `Vol: ${Math.round(lastVolume).toLocaleString()}` : 'Vol: N/A';
-
-    const [orderBookData, newsSentimentData, polymarketOdds, premiumNews] = await Promise.all([
-      AIServiceProvider.getOrderBookWalls(ticker),
-      AIServiceProvider.getNewsAndSentiment(assetName, assetType),
+    // Ensure 200d history for SMA_50/200, 52W levels, RVOL, OBV, and Relative Strength
+    const [hist200Fetched, l2Zones, futures, newsSentimentData, polymarketOdds, premiumNews] = await Promise.all([
+      historyData.length >= 160
+        ? Promise.resolve(historyData)
+        : MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 200),
+      resolved.asset_type === 'crypto' ? AIServiceProvider.getOrderBookZones(ticker) : Promise.resolve(null),
+      resolved.asset_type === 'crypto' ? AIServiceProvider.getBinanceFuturesMetrics(ticker) : Promise.resolve(null),
+      AIServiceProvider.getNewsAndSentiment(assetName, resolved.asset_type, ticker || resolved.asset_id),
       PolymarketProvider.getMarketOdds(assetName),
-      PremiumNewsProvider.getPremiumNews(assetName),
+      resolved.asset_type === 'crypto' ? PremiumNewsProvider.getPremiumNews(assetName) : Promise.resolve([]),
     ]);
 
-    const newsCat = newsSentimentData.sentiment_category || 'NEUTRAL';
+    const hist200 = hist200Fetched.length >= historyData.length ? hist200Fetched : historyData;
+    const allPrices = hist200.map((h) => Number(h.price.toFixed(4)));
+    const priceTrend = allPrices.slice(-10);
+    const fullIndicators = computeFullIndicators(hist200);
+    const effectivePrice = cena > 0 ? cena : allPrices[allPrices.length - 1] || 0;
+    const regime = deriveMarketRegimeContext(effectivePrice, fullIndicators);
+    const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
+      resolved.asset_type,
+      resolved.asset_id,
+      hist200
+    );
+
+    const quantBase = buildQuantitativeAnalysis({
+      assetName,
+      ticker,
+      assetType: resolved.asset_type,
+      price: effectivePrice,
+      change24h: promena,
+      fullIndicators,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData,
+      orderBookZones: l2Zones,
+      futures,
+      relativeStrength,
+      premiumNews,
+    });
+    const baseSetup = quantBase.trade_setup as SwingTradeSetup;
+
+    const indSummaryParts = [
+      `Trend=${regime.trend_regime}`,
+      `RSI(14)=${fullIndicators.RSI_14 ?? 'N/A'}`,
+      `SMA(20)=${fullIndicators.SMA_20 ?? 'N/A'}`,
+      `SMA(50)=${fullIndicators.SMA_50 ?? 'N/A'}`,
+      `SMA(200)=${fullIndicators.SMA_200 ?? 'N/A'}`,
+      `ATR(14)=${fullIndicators.ATR_14 ?? 'N/A'} (${fullIndicators.ATR_pct ?? 'N/A'}%)`,
+      `RVOL=${regime.rvol !== null ? `${regime.rvol}x` : 'N/A'}`,
+      `OBV=${regime.obv_trend}`,
+      `MACD=${fullIndicators.MACD ?? 'N/A'}`,
+    ];
     const newsHeadlinesStr = newsSentimentData.headlines
       .slice(0, 4)
-      .map((h) => h.text.slice(0, 80))
+      .map((h) => `[${h.age_label || 'sveže'}] ${h.text.slice(0, 80)}`)
       .join('; ');
 
     const candidates = getProviderCandidates();
@@ -1602,27 +2227,37 @@ export const AIServiceProvider = {
           role: 'system',
           content: `Kvantni swing-trading analitičar (horizont 3-14 dana). DANAŠNJI DATUM: ${trenutniDatum}.
 Analiziraš ISKLJUČIVO sredstvo: ${assetName} (${ticker}).
-Ignorisi sve ostale instrumente koji se pominju u vestima osim ako DIREKTNO utiču na ${assetName}.
 Sintetiši podatke i vrati ISKLJUČIVO čisti JSON bez markdown formata.
 
-VAŽNO: Trenutna cena je TAČNO $${cena}. Forecast mora biti realna projekcija ove cene za 7 dana.
-Dozvoljeni opseg: expected/bull/bear MORA biti između ${(cena * 0.7).toFixed(2)} i ${(cena * 1.5).toFixed(2)}. NE SMEŠ koristiti cene iz starog training data!
-Katalizatori moraju biti specifični za ${assetName}, ne za druga sredstva.
+VAŽNO: Trenutna cena je TAČNO $${effectivePrice}. 7D Forecast mora biti realna projekcija usklađena sa ATR(14) i tehničkim Target 1 ($${baseSetup.target_1}) / Stop-Loss ($${baseSetup.stop_loss}) nivoima.
+Dozvoljeni opseg: expected/bull/bear MORA biti između ${(effectivePrice * 0.7).toFixed(2)} i ${(effectivePrice * 1.5).toFixed(2)}.
+Katalizatori moraju biti specifični za ${assetName}.
 
-Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
+Struktura JSON odgovora:
 {
 "news_sentiment": {"score": "BULLISH/BEARISH/NEUTRAL", "headline": "Najvažnija vest o ${assetName} u jednoj rečenici"},
-"stance": "BULLISH",
-"summary": "Kratka sinteza za ${assetName}.",
-"catalysts": ["katalizator specifičan za ${assetName}"],
-"recommendation": "BUY",
-"risk_level": "LOW",
-"forecast": {"expected": ${(cena * 1.03).toFixed(2)}, "bull": ${(cena * 1.1).toFixed(2)}, "bear": ${(cena * 0.92).toFixed(2)}, "confidence": 75}
+"stance": "${String(quantBase.stance || 'NEUTRAL')}",
+"summary": "Kratka swing sinteza za ${assetName}.",
+"catalysts": ["katalizator 1", "katalizator 2", "katalizator 3"],
+"recommendation": "${String(quantBase.recommendation || 'HOLD')}",
+"risk_level": "${String(quantBase.risk_level || 'MEDIUM')}",
+"forecast": {"expected": ${(quantBase.forecast as { expected: number }).expected}, "bull": ${(quantBase.forecast as { bull: number }).bull}, "bear": ${(quantBase.forecast as { bear: number }).bear}, "confidence": ${(quantBase.forecast as { confidence: number }).confidence}}
 }`,
         },
         {
           role: 'user',
-          content: `Analiziraj: ${assetName} (${ticker})\nTrenutna cena: $${cena}, Promena24h: ${promena.toFixed(2)}%\nTrend(10t): ${JSON.stringify(priceTrend)}\nIndikatori: ${indStr}\n${volStr}\nL2: ${orderBookData.slice(0, 150)}\nNews sentiment za ${assetName}: ${newsCat} | ${newsHeadlinesStr}\nOpklade: ${polymarketOdds.slice(0, 150)}\nPremium vesti: ${JSON.stringify(premiumNews).slice(0, 200)}`,
+          content: `Analiziraj: ${assetName} (${ticker}) [${resolved.asset_type}]
+Cena: $${effectivePrice}, Promena 24h: ${promena.toFixed(2)}%
+Trend(10d): ${JSON.stringify(priceTrend)}
+Indikatori (200D): ${indSummaryParts.join(', ')}
+52W opseg: $${fullIndicators.Low_52W ?? 'N/A'} – $${fullIndicators.High_52W ?? 'N/A'}
+Swing sidro (ATR): Support=$${baseSetup.support_level}, Resistance=$${baseSetup.resistance_level}, Target1=$${baseSetup.target_1}, StopLoss=$${baseSetup.stop_loss}
+${relativeStrength ? `Relativna snaga (30D): ${ticker} ${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d}% (${relativeStrength.status})` : ''}
+${l2Zones ? l2Zones.summary : ''}
+${futures ? `Futures: Funding=${futures.funding_rate_pct}%, OI=${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
+${newsSentimentData.earnings_alert ? `UPOZORENJE: Detektovane sveže earnings vesti (<72h): ${newsSentimentData.earnings_headline}` : ''}
+News sentiment: ${newsSentimentData.sentiment_category} | ${newsHeadlinesStr}
+Polymarket: ${polymarketOdds.slice(0, 150)}`,
         },
       ];
 
@@ -1639,12 +2274,29 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
             if (!rawContent) throw new Error('Model je vratio prazan odgovor.');
             const cleaned = rawContent.replace(/```json/g, '').replace(/```/g, '').trim();
             const parsed = JSON.parse(cleaned) as Record<string, unknown>;
-            parsed.trade_setup = calcSwingTradeSetup({
-              price: cena,
-              stance: String(parsed.stance || 'NEUTRAL'),
-              recommendation: String(parsed.recommendation || 'HOLD'),
+            const finalStance = String(parsed.stance || quantBase.stance || 'NEUTRAL');
+            const finalRec = String(parsed.recommendation || quantBase.recommendation || 'HOLD');
+            const finalSetup = calcSwingTradeSetup({
+              price: effectivePrice,
+              stance: finalStance,
+              recommendation: finalRec,
               indicators: fullIndicators,
             });
+            parsed.trade_setup = finalSetup;
+            parsed.forecast = reconcileForecastWithSetup(
+              parsed.forecast as { expected?: unknown; bull?: unknown; bear?: unknown; confidence?: unknown },
+              effectivePrice,
+              finalSetup,
+              finalStance
+            );
+            parsed.trend_regime = regime.trend_regime;
+            parsed.rvol = regime.rvol;
+            parsed.obv_trend = regime.obv_trend;
+            parsed.relative_strength = relativeStrength;
+            parsed.futures = futures;
+            parsed.l2_zones = l2Zones;
+            parsed.earnings_alert = newsSentimentData.earnings_alert;
+            parsed.earnings_headline = newsSentimentData.earnings_headline;
             return parsed;
           } catch {
             // Try next candidate or fall back to quantitative live-data synthesis
@@ -1653,24 +2305,17 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
       }
     }
 
-    const quant = buildQuantitativeAnalysis({
-      assetName,
-      ticker,
-      assetType,
-      price: cena,
-      change24h: promena,
-      indicators,
-      newsSentimentData,
-      orderBookData,
-      premiumNews,
-    });
-    quant.trade_setup = calcSwingTradeSetup({
-      price: cena,
-      stance: String(quant.stance || 'NEUTRAL'),
-      recommendation: String(quant.recommendation || 'HOLD'),
-      indicators: fullIndicators,
-    });
-    return quant;
+    return {
+      ...quantBase,
+      trend_regime: regime.trend_regime,
+      rvol: regime.rvol,
+      obv_trend: regime.obv_trend,
+      relative_strength: relativeStrength,
+      futures,
+      l2_zones: l2Zones,
+      earnings_alert: newsSentimentData.earnings_alert,
+      earnings_headline: newsSentimentData.earnings_headline,
+    };
   },
 
   async getChatResponse(
@@ -1702,13 +2347,23 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
         telemetrySummary = [
           `Instrument: ${aName} (${aTicker}, ${aType})`,
           `Cena: $${Number(assetContext.current_price || 0).toFixed(2)} (${Number(assetContext.change_24h || 0) >= 0 ? '+' : ''}${Number(assetContext.change_24h || 0).toFixed(2)}%)`,
+          `Trend režim (200D): ${telemetry.trend_regime || 'SIDEWAYS'}`,
+          ind.SMA_50 !== null && ind.SMA_50 !== undefined ? `SMA(50): $${ind.SMA_50}` : '',
+          ind.SMA_200 !== null && ind.SMA_200 !== undefined ? `SMA(200): $${ind.SMA_200}` : '',
           ind.RSI_14 !== undefined ? `RSI(14): ${ind.RSI_14}` : '',
           ind.SMA_20 !== undefined ? `SMA(20): $${ind.SMA_20}` : '',
           ind.MACD !== undefined ? `MACD: ${ind.MACD} (Signal: ${ind.MACD_signal ?? 'N/A'})` : '',
+          telemetry.rvol !== null && telemetry.rvol !== undefined ? `RVOL: ${telemetry.rvol}x · OBV: ${telemetry.obv_trend}` : '',
+          telemetry.relative_strength
+            ? `Relativna snaga (30D): ${telemetry.relative_strength.asset_return_30d}% vs ${telemetry.relative_strength.benchmark} ${telemetry.relative_strength.benchmark_return_30d}% (${telemetry.relative_strength.status})`
+            : '',
+          telemetry.futures
+            ? `Binance Futures: Funding ${telemetry.futures.funding_rate_pct}%, OI ${formatCompactUsd(telemetry.futures.open_interest_usd)} (${telemetry.futures.bias})`
+            : '',
           ind.BB_lower !== undefined && ind.BB_upper !== undefined
             ? `Bollinger: $${ind.BB_lower} – $${ind.BB_upper}`
             : '',
-          `Sentiment vesti: ${telemetry.sentiment_category}`,
+          `Sentiment vesti: ${telemetry.sentiment_category}${telemetry.earnings_alert ? ' (EARNINGS PROZOR <72h)' : ''}`,
           telemetry.order_book && !telemetry.order_book.includes('nije dostupan') && !telemetry.order_book.includes('samo za kripto')
             ? telemetry.order_book
             : '',
@@ -1764,6 +2419,7 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
       const price = Number(assetContext.current_price || 0);
       const chg = Number(assetContext.change_24h || 0);
       const sma20 = typeof ind.SMA_20 === 'number' ? ind.SMA_20 : null;
+      const sma50 = typeof ind.SMA_50 === 'number' ? ind.SMA_50 : null;
       const rsi14 = typeof ind.RSI_14 === 'number' ? ind.RSI_14 : null;
       const bbLow = typeof ind.BB_lower === 'number' ? ind.BB_lower : null;
       const bbHigh = typeof ind.BB_upper === 'number' ? ind.BB_upper : null;
@@ -1773,12 +2429,18 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
         lines.push(
           `**Pregled kretanja za ${aName} (${aTicker}):** Cena trenutno iznosi **$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}** (${chg >= 0 ? '+' : ''}${chg.toFixed(2)}% u poslednja 24h).`
         );
-        lines.push(`Medijski sentiment iz RSS izvora je **${telemetry.sentiment_category}**.`);
+        lines.push(
+          `Trend režim (200D) je **${telemetry.trend_regime}**, RVOL je **${telemetry.rvol !== null && telemetry.rvol !== undefined ? `${telemetry.rvol}x` : 'N/A'}**, a medijski sentiment je **${telemetry.sentiment_category}**.`
+        );
+        if (telemetry.earnings_alert && telemetry.earnings_headline) {
+          lines.push(`⚠️ **Earnings prozor (<72h):** *${telemetry.earnings_headline}*`);
+        }
         if (telemetry.headlines[0]?.text) {
-          lines.push(`Glavni naslov: *"${telemetry.headlines[0].text}"*`);
+          lines.push(`Glavni naslov (${telemetry.headlines[0].age_label || 'sveže'}): *"${telemetry.headlines[0].text}"*`);
         }
       } else if (qLower.includes('podrš') || qLower.includes('otpor') || qLower.includes('indikator') || qLower.includes('tehni')) {
-        lines.push(`**Tehnički presek za ${aName} (${aTicker}):**`);
+        lines.push(`**Tehnički presek (200D) za ${aName} (${aTicker}):**`);
+        lines.push(`- **Režim trenda:** ${telemetry.trend_regime}${sma50 !== null ? ` (SMA 50: $${sma50.toFixed(2)})` : ''}`);
         if (rsi14 !== null) {
           const rsiDesc = rsi14 > 70 ? 'zona prekupljenosti (>70)' : rsi14 < 30 ? 'zona preprodanosti (<30)' : 'neutralan zamah';
           lines.push(`- **RSI (14):** ${rsi14} (${rsiDesc})`);
@@ -1786,25 +2448,36 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
         if (sma20 !== null) {
           lines.push(`- **SMA (20):** $${sma20.toFixed(2)} — cena je ${price >= sma20 ? 'iznad' : 'ispod'} 20-dnevnog proseka`);
         }
+        lines.push(`- **Volumen & Tok:** RVOL=${telemetry.rvol !== null && telemetry.rvol !== undefined ? `${telemetry.rvol}x` : 'N/A'} · OBV(10D)=${telemetry.obv_trend}`);
         if (bbLow !== null && bbHigh !== null) {
-          lines.push(`- **Bollinger opseg (podrška/otpor):** $${bbLow.toFixed(2)} – $${bbHigh.toFixed(2)}`);
+          lines.push(`- **Bollinger opseg:** $${bbLow.toFixed(2)} – $${bbHigh.toFixed(2)}`);
         }
         if (telemetry.order_book && !telemetry.order_book.includes('nije dostupan') && !telemetry.order_book.includes('samo za kripto')) {
           lines.push(`- **${telemetry.order_book}**`);
         }
+        if (telemetry.futures) {
+          lines.push(
+            `- **Binance Futures:** Funding ${telemetry.futures.funding_rate_pct}% · Open Interest ${formatCompactUsd(telemetry.futures.open_interest_usd)}`
+          );
+        }
       } else {
         lines.push(`**Kvantitativni sažetak za ${aName} (${aTicker}):**`);
         lines.push(
-          `- **Cena:** $${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%)`
+          `- **Cena & Trend:** $${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%) · ${telemetry.trend_regime}`
         );
         if (rsi14 !== null && sma20 !== null) {
-          lines.push(`- **Momentum:** RSI(14)=${rsi14}, SMA(20)=$${sma20.toFixed(2)}, MACD=${ind.MACD ?? 'N/A'}`);
+          lines.push(`- **Momentum & Volumen:** RSI(14)=${rsi14}, RVOL=${telemetry.rvol !== null && telemetry.rvol !== undefined ? `${telemetry.rvol}x` : 'N/A'}, MACD=${ind.MACD ?? 'N/A'}`);
+        }
+        if (telemetry.relative_strength) {
+          lines.push(
+            `- **Relativna snaga (30D):** ${telemetry.relative_strength.asset_return_30d}% vs ${telemetry.relative_strength.benchmark} ${telemetry.relative_strength.benchmark_return_30d}% (${telemetry.relative_strength.status})`
+          );
         }
         if (telemetry.polymarket.length > 0) {
           lines.push(`- **Polymarket:** ${telemetry.polymarket[0].question} (${telemetry.polymarket[0].odds})`);
         }
         if (telemetry.headlines[0]?.text) {
-          lines.push(`- **Aktuelno u vestima:** ${telemetry.headlines[0].text}`);
+          lines.push(`- **Aktuelno (${telemetry.headlines[0].age_label || 'sveže'}):** ${telemetry.headlines[0].text}`);
         }
       }
 
@@ -1825,35 +2498,15 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
 
 export const FinancialAgentService = {
   async _collectCryptoData(coinId: string) {
-    const cached = AssetIndicatorCacheService.get(coinId, 'crypto');
-    if (cached) {
-      return {
-        current_price: cached.current_price,
-        change_percent: cached.change_percent,
-        price_series: cached.price_series,
-        name: coinId,
-        indicators: cached.indicators,
-      };
-    }
-
-    const [details, history] = await Promise.all([
+    const [details, hist200] = await Promise.all([
       CryptoDataProvider.getAssetDetails(coinId),
-      CryptoDataProvider.getPriceHistory(coinId, 30),
+      CryptoDataProvider.getPriceHistory(coinId, 200),
     ]);
 
-    const allPrices = history.map((h) => Number(h.price.toFixed(4)));
+    const allPrices = hist200.map((h) => Number(h.price.toFixed(4)));
     const series = allPrices.slice(-10);
-    const rawInd = calcIndicators(allPrices);
-    const indicators: Record<string, number | null> = {};
-    if (rawInd.sma20 !== undefined) indicators.SMA_20 = rawInd.sma20;
-    if (rawInd.ema12 !== undefined) indicators.EMA_20 = rawInd.ema12;
-    if (rawInd.rsi14 !== undefined) indicators.RSI_14 = rawInd.rsi14;
-    if (rawInd.macd !== undefined) indicators.MACD = rawInd.macd;
-    if (rawInd.bb_upper !== undefined) indicators.BB_upper = rawInd.bb_upper;
-    if (rawInd.bb_middle !== undefined) indicators.BB_middle = rawInd.bb_middle;
-    if (rawInd.bb_lower !== undefined) indicators.BB_lower = rawInd.bb_lower;
-
-    const currentPrice = details?.current_price || 0;
+    const indicators = computeFullIndicators(hist200);
+    const currentPrice = details?.current_price || allPrices[allPrices.length - 1] || 0;
     const changePercent = details?.change_24h || 0;
 
     AssetIndicatorCacheService.save(coinId, 'crypto', currentPrice, changePercent, series, indicators);
@@ -1862,37 +2515,27 @@ export const FinancialAgentService = {
       current_price: currentPrice,
       change_percent: changePercent,
       price_series: series,
+      history: hist200,
       name: details?.name || coinId,
       indicators,
     };
   },
 
   async _collectStockData(ticker: string) {
-    const cached = AssetIndicatorCacheService.get(ticker, 'stock');
-    if (cached) {
-      return {
-        current_price: cached.current_price,
-        change_percent: cached.change_percent,
-        price_series: cached.price_series,
-        name: ticker,
-        indicators: cached.indicators,
-      };
-    }
-
-    const [details, hist3mo] = await Promise.all([
+    const [details, hist200] = await Promise.all([
       MultiAssetDataProvider._getYahooAssetDetails(ticker, 'stock'),
-      MultiAssetDataProvider._getYahooHistory(ticker, 90),
+      MultiAssetDataProvider._getYahooHistory(ticker, 200),
     ]);
 
-    if (!hist3mo.length) {
+    if (!hist200.length) {
       return { error: `Nema podataka za ${ticker}` };
     }
 
-    const current = hist3mo[hist3mo.length - 1].price;
-    const prev = hist3mo.length > 1 ? hist3mo[hist3mo.length - 2].price : current;
-    const change = prev ? ((current - prev) / prev) * 100 : 0;
-    const series = hist3mo.slice(-10).map((h) => Number(h.price.toFixed(4)));
-    const indicators = computeFullIndicators(hist3mo);
+    const current = details.current_price > 0 ? details.current_price : hist200[hist200.length - 1].price;
+    const prev = hist200.length > 1 ? hist200[hist200.length - 2].price : current;
+    const change = details.change_24h || (prev ? ((current - prev) / prev) * 100 : 0);
+    const series = hist200.slice(-10).map((h) => Number(h.price.toFixed(4)));
+    const indicators = computeFullIndicators(hist200);
 
     AssetIndicatorCacheService.save(ticker, 'stock', current, change, series, indicators);
 
@@ -1900,6 +2543,7 @@ export const FinancialAgentService = {
       current_price: current,
       change_percent: change,
       price_series: series,
+      history: hist200,
       name: details.name || ticker,
       indicators,
     };
@@ -1918,12 +2562,16 @@ export const FinancialAgentService = {
       return { error: marketData.error };
     }
 
-    const [newsResult, polyResult] = await Promise.all([
-      AIServiceProvider.getNewsAndSentiment(instrumentName, normalized).catch(() => ({
+    const [newsResult, polyResult, l2Zones, futures, relativeStrength] = await Promise.all([
+      AIServiceProvider.getNewsAndSentiment(instrumentName, normalized, ticker || resolved.asset_id).catch(() => ({
         headlines: [],
         sentiment_category: 'NEUTRAL',
+        earnings_alert: false,
       })),
       PolymarketProvider.getMarketOdds(instrumentName).catch(() => 'Nema podataka.'),
+      resolved.asset_type === 'crypto' ? AIServiceProvider.getOrderBookZones(ticker) : Promise.resolve(null),
+      resolved.asset_type === 'crypto' ? AIServiceProvider.getBinanceFuturesMetrics(ticker) : Promise.resolve(null),
+      MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, marketData.history || []),
     ]);
 
     const candidates = getProviderCandidates();
@@ -1931,6 +2579,7 @@ export const FinancialAgentService = {
     const price = marketData.current_price || 0;
     const change = marketData.change_percent || 0;
     const series = marketData.price_series || [];
+    const regime = deriveMarketRegimeContext(price, ind);
     const heads = (newsResult.headlines || []).slice(0, 4).map((h) => h.text || '');
     const now = new Date();
     const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
@@ -1957,23 +2606,27 @@ export const FinancialAgentService = {
 **Promena (24h/dan):** ${change >= 0 ? '+' : ''}${change.toFixed(2)}%
 **Trend cene (posledn. 10 perioda):** ${JSON.stringify(series)}
 
-**Tehnički indikatori:**
-- SMA_20: ${fmt(ind.SMA_20)}
-- EMA_20: ${fmt(ind.EMA_20)}
-- RSI_14: ${fmt(ind.RSI_14)}
+**Tehnički indikatori (200D):**
+- Trend Režim: ${regime.trend_regime}
+- SMA_20 / SMA_50 / SMA_200: ${fmt(ind.SMA_20)} / ${fmt(ind.SMA_50)} / ${fmt(ind.SMA_200)}
+- 52W High / Low: ${fmt(ind.High_52W)} / ${fmt(ind.Low_52W)}
+- RVOL: ${regime.rvol ?? 'N/A'}x | OBV (10D): ${regime.obv_trend}
+- ATR_14: ${fmt(ind.ATR_14)} (${fmt(ind.ATR_pct)}%) | RSI_14: ${fmt(ind.RSI_14)}
 - MACD: ${fmt(ind.MACD)} | Signal: ${fmt(ind.MACD_signal)} | Histogram: ${fmt(ind.MACD_histogram)}
 - Bollinger: Gornja ${fmt(ind.BB_upper)} | Srednja ${fmt(ind.BB_middle)} | Donja ${fmt(ind.BB_lower)}
-- Stochastic K/D: ${fmt(ind.Stochastic_K)} / ${fmt(ind.Stochastic_D)}
-- Williams %R: ${fmt(ind.Williams_R)}
+- Stochastic K/D: ${fmt(ind.Stochastic_K)} / ${fmt(ind.Stochastic_D)} | Williams %R: ${fmt(ind.Williams_R)}
+${relativeStrength ? `- Relativna snaga (30D): ${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d}% (${relativeStrength.status})` : ''}
+${l2Zones ? `- L2 Dubina: ${l2Zones.summary}` : ''}
+${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
 
-**Sentiment vesti:** ${newsResult.sentiment_category || 'NEUTRAL'}
+**Sentiment vesti:** ${newsResult.sentiment_category || 'NEUTRAL'}${newsResult.earnings_alert ? ' (EARNINGS PROZOR <72h DETEKTOVAN)' : ''}
 **Relevantne vesti:** ${JSON.stringify(heads)}
 **Polymarket:** ${String(polyResult).slice(0, 200)}
 
 Struktura izveštaja:
 1. Tehnička analiza (${instrumentName})
 2. Fundamentalni faktori i tržišni kontekst
-3. Prognoza (kratkoročna i srednjoročna)
+3. Prognoza (kratkoročna i srednjoročna, 3–14 dana)
 4. Preporuka i nivo rizika
 
 Navedi konkretne cene, procente i nivoe podrške/otpora.`;
@@ -2030,6 +2683,12 @@ Navedi konkretne cene, procente i nivoe podrške/otpora.`;
         change,
         series,
         ind,
+        trendRegime: regime.trend_regime,
+        rvol: regime.rvol,
+        obvTrend: regime.obv_trend,
+        relativeStrength,
+        futures,
+        l2Summary: l2Zones ? l2Zones.summary : 'L2 Order Book je dostupan samo za kripto parove.',
         news: newsResult,
         poly: String(polyResult),
       });

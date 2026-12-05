@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   Calculator,
   ChevronRight,
@@ -43,6 +44,13 @@ function fmtPrice(v: number): string {
     minimumFractionDigits: v > 0 && v < 1 ? 4 : 2,
     maximumFractionDigits: v > 0 && v < 1 ? 4 : 2,
   })}`;
+}
+
+function fmtCompactUsd(v: number): string {
+  if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+  if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
 }
 
 export function DetailsView({
@@ -223,6 +231,8 @@ export function DetailsView({
   const ind = telemetry?.indicators || {};
   const rsi = typeof ind.RSI_14 === 'number' ? ind.RSI_14 : null;
   const sma20 = typeof ind.SMA_20 === 'number' ? ind.SMA_20 : null;
+  const sma50 = typeof ind.SMA_50 === 'number' ? ind.SMA_50 : null;
+  const sma200 = typeof ind.SMA_200 === 'number' ? ind.SMA_200 : null;
   const ema20 = typeof ind.EMA_20 === 'number' ? ind.EMA_20 : null;
   const macd = typeof ind.MACD === 'number' ? ind.MACD : null;
   const macdSig = typeof ind.MACD_signal === 'number' ? ind.MACD_signal : null;
@@ -230,8 +240,19 @@ export function DetailsView({
   const bbLow = typeof ind.BB_lower === 'number' ? ind.BB_lower : null;
   const atr14 = typeof ind.ATR_14 === 'number' ? ind.ATR_14 : null;
   const atrPct = typeof ind.ATR_pct === 'number' ? ind.ATR_pct : null;
+  const high52 = typeof ind.High_52W === 'number' ? ind.High_52W : null;
+  const low52 = typeof ind.Low_52W === 'number' ? ind.Low_52W : null;
   const stochK = typeof ind.Stochastic_K === 'number' ? ind.Stochastic_K : null;
   const willR = typeof ind.Williams_R === 'number' ? ind.Williams_R : null;
+
+  const trendRegime = analysis?.trend_regime || telemetry?.trend_regime;
+  const rvol = analysis?.rvol ?? telemetry?.rvol ?? null;
+  const obvTrend = analysis?.obv_trend || telemetry?.obv_trend;
+  const relStrength = analysis?.relative_strength || telemetry?.relative_strength || null;
+  const l2Zones = analysis?.l2_zones || telemetry?.l2_zones || null;
+  const futures = analysis?.futures || telemetry?.futures || null;
+  const earningsAlert = Boolean(analysis?.earnings_alert || telemetry?.earnings_alert);
+  const earningsHeadline = analysis?.earnings_headline || telemetry?.earnings_headline;
 
   // Risk & Position Sizing math
   const capital = Math.max(0, Number.parseFloat(capitalInput) || 0);
@@ -263,7 +284,7 @@ export function DetailsView({
             onAskExplore(
               `Zašto se cena za ${asset.name} (${ticker}) pomerila ${isPositive ? '+' : ''}${change.toFixed(
                 2
-              )}% danas? Analiziraj swing setup, vesti i nivoe podrške/otpora.`
+              )}% danas? Analiziraj swing setup, volumen, vesti i nivoe podrške/otpora.`
             )
           }
           className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0 transition-colors"
@@ -272,6 +293,21 @@ export function DetailsView({
           <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {/* Earnings Window Warning Banner */}
+      {earningsAlert && (
+        <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-400/5 border border-amber-400/25 text-xs">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold text-amber-300">
+              Detektovan Earnings prozor (&lt;72h) — povišen rizik gap volatilnosti
+            </div>
+            {earningsHeadline && (
+              <div className="text-slate-300 truncate">{earningsHeadline}</div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Breadcrumb + Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -302,7 +338,7 @@ export function DetailsView({
             <h1 className="text-2xl font-bold text-white truncate">{asset.name || ticker}</h1>
           </div>
 
-          <div className="flex items-baseline gap-3 pt-0.5">
+          <div className="flex flex-wrap items-baseline gap-3 pt-0.5">
             <span className="text-3xl font-bold text-white font-mono tabular-nums">
               {fmtPrice(currentPrice)}
             </span>
@@ -314,6 +350,36 @@ export function DetailsView({
               {isPositive ? '+' : ''}
               {change.toFixed(2)}% (24h)
             </span>
+            {trendRegime && (
+              <span className="text-xs text-slate-400 font-mono tabular-nums">
+                Režim (200D):{' '}
+                <strong
+                  className={
+                    trendRegime === 'UPTREND'
+                      ? 'text-green-400'
+                      : trendRegime === 'DOWNTREND'
+                        ? 'text-red-400'
+                        : 'text-amber-400'
+                  }
+                >
+                  {trendRegime}
+                </strong>
+                {rvol !== null && (
+                  <>
+                    {' · '}RVOL <strong className="text-slate-200">{rvol.toFixed(2)}x</strong>
+                  </>
+                )}
+                {relStrength && (
+                  <>
+                    {' · '}RS vs {relStrength.benchmark}:{' '}
+                    <strong className={relStrength.spread_pct >= 0 ? 'text-green-400' : 'text-red-400'}>
+                      {relStrength.spread_pct >= 0 ? '+' : ''}
+                      {relStrength.spread_pct}%
+                    </strong>
+                  </>
+                )}
+              </span>
+            )}
           </div>
         </div>
 
@@ -370,7 +436,7 @@ export function DetailsView({
           {loading && (
             <div className="flex flex-col items-center justify-center py-10 space-y-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
               <div className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-              <p className="text-xs text-slate-400">Kvantitativna swing sinteza u toku...</p>
+              <p className="text-xs text-slate-400">Kvantitativna swing sinteza (200D + likvidnost) u toku...</p>
             </div>
           )}
 
@@ -390,18 +456,26 @@ export function DetailsView({
                       <Crosshair className="w-4 h-4 text-blue-400" />
                       <span>Swing Trade Plan ({tradeSetup.horizon})</span>
                     </div>
-                    <div className="flex items-center gap-2 text-xs tabular-nums">
+                    <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
                       <span className="text-slate-400">
                         ATR(14): <strong className="text-slate-200 font-mono">{tradeSetup.atr_pct}%</strong>
                       </span>
-                      <span>·</span>
+                      {obvTrend && (
+                        <>
+                          <span className="text-slate-600">·</span>
+                          <span className="text-slate-400">
+                            OBV: <strong className="text-slate-200">{obvTrend}</strong>
+                          </span>
+                        </>
+                      )}
+                      <span className="text-slate-600">·</span>
                       <span
-                        className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                        className={`font-bold text-xs font-mono ${
                           tradeSetup.direction === 'LONG'
-                            ? 'text-green-400 bg-green-400/10'
+                            ? 'text-green-400'
                             : tradeSetup.direction === 'SHORT'
-                              ? 'text-red-400 bg-red-400/10'
-                              : 'text-amber-400 bg-amber-400/10'
+                              ? 'text-red-400'
+                              : 'text-amber-400'
                         }`}
                       >
                         {tradeSetup.direction} · R:R 1:{tradeSetup.risk_reward}
@@ -411,25 +485,25 @@ export function DetailsView({
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
                     <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
-                      <div className="text-[10px] text-slate-400 uppercase">Zona ulaza</div>
+                      <div className="text-[11px] text-slate-400">Zona ulaza</div>
                       <div className="text-xs font-mono font-bold text-white mt-0.5">
                         {fmtPrice(tradeSetup.entry_low)} – {fmtPrice(tradeSetup.entry_high)}
                       </div>
                     </div>
                     <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
-                      <div className="text-[10px] text-red-400 uppercase font-semibold">Stop-Loss (1.5×ATR)</div>
+                      <div className="text-[11px] text-red-400 font-semibold">Stop-Loss (1.5×ATR)</div>
                       <div className="text-xs font-mono font-bold text-white mt-0.5">
                         {fmtPrice(tradeSetup.stop_loss)}
                       </div>
                     </div>
                     <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
-                      <div className="text-[10px] text-green-400 uppercase font-semibold">Target 1</div>
+                      <div className="text-[11px] text-green-400 font-semibold">Target 1</div>
                       <div className="text-xs font-mono font-bold text-white mt-0.5">
                         {fmtPrice(tradeSetup.target_1)}
                       </div>
                     </div>
                     <div className="p-2.5 rounded-lg bg-emerald-400/5 border border-emerald-400/20">
-                      <div className="text-[10px] text-emerald-300 uppercase font-semibold">Target 2</div>
+                      <div className="text-[11px] text-emerald-300 font-semibold">Target 2</div>
                       <div className="text-xs font-mono font-bold text-white mt-0.5">
                         {fmtPrice(tradeSetup.target_2)}
                       </div>
@@ -535,13 +609,13 @@ export function DetailsView({
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
-                    <div className="text-[10px] font-semibold text-green-400 uppercase">Bull scenario</div>
+                    <div className="text-[11px] font-semibold text-green-400">Bull scenario</div>
                     <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
                       {fmtPrice(bullPrice)}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
-                    <div className="text-[10px] font-semibold text-red-400 uppercase">Bear scenario</div>
+                    <div className="text-[11px] font-semibold text-red-400">Bear scenario</div>
                     <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
                       {fmtPrice(bearPrice)}
                     </div>
@@ -559,7 +633,7 @@ export function DetailsView({
                 <ul className="space-y-1.5">
                   {(analysis.catalysts || []).map((cat, idx) => (
                     <li key={idx} className="flex items-start gap-2 text-xs text-slate-300 leading-relaxed">
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 mt-1.5 shrink-0" />
+                      <span className="text-blue-400 font-mono shrink-0">·</span>
                       <span>{cat}</span>
                     </li>
                   ))}
@@ -575,6 +649,56 @@ export function DetailsView({
         <div className="space-y-3">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
             {[
+              {
+                label: 'Trend Režim (200D)',
+                val: trendRegime || 'SIDEWAYS',
+                hint:
+                  sma50 !== null && sma200 !== null
+                    ? `SMA50 ${sma50 >= sma200 ? '≥' : '<'} SMA200`
+                    : 'Strukturni pravac',
+              },
+              {
+                label: 'SMA (50) / SMA (200)',
+                val:
+                  sma50 !== null || sma200 !== null
+                    ? `${sma50 !== null ? fmtPrice(sma50) : 'N/A'} / ${sma200 !== null ? fmtPrice(sma200) : 'N/A'}`
+                    : 'N/A',
+                hint: 'Srednjoročni i dugoročni prosek',
+              },
+              {
+                label: 'Relativni Volumen (RVOL)',
+                val: rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A',
+                hint:
+                  rvol === null
+                    ? 'Nedovoljno vol. podataka'
+                    : rvol >= 1.5
+                      ? 'Snažan institucionalni volumen'
+                      : rvol >= 1.1
+                        ? 'Povišen interes'
+                        : 'Normalan / tih volumen',
+              },
+              {
+                label: 'OBV Tok (10D)',
+                val: obvTrend || 'NEUTRALNO',
+                hint:
+                  telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined
+                    ? `Neto tok: ${telemetry.obv_trend_pct >= 0 ? '+' : ''}${telemetry.obv_trend_pct}%`
+                    : 'Akumulacija vs distribucija',
+              },
+              {
+                label: '52W Opseg (Low – High)',
+                val: low52 !== null && high52 !== null ? `${fmtPrice(low52)} – ${fmtPrice(high52)}` : 'N/A',
+                hint: 'Godišnji raspon cene',
+              },
+              {
+                label: relStrength ? `RS vs ${relStrength.benchmark} (30D)` : 'Relativna snaga (30D)',
+                val: relStrength
+                  ? `${relStrength.spread_pct >= 0 ? '+' : ''}${relStrength.spread_pct}% (${relStrength.status})`
+                  : 'Benchmark indeks',
+                hint: relStrength
+                  ? `${ticker} ${relStrength.asset_return_30d}% vs ${relStrength.benchmark} ${relStrength.benchmark_return_30d}%`
+                  : 'Poređenje sa tržištem',
+              },
               {
                 label: 'RSI (14)',
                 val: rsi !== null ? rsi.toFixed(2) : 'N/A',
@@ -593,19 +717,17 @@ export function DetailsView({
                 hint: 'Prosečan dnevni raspon',
               },
               {
-                label: 'SMA (20)',
-                val: sma20 !== null ? fmtPrice(sma20) : 'N/A',
+                label: 'SMA (20) / EMA (20)',
+                val:
+                  sma20 !== null && ema20 !== null
+                    ? `${fmtPrice(sma20)} / ${fmtPrice(ema20)}`
+                    : 'N/A',
                 hint:
                   sma20 === null
                     ? 'N/A'
                     : currentPrice >= sma20
-                      ? 'Cena iznad proseka'
-                      : 'Cena ispod proseka',
-              },
-              {
-                label: 'EMA (20)',
-                val: ema20 !== null ? fmtPrice(ema20) : 'N/A',
-                hint: 'Eksponencijalni prosek',
+                      ? 'Cena iznad 20D proseka'
+                      : 'Cena ispod 20D proseka',
               },
               {
                 label: 'MACD',
@@ -616,13 +738,6 @@ export function DetailsView({
                 label: 'Bollinger opseg',
                 val: bbLow !== null && bbUp !== null ? `${fmtPrice(bbLow)} – ${fmtPrice(bbUp)}` : 'N/A',
                 hint: 'Opseg volatilnosti (2σ)',
-              },
-              {
-                label: 'Podrška / Otpor (20D)',
-                val: tradeSetup
-                  ? `${fmtPrice(tradeSetup.support_level)} / ${fmtPrice(tradeSetup.resistance_level)}`
-                  : 'N/A',
-                hint: 'Ključne swing zone',
               },
               {
                 label: 'Stochastic K / Williams %R',
@@ -641,19 +756,135 @@ export function DetailsView({
                 <div className="text-xs font-bold text-white font-mono tabular-nums truncate">
                   {item.val}
                 </div>
-                <div className="text-[11px] text-slate-500">{item.hint}</div>
+                <div className="text-[11px] text-slate-500 truncate">{item.hint}</div>
               </div>
             ))}
           </div>
 
-          <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <Activity className="w-4 h-4 text-emerald-400" />
-              <span>Binance L2 Order Book (Support / Resistance zidovi)</span>
+          {/* Cumulative L2 Order Book & Binance Futures */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <Activity className="w-4 h-4 text-emerald-400" />
+                  <span>Kumulativni L2 Order Book (Binance)</span>
+                </div>
+                {l2Zones && (
+                  <span
+                    className={`text-xs font-mono font-bold tabular-nums ${
+                      l2Zones.imbalance_2pct >= 0 ? 'text-green-400' : 'text-red-400'
+                    }`}
+                  >
+                    Imbalans ±2%: {l2Zones.imbalance_2pct >= 0 ? '+' : ''}
+                    {l2Zones.imbalance_2pct}%
+                  </span>
+                )}
+              </div>
+
+              {l2Zones ? (
+                <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Bid dubina (±2% / ±5%)</div>
+                    <div className="text-green-400 font-bold mt-0.5">
+                      {fmtCompactUsd(l2Zones.bid_usd_2pct)} / {fmtCompactUsd(l2Zones.bid_usd_5pct)}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Ask dubina (±2% / ±5%)</div>
+                    <div className="text-red-400 font-bold mt-0.5">
+                      {fmtCompactUsd(l2Zones.ask_usd_2pct)} / {fmtCompactUsd(l2Zones.ask_usd_5pct)}
+                    </div>
+                  </div>
+                  <div className="col-span-2 text-slate-300 leading-relaxed font-sans text-xs">
+                    Glavni Support zid: <strong className="font-mono text-white">{fmtPrice(l2Zones.support_wall_price)}</strong> ({fmtCompactUsd(l2Zones.support_wall_usd)})
+                    {' · '}
+                    Resistance zid: <strong className="font-mono text-white">{fmtPrice(l2Zones.resistance_wall_price)}</strong> ({fmtCompactUsd(l2Zones.resistance_wall_usd)})
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-300 font-mono leading-relaxed">
+                  {telemetry?.order_book || 'Učitavanje L2 dubine...'}
+                </p>
+              )}
             </div>
-            <p className="text-xs text-slate-300 font-mono leading-relaxed">
-              {telemetry?.order_book || 'Učitavanje L2 dubine...'}
-            </p>
+
+            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <TrendingUp className="w-4 h-4 text-blue-400" />
+                  <span>
+                    {assetType === 'crypto' ? 'Binance Futures (Derivati)' : 'Relativna Snaga & Opseg (30D)'}
+                  </span>
+                </div>
+                {futures && (
+                  <span
+                    className={`text-xs font-mono font-bold ${
+                      futures.bias === 'LONG_CROWDED'
+                        ? 'text-amber-400'
+                        : futures.bias === 'SHORT_CROWDED'
+                          ? 'text-green-400'
+                          : 'text-slate-300'
+                    }`}
+                  >
+                    {futures.bias === 'LONG_CROWDED'
+                      ? 'Pregrejan Long'
+                      : futures.bias === 'SHORT_CROWDED'
+                        ? 'Short Pritisak'
+                        : 'Balansiran'}
+                  </span>
+                )}
+              </div>
+
+              {futures ? (
+                <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Funding Rate (8h)</div>
+                    <div
+                      className={`font-bold mt-0.5 ${
+                        futures.funding_rate_pct >= 0.04
+                          ? 'text-amber-400'
+                          : futures.funding_rate_pct <= -0.02
+                            ? 'text-green-400'
+                            : 'text-white'
+                      }`}
+                    >
+                      {futures.funding_rate_pct >= 0 ? '+' : ''}
+                      {futures.funding_rate_pct.toFixed(4)}%
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Open Interest (USD)</div>
+                    <div className="text-white font-bold mt-0.5">
+                      {fmtCompactUsd(futures.open_interest_usd)}
+                    </div>
+                  </div>
+                  <div className="col-span-2 text-xs text-slate-400 font-sans">
+                    Mark Price: <strong className="font-mono text-slate-200">{fmtPrice(futures.mark_price)}</strong>
+                  </div>
+                </div>
+              ) : relStrength ? (
+                <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Prinos {ticker} (30D)</div>
+                    <div className={`font-bold mt-0.5 ${relStrength.asset_return_30d >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                      {relStrength.asset_return_30d >= 0 ? '+' : ''}
+                      {relStrength.asset_return_30d}%
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">{relStrength.benchmark} (30D)</div>
+                    <div className={`font-bold mt-0.5 ${relStrength.benchmark_return_30d >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                      {relStrength.benchmark_return_30d >= 0 ? '+' : ''}
+                      {relStrength.benchmark_return_30d}%
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  Derivatni podaci (Funding Rate / Open Interest) dostupni su za kripto futures parove.
+                </p>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -665,7 +896,7 @@ export function DetailsView({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
                 <Newspaper className="w-4 h-4 text-blue-400" />
-                <span>Najnovije vesti i medijski sentiment</span>
+                <span>Najnovije vesti i ponderisani sentiment</span>
               </div>
               <span className="text-xs font-semibold text-slate-300">
                 Sentiment: {telemetry?.sentiment_category || analysis?.news_sentiment?.score || 'NEUTRAL'}
@@ -690,7 +921,10 @@ export function DetailsView({
                       <div className="text-xs text-slate-300">{h.text}</div>
                     )}
                     <div className="text-[11px] text-slate-500">
-                      {h.source || 'RSS'} · {h.sentiment.toUpperCase()}
+                      {h.source || 'RSS'}
+                      {h.age_label ? ` · ${h.age_label}` : ''}
+                      {' · '}
+                      {h.sentiment.toUpperCase()}
                     </div>
                   </div>
                 </div>
