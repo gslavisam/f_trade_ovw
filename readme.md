@@ -23,7 +23,7 @@ Kombinuje žive tržišne podatke iz više javnih izvora, server-side kvantitati
 - **Leva kolona (`SidebarWatchlist`)**: Brzo prebacivanje klasa imovine (`Kripto`, `Akcije`, `Indeksi`, `Robe`) i pregled aktivnih pozicija iz Trackera.
 - **Centralni prikaz (`DashboardTab` & `DetailsView`)**:
   - Globalne kartice tržišta (Market Cap, 24h Volume, BTC dominacija, Fear & Greed indeks; za akcije/indekse/robe: koncentracija, breadth, leader move i momentum).
-  - **Interaktivni SVG grafikon (`PriceChart`)**: Preklopnik **Svećice (OHLC) / Linija**, periodi `7D / 30D / 90D`, slojevi `SMA(20)`, `Bollinger Bands`, volumen i horizontalni nivoi **Stop-Loss** i **Target 1**.
+  - **Interaktivni SVG grafikon (`PriceChart`)**: Preklopnik **Svećice (OHLC) / Linija**, periodi `7D / 1M / 3M / 6M / 1Y`, slojevi `SMA(20)`, `Bollinger Bands`, volumen i horizontalni nivoi **Stop-Loss** i **Target 1**.
   - **Swing Trade Plan (3–14 dana)**: Automatski proračun ulazne zone, `Stop-Loss (1.5×ATR)`, `Target 1`, `Target 2` i `Risk/Reward` odnosa + interaktivni **Kalkulator veličine pozicije** po kapitalu i procentu rizika (`0.5%`, `1%`, `2%`).
   - **Pod-tab `Indikatori & L2`**: 200D `Trend Režim`, `SMA(50) / SMA(200)`, `RVOL`, `OBV Tok (10D)`, `52W Opseg`, `RS vs Benchmark (S&P 500 / BTC)`, `RSI(14)`, `ATR(14)`, `MACD`, `Bollinger`, kumulativni **Binance L2 Order Book (`±2%` i `±5%` USD dubina + Imbalans)** i **Binance Futures (`Funding Rate` & `Open Interest`)**.
   - **Pod-tab `Vesti & Polymarket`**: Agregirani RSS naslovi (Google News, Yahoo Finance Ticker RSS za akcije/indekse/robe, CoinDesk, TheBlock, CoinTelegraph) sa oznakom starosti (`pre 3h`), ponderisanim sentimentom, upozorenjem na `Earnings prozor (<72h)` i filtriranim **Polymarket** opkladama.

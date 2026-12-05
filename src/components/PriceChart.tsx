@@ -3,8 +3,8 @@ import type { PricePoint, SwingTradeSetup } from '../types.ts';
 
 interface PriceChartProps {
   points: PricePoint[];
-  days: 7 | 30 | 90;
-  onChangeDays: (d: 7 | 30 | 90) => void;
+  days: 7 | 30 | 90 | 180 | 365;
+  onChangeDays: (d: 7 | 30 | 90 | 180 | 365) => void;
   tradeSetup?: SwingTradeSetup | null;
   loading?: boolean;
 }
@@ -158,7 +158,8 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
     return segs.join(' ');
   }
 
-  const candleW = points.length > 1 ? Math.max(3, Math.min(11, (plotW / points.length) * 0.62)) : 6;
+  const candleW =
+    points.length > 1 ? Math.max(1.4, Math.min(11, (plotW / points.length) * 0.68)) : 6;
 
   return (
     <div className="rounded-xl bg-[#131720] border border-white/[0.08] p-4 space-y-3">
@@ -170,6 +171,8 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
               { d: 7, label: '7D' },
               { d: 30, label: '1M' },
               { d: 90, label: '3M' },
+              { d: 180, label: '6M' },
+              { d: 365, label: '1Y' },
             ] as const).map(({ d, label }) => {
               const active = days === d;
               return (
@@ -299,7 +302,8 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
             </span>
             <span className={`font-semibold ${isUp ? 'text-green-400' : 'text-red-400'}`}>
               {isUp ? '+' : ''}
-              {computed.periodDeltaPct.toFixed(2)}% ({days === 7 ? '7D' : days === 30 ? '1M' : '3M'})
+              {computed.periodDeltaPct.toFixed(2)}% (
+              {days === 7 ? '7D' : days === 30 ? '1M' : days === 90 ? '3M' : days === 180 ? '6M' : '1Y'})
             </span>
           </div>
         )}
@@ -419,7 +423,7 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
                 {computed.volumes.map((v, i) => {
                   if (v <= 0) return null;
                   const barH = (v / computed.maxVol) * (plotH * 0.25);
-                  const barW = Math.max(2, plotW / points.length - 2);
+                  const barW = Math.max(1.2, (plotW / points.length) * 0.72);
                   const cx = toX(i, points.length);
                   const openP = points[i].open ?? (i > 0 ? computed.prices[i - 1] : computed.prices[i]);
                   const isBarUp = computed.prices[i] >= openP;

@@ -60,7 +60,7 @@ export function DetailsView({
   onTrackedChange,
   onAskExplore,
 }: DetailsViewProps) {
-  const [chartDays, setChartDays] = useState<7 | 30 | 90>(30);
+  const [chartDays, setChartDays] = useState<7 | 30 | 90 | 180 | 365>(30);
   const [history, setHistory] = useState<PricePoint[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
 
@@ -884,6 +884,74 @@ export function DetailsView({
                   Derivatni podaci (Funding Rate / Open Interest) dostupni su za kripto futures parove.
                 </p>
               )}
+            </div>
+          </div>
+
+          {/* Indicator Interpretation Guide */}
+          <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <Lightbulb className="w-4 h-4 text-amber-400" />
+                <span>Vodič i tumačenje indikatora</span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onAskExplore(
+                    `Protumači trenutne tehničke indikatore za ${asset.name} (${ticker}): Trend režim ${trendRegime || 'N/A'}, RSI(14)=${rsi ?? 'N/A'}, RVOL=${rvol ?? 'N/A'}x, OBV=${obvTrend || 'N/A'}, ATR=${atrPct ?? 'N/A'}% i šta to konkretno znači za swing trgovanje.`
+                  )
+                }
+                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Objasni AI za {ticker}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 divide-y md:divide-y-0 border-t border-white/[0.06] pt-2 text-xs">
+              {[
+                {
+                  name: 'Trend Režim (200D) & SMA (50 / 200)',
+                  desc: 'UPTREND znači da je cena iznad SMA(50) uz podršku 200-dnevnog proseka. Kada je SMA(50) iznad SMA(200), dugoročna struktura ostaje pozitivna.',
+                },
+                {
+                  name: 'SMA (20) & EMA (20)',
+                  desc: 'Kratkoročni proseci za 3–14 dana swing trgovanje. Održavanje cene iznad SMA(20) potvrđuje aktivan zamah, dok EMA(20) često služi kao zona ulaza na povlačenju.',
+                },
+                {
+                  name: 'RSI (14)',
+                  desc: 'Oscilator snage zamaha (0–100). Vrednosti iznad 70 ukazuju na prekupljenost i rizik kratkoročne korekcije, 30–70 na uravnotežen trend, a ispod 30 na preprodato stanje.',
+                },
+                {
+                  name: 'ATR (14)',
+                  desc: 'Prosečan dnevni raspon kretanja cene u $ i %. Koristi se za proračun Stop-Loss nivoa (1.5×ATR) van normalnog dnevnog šuma i realnih Target ciljeva.',
+                },
+                {
+                  name: 'Relativni Volumen (RVOL) & OBV (10D)',
+                  desc: 'RVOL iznad 1.25x–1.5x potvrđuje da pokret prati jak promet. OBV AKUMULACIJA znači da volumen pretežno ulazi tokom dana rasta, a DISTRIBUCIJA tokom pada.',
+                },
+                {
+                  name: 'MACD & Bollinger opseg (2σ)',
+                  desc: 'MACD iznad Signal linije ukazuje na jačanje kupovnog pritiska. Bollinger granice označavaju ±2 standardne devijacije oko proseka (ekstremne zone volatilnosti).',
+                },
+                {
+                  name: 'Stochastic K / Williams %R',
+                  desc: 'Brzi oscilatori za tajming ulaza: Stoch >80 ili W%R >-20 signaliziraju prekupljenost; Stoch <20 ili W%R <-80 zonu potencijalnog odbitka.',
+                },
+                {
+                  name: '52W Opseg & Relativna snaga (RS 30D)',
+                  desc: 'Godišnji raspon pokazuje koliko je cena blizu istorijskog vrha/dna, dok RS meri da li instrument nadmašuje benchmark (BTC za altkoine, S&P 500 za akcije i robe).',
+                },
+                {
+                  name: 'Kumulativni L2 Order Book & Futures',
+                  desc: 'Imbalans ±2% meri odnos kupovne i prodajne likvidnosti oko trenutne cene. Pozitivan Funding > +0.04% na Futures tržištu upozorava na pretrpane long pozicije.',
+                },
+              ].map((item) => (
+                <div key={item.name} className="py-2.5 border-b border-white/[0.05] space-y-0.5">
+                  <div className="font-semibold text-slate-200">{item.name}</div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">{item.desc}</p>
+                </div>
+              ))}
             </div>
           </div>
         </div>
