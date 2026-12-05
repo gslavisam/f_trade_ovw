@@ -1,7 +1,8 @@
-import type { TrackedSnapshot } from '../types.ts';
+import type { FullReport, TrackedSnapshot } from '../types.ts';
 
 const TRACKER_KEY = 'mp_tracked_snapshots_v1';
 const WATCHLIST_KEY = 'mp_watchlist_v1';
+const REPORTS_KEY = 'mp_reports_v1';
 
 export interface StoredWatchlistEntry {
   asset_id: string;
@@ -99,4 +100,59 @@ export function removeLocalWatchlist(assetId: string, assetType: string): void {
     (w) => !(w.asset_id.toLowerCase() === normId && w.asset_type.toLowerCase() === normType)
   );
   saveLocalWatchlist(filtered);
+}
+
+export function getLocalReports(): FullReport[] {
+  try {
+    const raw = window.localStorage.getItem(REPORTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as FullReport[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalReports(reports: FullReport[]): void {
+  try {
+    // Keep up to 30 most recent reports in localStorage to stay well below quota
+    const trimmed = reports.slice(0, 30).map((r) => ({
+      ...r,
+      preview: r.preview || (r.report_text || '').slice(0, 200),
+    }));
+    window.localStorage.setItem(REPORTS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore quota/storage errors
+  }
+}
+
+export function upsertLocalReport(report: FullReport): void {
+  const key = `${report.ticker.toUpperCase()}|${report.asset_type.toLowerCase()}|${report.created_at}|${(report.report_text || '').slice(0, 60)}`;
+  const existing = getLocalReports().filter((r) => {
+    const rk = `${r.ticker.toUpperCase()}|${r.asset_type.toLowerCase()}|${r.created_at}|${(r.report_text || '').slice(0, 60)}`;
+    return rk !== key;
+  });
+  saveLocalReports([
+    {
+      ...report,
+      preview: report.preview || (report.report_text || '').slice(0, 200),
+    },
+    ...existing,
+  ]);
+}
+
+export function removeLocalReport(id: number, ticker?: string, createdAt?: string): void {
+  const next = getLocalReports().filter((r) => {
+    if (r.id === id && (!ticker || r.ticker.toUpperCase() === ticker.toUpperCase())) return false;
+    if (
+      ticker &&
+      createdAt &&
+      r.ticker.toUpperCase() === ticker.toUpperCase() &&
+      r.created_at === createdAt
+    ) {
+      return false;
+    }
+    return true;
+  });
+  saveLocalReports(next);
 }

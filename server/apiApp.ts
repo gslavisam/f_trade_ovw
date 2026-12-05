@@ -507,9 +507,29 @@ apiRouter.post('/analysis/run', async (req, res) => {
     } = req.body || {};
 
     const runKey = `run_${String(ticker || '').toUpperCase()}_${asset_type}`;
-    const cachedRun = marketCache.get(runKey);
+    const cachedRun = marketCache.get<{
+      instrument_name: string;
+      asset_type: string;
+      ticker: string;
+      current_price: number;
+      report: string;
+      ai_provider: string;
+    }>(runKey);
+
     if (cachedRun) {
-      return res.json(cachedRun);
+      let savedReport = undefined;
+      if (save) {
+        const saved = MarketAnalysisService.saveReport({
+          instrument_name: cachedRun.instrument_name,
+          asset_type: cachedRun.asset_type,
+          ticker: cachedRun.ticker,
+          report_text: cachedRun.report,
+          current_price: cachedRun.current_price,
+          ai_provider: cachedRun.ai_provider,
+        });
+        savedReport = saved.report;
+      }
+      return res.json({ ...cachedRun, saved_report: savedReport });
     }
 
     const result = await FinancialAgentService.runAnalysis(
@@ -522,8 +542,9 @@ apiRouter.post('/analysis/run', async (req, res) => {
       return res.status(500).json({ detail: result.error });
     }
 
+    let savedReport = undefined;
     if (save) {
-      MarketAnalysisService.saveReport({
+      const saved = MarketAnalysisService.saveReport({
         instrument_name: result.instrument_name,
         asset_type: result.asset_type,
         ticker: result.ticker,
@@ -531,10 +552,11 @@ apiRouter.post('/analysis/run', async (req, res) => {
         current_price: result.current_price,
         ai_provider: result.ai_provider,
       });
+      savedReport = saved.report;
     }
 
     marketCache.set(runKey, result, 900);
-    return res.json(result);
+    return res.json({ ...result, saved_report: savedReport });
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška pri analizi' });
   }
@@ -542,6 +564,18 @@ apiRouter.post('/analysis/run', async (req, res) => {
 
 apiRouter.get('/analysis', (_req, res) => {
   res.json(MarketAnalysisService.getAllReports());
+});
+
+apiRouter.post('/analysis/sync', (req, res) => {
+  const storage = getStorageInfo();
+  if (!storage.persistent && Array.isArray(req.body?.reports)) {
+    MarketAnalysisService.restoreReports(req.body.reports);
+  }
+  const full = MarketAnalysisService.getAllFullReports().map((r) => ({
+    ...r,
+    preview: (r.report_text || '').slice(0, 200),
+  }));
+  return res.json(full);
 });
 
 apiRouter.get('/analysis/:reportId', (req, res) => {
@@ -555,7 +589,9 @@ apiRouter.get('/analysis/:reportId', (req, res) => {
 
 apiRouter.delete('/analysis/:reportId', (req, res) => {
   const id = Number.parseInt(req.params.reportId, 10);
-  const ok = MarketAnalysisService.deleteReport(id);
+  const ticker = req.query.ticker ? String(req.query.ticker).trim() : undefined;
+  const createdAt = req.query.created_at ? String(req.query.created_at).trim() : undefined;
+  const ok = MarketAnalysisService.deleteReport(id, ticker, createdAt);
   if (!ok) {
     return res.status(404).json({ detail: 'Izveštaj nije pronađen.' });
   }

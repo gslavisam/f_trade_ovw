@@ -2,14 +2,20 @@ import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ArrowLeft, BarChart2, Download, Play, Plus, Trash2 } from 'lucide-react';
-import type { AssetType, DashboardContext, FullReport, ReportSummary } from '../types.ts';
+import type { AssetType, DashboardContext, FullReport } from '../types.ts';
+import {
+  getLocalReports,
+  removeLocalReport,
+  saveLocalReports,
+  upsertLocalReport,
+} from '../utils/localPersistence.ts';
 
 interface ReportsTabProps {
   dashboardContext: DashboardContext;
 }
 
 export function ReportsTab({ dashboardContext }: ReportsTabProps) {
-  const [reports, setReports] = useState<ReportSummary[]>([]);
+  const [reports, setReports] = useState<FullReport[]>([]);
   const [selectedReport, setSelectedReport] = useState<FullReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -25,9 +31,17 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/analysis');
+      const localReports = getLocalReports();
+      const res = await fetch('/api/analysis/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reports: localReports }),
+      });
       if (res.ok) {
-        setReports((await res.json()) as ReportSummary[]);
+        const list = (await res.json()) as FullReport[];
+        const clean = Array.isArray(list) ? list : [];
+        setReports(clean);
+        saveLocalReports(clean);
       } else {
         setError('Greška pri učitavanju izveštaja.');
       }
@@ -42,9 +56,13 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
     void loadReports();
   }, []);
 
-  async function openReport(id: number) {
+  async function openReport(report: FullReport) {
+    if (report.report_text) {
+      setSelectedReport(report);
+      return;
+    }
     try {
-      const res = await fetch(`/api/analysis/${id}`);
+      const res = await fetch(`/api/analysis/${report.id}`);
       if (res.ok) {
         setSelectedReport((await res.json()) as FullReport);
       }
@@ -53,10 +71,16 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
     }
   }
 
-  async function deleteReport(id: number) {
+  async function deleteReport(report: FullReport) {
+    removeLocalReport(report.id, report.ticker, report.created_at);
     try {
-      const res = await fetch(`/api/analysis/${id}`, { method: 'DELETE' });
-      if (res.ok) {
+      const res = await fetch(
+        `/api/analysis/${report.id}?ticker=${encodeURIComponent(report.ticker)}&created_at=${encodeURIComponent(
+          report.created_at
+        )}`,
+        { method: 'DELETE' }
+      );
+      if (res.ok || res.status === 404) {
         setSelectedReport(null);
         await loadReports();
       }
@@ -94,6 +118,30 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
         }),
       });
       if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          saved_report?: FullReport;
+          instrument_name?: string;
+          asset_type?: string;
+          ticker?: string;
+          current_price?: number;
+          report?: string;
+          ai_provider?: string;
+        };
+        if (data.saved_report) {
+          upsertLocalReport(data.saved_report);
+        } else if (data.report) {
+          upsertLocalReport({
+            id: Date.now(),
+            instrument_name: data.instrument_name || instr,
+            asset_type: data.asset_type || dlgType,
+            ticker: data.ticker || ticker.toUpperCase(),
+            current_price: Number(data.current_price || 0),
+            ai_provider: data.ai_provider || 'quantitative-engine',
+            report_text: data.report,
+            preview: data.report.slice(0, 200),
+            created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          });
+        }
         setDlgStatus('Izveštaj uspešno sačuvan.');
         setTimeout(() => {
           setDialogOpen(false);
@@ -179,7 +227,7 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
 
             <button
               type="button"
-              onClick={() => deleteReport(selectedReport.id)}
+              onClick={() => void deleteReport(selectedReport)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/20 hover:bg-red-500/10 text-red-400 text-xs font-medium whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -252,9 +300,9 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         {reports.map((r) => (
           <button
-            key={r.id}
+            key={`${r.id}-${r.ticker}-${r.created_at}`}
             type="button"
-            onClick={() => openReport(r.id)}
+            onClick={() => void openReport(r)}
             className="w-full text-left p-4 rounded-xl bg-[#131720] hover:bg-[#171c28] border border-white/[0.08] space-y-2 transition-colors"
           >
             <div className="flex items-start justify-between gap-2">

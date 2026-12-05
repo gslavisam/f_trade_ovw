@@ -399,9 +399,10 @@ export const MarketAnalysisService = {
     report_text: string;
     current_price?: number;
     ai_provider?: string;
+    created_at?: string;
   }) {
     const db = sqliteState.db;
-    const createdAt = formatTimestamp(new Date());
+    const createdAt = params.created_at || formatTimestamp(new Date());
     const currentPrice = params.current_price ?? 0;
     const aiProvider = params.ai_provider ?? 'openrouter';
 
@@ -421,11 +422,25 @@ export const MarketAnalysisService = {
           aiProvider,
           createdAt
         );
-      return { success: true, report_id: Number(info.lastInsertRowid) };
+      const id = Number(info.lastInsertRowid);
+      return {
+        success: true,
+        report_id: id,
+        report: {
+          id,
+          instrument_name: params.instrument_name,
+          asset_type: params.asset_type,
+          ticker: params.ticker,
+          current_price: currentPrice,
+          report_text: params.report_text,
+          ai_provider: aiProvider,
+          created_at: createdAt,
+        } satisfies StoredAnalysisReport,
+      };
     }
 
     const id = nextReportId++;
-    memoryReports.unshift({
+    const report: StoredAnalysisReport = {
       id,
       instrument_name: params.instrument_name,
       asset_type: params.asset_type,
@@ -434,16 +449,46 @@ export const MarketAnalysisService = {
       report_text: params.report_text,
       ai_provider: aiProvider,
       created_at: createdAt,
-    });
-    return { success: true, report_id: id };
+    };
+    memoryReports.unshift(report);
+    return { success: true, report_id: id, report };
+  },
+
+  restoreReports(reports: Array<Partial<StoredAnalysisReport>>): void {
+    const existing = MarketAnalysisService.getAllFullReports();
+    const seen = new Set(
+      existing.map(
+        (r) =>
+          `${r.ticker.toUpperCase()}|${r.asset_type.toLowerCase()}|${r.created_at}|${(r.report_text || '').slice(0, 60)}`
+      )
+    );
+    for (let i = reports.length - 1; i >= 0; i--) {
+      const r = reports[i];
+      if (!r || !r.ticker || !r.report_text) continue;
+      const key = `${String(r.ticker).toUpperCase()}|${String(r.asset_type || 'crypto').toLowerCase()}|${String(r.created_at || '')}|${String(r.report_text).slice(0, 60)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      MarketAnalysisService.saveReport({
+        instrument_name: String(r.instrument_name || r.ticker),
+        asset_type: String(r.asset_type || 'crypto'),
+        ticker: String(r.ticker),
+        report_text: String(r.report_text),
+        current_price: Number(r.current_price || 0),
+        ai_provider: String(r.ai_provider || 'quantitative-engine'),
+        created_at: r.created_at ? String(r.created_at) : undefined,
+      });
+    }
+  },
+
+  getAllFullReports(): StoredAnalysisReport[] {
+    const db = sqliteState.db;
+    return db
+      ? (db.prepare('SELECT * FROM analysis_reports ORDER BY id DESC').all() as unknown as StoredAnalysisReport[])
+      : [...memoryReports];
   },
 
   getAllReports() {
-    const db = sqliteState.db;
-    const list = db
-      ? (db.prepare('SELECT * FROM analysis_reports ORDER BY id DESC').all() as unknown as StoredAnalysisReport[])
-      : memoryReports;
-
+    const list = MarketAnalysisService.getAllFullReports();
     return list.map((r) => ({
       id: r.id,
       instrument_name: r.instrument_name,
@@ -467,13 +512,28 @@ export const MarketAnalysisService = {
     return memoryReports.find((r) => r.id === reportId) ?? null;
   },
 
-  deleteReport(reportId: number): boolean {
+  deleteReport(reportId: number, ticker?: string, createdAt?: string): boolean {
     const db = sqliteState.db;
     if (db) {
-      const info = db.prepare('DELETE FROM analysis_reports WHERE id = ?').run(reportId);
-      return Number(info.changes) > 0;
+      if (Number.isFinite(reportId) && reportId > 0) {
+        const info = db.prepare('DELETE FROM analysis_reports WHERE id = ?').run(reportId);
+        if (Number(info.changes) > 0) return true;
+      }
+      if (ticker && createdAt) {
+        const info = db
+          .prepare('DELETE FROM analysis_reports WHERE UPPER(ticker) = UPPER(?) AND created_at = ?')
+          .run(ticker, createdAt);
+        return Number(info.changes) > 0;
+      }
+      return false;
     }
-    const idx = memoryReports.findIndex((r) => r.id === reportId);
+    const idx = memoryReports.findIndex(
+      (r) =>
+        r.id === reportId ||
+        (ticker && createdAt
+          ? r.ticker.toUpperCase() === ticker.toUpperCase() && r.created_at === createdAt
+          : false)
+    );
     if (idx >= 0) {
       memoryReports.splice(idx, 1);
       return true;
