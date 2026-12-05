@@ -514,17 +514,63 @@ export const CryptoDataProvider = {
   },
 
   async getPriceHistory(assetId: string, days = 7): Promise<PriceHistoryPoint[]> {
-    const data = await CryptoDataProvider.fetchJson<{
-      prices?: Array<[number, number]>;
-      total_volumes?: Array<[number, number]>;
-    }>(
-      `${CryptoDataProvider.COINGECKO_BASE_URL}/coins/${encodeURIComponent(assetId)}/market_chart`,
-      { vs_currency: 'usd', days }
-    );
+    const mapped = BINANCE_COIN_MAP[assetId.toLowerCase()];
+    const symbol = mapped ? mapped.symbol : `${assetId.toUpperCase()}USDT`;
+    const interval = days <= 7 ? '4h' : '1d';
+    const limit = days <= 7 ? 42 : Math.min(days, 90);
 
-    if (data?.prices && data.prices.length > 0) {
-      const volumes = data.total_volumes || [];
-      const history: PriceHistoryPoint[] = data.prices.map(([ts, price], i) => ({
+    // Prefer Binance klines when pair exists for accurate OHLC + volume candles
+    const klines = await CryptoDataProvider.fetchJson<Array<[number, string, string, string, string, string]>>(
+      'https://api.binance.com/api/v3/klines',
+      { symbol, interval, limit }
+    );
+    if (Array.isArray(klines) && klines.length > 5) {
+      return klines.map((k) => ({
+        date: formatChartDate(k[0], days <= 7),
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        price: Number(k[4]),
+        volume: Number(k[5]),
+      }));
+    }
+
+    // Fallback to CoinGecko OHLC + market_chart volume
+    const cgDays = days <= 7 ? 7 : days <= 30 ? 30 : 90;
+    const [ohlcData, chartData] = await Promise.all([
+      CryptoDataProvider.fetchJson<Array<[number, number, number, number, number]>>(
+        `${CryptoDataProvider.COINGECKO_BASE_URL}/coins/${encodeURIComponent(assetId)}/ohlc`,
+        { vs_currency: 'usd', days: cgDays }
+      ),
+      CryptoDataProvider.fetchJson<{
+        prices?: Array<[number, number]>;
+        total_volumes?: Array<[number, number]>;
+      }>(
+        `${CryptoDataProvider.COINGECKO_BASE_URL}/coins/${encodeURIComponent(assetId)}/market_chart`,
+        { vs_currency: 'usd', days }
+      ),
+    ]);
+
+    if (Array.isArray(ohlcData) && ohlcData.length > 0) {
+      const vols = chartData?.total_volumes || [];
+      const history: PriceHistoryPoint[] = ohlcData.map(([ts, o, h, l, c], idx) => {
+        const volIdx = vols.length > 0 ? Math.min(vols.length - 1, Math.floor((idx / ohlcData.length) * vols.length)) : -1;
+        return {
+          date: formatChartDate(ts, days <= 7),
+          open: Number(o),
+          high: Number(h),
+          low: Number(l),
+          price: Number(c),
+          volume: volIdx >= 0 ? Number(vols[volIdx][1] || 0) : 0,
+        };
+      });
+      const step = Math.max(1, Math.floor(history.length / 60));
+      return history.filter((_, idx) => idx % step === 0);
+    }
+
+    if (chartData?.prices && chartData.prices.length > 0) {
+      const volumes = chartData.total_volumes || [];
+      const history: PriceHistoryPoint[] = chartData.prices.map(([ts, price], i) => ({
         date: formatChartDate(ts, days <= 7),
         price: Number(price),
         volume: volumes[i] ? Number(volumes[i][1] || 0) : 0,
@@ -533,24 +579,7 @@ export const CryptoDataProvider = {
       return history.filter((_, idx) => idx % step === 0);
     }
 
-    // Binance klines fallback
-    const mapped = BINANCE_COIN_MAP[assetId.toLowerCase()];
-    const symbol = mapped ? mapped.symbol : `${assetId.toUpperCase()}USDT`;
-    const interval = days <= 7 ? '4h' : '1d';
-    const limit = days <= 7 ? 42 : Math.min(days, 90);
-    const klines = await CryptoDataProvider.fetchJson<Array<[number, string, string, string, string, string]>>(
-      'https://api.binance.com/api/v3/klines',
-      { symbol, interval, limit }
-    );
-    if (!Array.isArray(klines)) return [];
-    return klines.map((k) => ({
-      date: formatChartDate(k[0], days <= 7),
-      open: Number(k[1]),
-      high: Number(k[2]),
-      low: Number(k[3]),
-      price: Number(k[4]),
-      volume: Number(k[5]),
-    }));
+    return [];
   },
 };
 
@@ -1278,6 +1307,22 @@ function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, num
   const stochK = rng > 0 ? 100 * ((closes[n - 1] - last14Low) / rng) : 50;
   const williamsR = rng > 0 ? ((last14High - closes[n - 1]) / rng) * -100 : -50;
 
+  // ATR(14)
+  const trs: number[] = [];
+  for (let i = 1; i < n; i++) {
+    const hl = highs[i] - lows[i];
+    const hc = Math.abs(highs[i] - closes[i - 1]);
+    const lc = Math.abs(lows[i] - closes[i - 1]);
+    trs.push(Math.max(hl, hc, lc));
+  }
+  const atrSlice = trs.slice(-n14);
+  const atr14 = atrSlice.length > 0 ? atrSlice.reduce((a, b) => a + b, 0) / atrSlice.length : std20;
+  const lastPrice = closes[n - 1] || 1;
+  const atrPct = (atr14 / lastPrice) * 100;
+
+  const swingHigh20 = Math.max(...highs.slice(-n20));
+  const swingLow20 = Math.min(...lows.slice(-n20));
+
   return {
     SMA_20: round4(sma20),
     EMA_20: round4(ema20Arr[n - 1]),
@@ -1291,6 +1336,95 @@ function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, num
     Stochastic_K: round4(stochK) ?? 50.0,
     Stochastic_D: round4(stochK) ?? 50.0,
     Williams_R: round4(williamsR) ?? -50.0,
+    ATR_14: round4(atr14),
+    ATR_pct: round4(atrPct),
+    Swing_High_20: round4(swingHigh20),
+    Swing_Low_20: round4(swingLow20),
+  };
+}
+
+export interface SwingTradeSetup {
+  direction: 'LONG' | 'SHORT' | 'NEUTRAL';
+  horizon: string;
+  entry_ref: number;
+  entry_low: number;
+  entry_high: number;
+  stop_loss: number;
+  target_1: number;
+  target_2: number;
+  risk_reward: number;
+  atr14: number;
+  atr_pct: number;
+  support_level: number;
+  resistance_level: number;
+}
+
+export function calcSwingTradeSetup(params: {
+  price: number;
+  stance?: string;
+  recommendation?: string;
+  indicators: Record<string, number | null>;
+}): SwingTradeSetup {
+  const { price, stance = 'NEUTRAL', recommendation = 'HOLD', indicators } = params;
+  const p = price > 0 ? price : 1;
+  const decimals = p < 1 ? 4 : 2;
+  const rnd = (v: number) => Number(v.toFixed(decimals));
+
+  const rawAtr = typeof indicators.ATR_14 === 'number' && indicators.ATR_14 > 0
+    ? indicators.ATR_14
+    : p * 0.025;
+  const atr = Math.max(p * 0.008, Math.min(p * 0.12, rawAtr));
+  const atrPct = Number(((atr / p) * 100).toFixed(2));
+
+  const swingLow = typeof indicators.Swing_Low_20 === 'number' ? indicators.Swing_Low_20 : p * 0.94;
+  const swingHigh = typeof indicators.Swing_High_20 === 'number' ? indicators.Swing_High_20 : p * 1.06;
+  const bbLow = typeof indicators.BB_lower === 'number' ? indicators.BB_lower : swingLow;
+  const bbUp = typeof indicators.BB_upper === 'number' ? indicators.BB_upper : swingHigh;
+
+  const support = rnd(Math.max(p * 0.7, Math.min(p * 0.99, (swingLow + bbLow) / 2)));
+  const resistance = rnd(Math.min(p * 1.35, Math.max(p * 1.01, (swingHigh + bbUp) / 2)));
+
+  const recUpper = recommendation.toUpperCase();
+  const stanceUpper = stance.toUpperCase();
+  const direction: 'LONG' | 'SHORT' | 'NEUTRAL' =
+    recUpper.includes('SELL') || stanceUpper.includes('BEAR')
+      ? 'SHORT'
+      : recUpper.includes('BUY') || stanceUpper.includes('BULL')
+        ? 'LONG'
+        : 'NEUTRAL';
+
+  let entryLow = p - atr * 0.35;
+  let entryHigh = p + atr * 0.15;
+  let stopLoss = p - atr * 1.5;
+  let target1 = p + atr * 2.4;
+  let target2 = p + atr * 3.8;
+
+  if (direction === 'SHORT') {
+    entryLow = p - atr * 0.15;
+    entryHigh = p + atr * 0.35;
+    stopLoss = p + atr * 1.5;
+    target1 = Math.max(p * 0.65, p - atr * 2.4);
+    target2 = Math.max(p * 0.5, p - atr * 3.8);
+  }
+
+  const riskDist = Math.max(1e-6, Math.abs(p - stopLoss));
+  const rewardDist = Math.abs(target1 - p);
+  const rr = Number((rewardDist / riskDist).toFixed(2));
+
+  return {
+    direction,
+    horizon: '3–14 dana',
+    entry_ref: rnd(p),
+    entry_low: rnd(Math.max(0.0001, entryLow)),
+    entry_high: rnd(entryHigh),
+    stop_loss: rnd(Math.max(0.0001, stopLoss)),
+    target_1: rnd(target1),
+    target_2: rnd(target2),
+    risk_reward: rr,
+    atr14: Number(atr.toFixed(p < 1 ? 4 : 2)),
+    atr_pct: atrPct,
+    support_level: support,
+    resistance_level: resistance,
   };
 }
 
@@ -1400,6 +1534,8 @@ export const AIServiceProvider = {
     ]);
 
     const indicators = computeFullIndicators(hist90);
+    const lastPrice = hist90.length > 0 ? hist90[hist90.length - 1].price : 0;
+    const tradeSetup = lastPrice > 0 ? calcSwingTradeSetup({ price: lastPrice, indicators }) : null;
     const mergedNews: RssHeadlineItem[] = [
       ...news.headlines,
       ...premiumNews.map((p) => ({
@@ -1412,6 +1548,7 @@ export const AIServiceProvider = {
 
     return {
       indicators,
+      trade_setup: tradeSetup,
       order_book: orderBookRaw,
       sentiment_category: news.sentiment_category,
       overall_sentiment: news.overall_sentiment,
@@ -1434,6 +1571,7 @@ export const AIServiceProvider = {
     const priceTrend = allPrices.slice(-10);
 
     const indicators = calcIndicators(allPrices);
+    const fullIndicators = computeFullIndicators(historyData);
     const indStr =
       Object.keys(indicators).length > 0
         ? Object.entries(indicators)
@@ -1462,9 +1600,9 @@ export const AIServiceProvider = {
       const messages: Array<{ role: 'system' | 'user'; content: string }> = [
         {
           role: 'system',
-          content: `Kvantni analitičar. DANAŠNJI DATUM: ${trenutniDatum}.
+          content: `Kvantni swing-trading analitičar (horizont 3-14 dana). DANAŠNJI DATUM: ${trenutniDatum}.
 Analiziraš ISKLJUČIVO sredstvo: ${assetName} (${ticker}).
-Ignorisi sve ostale instrumente koji se pominju u vestima (npr. Bitcoin, S&P 500, zlato itd.) osim ako DIREKTNO utiču na ${assetName}.
+Ignorisi sve ostale instrumente koji se pominju u vestima osim ako DIREKTNO utiču na ${assetName}.
 Sintetiši podatke i vrati ISKLJUČIVO čisti JSON bez markdown formata.
 
 VAŽNO: Trenutna cena je TAČNO $${cena}. Forecast mora biti realna projekcija ove cene za 7 dana.
@@ -1500,7 +1638,14 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
             const rawContent = resp.choices?.[0]?.message?.content;
             if (!rawContent) throw new Error('Model je vratio prazan odgovor.');
             const cleaned = rawContent.replace(/```json/g, '').replace(/```/g, '').trim();
-            return JSON.parse(cleaned) as Record<string, unknown>;
+            const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+            parsed.trade_setup = calcSwingTradeSetup({
+              price: cena,
+              stance: String(parsed.stance || 'NEUTRAL'),
+              recommendation: String(parsed.recommendation || 'HOLD'),
+              indicators: fullIndicators,
+            });
+            return parsed;
           } catch {
             // Try next candidate or fall back to quantitative live-data synthesis
           }
@@ -1508,7 +1653,7 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
       }
     }
 
-    return buildQuantitativeAnalysis({
+    const quant = buildQuantitativeAnalysis({
       assetName,
       ticker,
       assetType,
@@ -1519,6 +1664,13 @@ Struktura (zameni placeholder vrednosti stvarnim brojevima blizu $${cena}):
       orderBookData,
       premiumNews,
     });
+    quant.trade_setup = calcSwingTradeSetup({
+      price: cena,
+      stance: String(quant.stance || 'NEUTRAL'),
+      recommendation: String(quant.recommendation || 'HOLD'),
+      indicators: fullIndicators,
+    });
+    return quant;
   },
 
   async getChatResponse(

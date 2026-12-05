@@ -1,4 +1,6 @@
-// In-memory data store replacing SQLite/SQLAlchemy models and db_service.py
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 export interface TrackedSnapshot {
   id: number;
@@ -10,6 +12,10 @@ export interface TrackedSnapshot {
   expected_price_7d: number;
   bull_case: number;
   bear_case: number;
+  stop_loss: number;
+  target_price: number;
+  risk_reward: number;
+  stance: string;
   model_confidence: number;
   tracked_at: string;
 }
@@ -45,6 +51,87 @@ function formatTimestamp(d: Date): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
+function resolveDbPath(): string {
+  if (process.env.SQLITE_DB_PATH) {
+    return process.env.SQLITE_DB_PATH;
+  }
+  if (process.env.VERCEL) {
+    return '/tmp/market_pulse.db';
+  }
+  return path.join(process.cwd(), 'data', 'market_pulse.db');
+}
+
+function initDatabase(): { db: DatabaseSync | null; dbPath: string; persistent: boolean } {
+  const dbPath = resolveDbPath();
+  try {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS forecast_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        asset_id TEXT NOT NULL,
+        asset_name TEXT NOT NULL,
+        ticker TEXT NOT NULL,
+        asset_type TEXT NOT NULL DEFAULT 'crypto',
+        current_price REAL NOT NULL DEFAULT 0,
+        expected_price_7d REAL NOT NULL DEFAULT 0,
+        bull_case REAL NOT NULL DEFAULT 0,
+        bear_case REAL NOT NULL DEFAULT 0,
+        stop_loss REAL NOT NULL DEFAULT 0,
+        target_price REAL NOT NULL DEFAULT 0,
+        risk_reward REAL NOT NULL DEFAULT 0,
+        stance TEXT NOT NULL DEFAULT 'NEUTRAL',
+        model_confidence REAL NOT NULL DEFAULT 0,
+        tracked_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS analysis_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        instrument_name TEXT NOT NULL,
+        asset_type TEXT NOT NULL,
+        ticker TEXT NOT NULL,
+        current_price REAL NOT NULL DEFAULT 0,
+        report_text TEXT NOT NULL,
+        ai_provider TEXT NOT NULL DEFAULT 'quantitative-engine',
+        created_at TEXT NOT NULL
+      );
+    `);
+
+    // Ensure newer columns exist on pre-existing tables
+    const cols = db.prepare('PRAGMA table_info(forecast_snapshots)').all() as Array<{ name?: string }>;
+    const existingNames = new Set(cols.map((c) => c.name));
+    if (!existingNames.has('stop_loss')) {
+      db.exec('ALTER TABLE forecast_snapshots ADD COLUMN stop_loss REAL NOT NULL DEFAULT 0;');
+    }
+    if (!existingNames.has('target_price')) {
+      db.exec('ALTER TABLE forecast_snapshots ADD COLUMN target_price REAL NOT NULL DEFAULT 0;');
+    }
+    if (!existingNames.has('risk_reward')) {
+      db.exec('ALTER TABLE forecast_snapshots ADD COLUMN risk_reward REAL NOT NULL DEFAULT 0;');
+    }
+    if (!existingNames.has('stance')) {
+      db.exec("ALTER TABLE forecast_snapshots ADD COLUMN stance TEXT NOT NULL DEFAULT 'NEUTRAL';");
+    }
+
+    return { db, dbPath, persistent: !process.env.VERCEL };
+  } catch (err) {
+    console.warn('SQLite init failed, falling back to in-memory store:', err);
+    return { db: null, dbPath: ':memory:', persistent: false };
+  }
+}
+
+const sqliteState = initDatabase();
+
+export function getStorageInfo() {
+  return {
+    engine: sqliteState.db ? 'sqlite' : 'memory',
+    path: sqliteState.dbPath,
+    persistent: sqliteState.persistent,
+  };
+}
+
+// Fast timed caches (kept in memory for sub-millisecond reads)
 const priceHistoryStore = new Map<string, TimedEntry<PriceHistoryPoint[]>>();
 const newsSentimentStore = new Map<
   string,
@@ -64,11 +151,11 @@ const assetIndicatorStore = new Map<
   }>
 >();
 
+// Fallback memory arrays if SQLite unavailable
 let nextSnapshotId = 1;
-const forecastSnapshots: TrackedSnapshot[] = [];
-
+const memorySnapshots: TrackedSnapshot[] = [];
 let nextReportId = 1;
-const analysisReports: StoredAnalysisReport[] = [];
+const memoryReports: StoredAnalysisReport[] = [];
 
 export const PriceHistoryCacheService = {
   getHistory(assetId: string, period: string): PriceHistoryPoint[] | null {
@@ -133,37 +220,102 @@ export const ForecastTrackerService = {
     expected_price_7d: number;
     bull_case: number;
     bear_case: number;
+    stop_loss?: number;
+    target_price?: number;
+    risk_reward?: number;
+    stance?: string;
     model_confidence: number;
   }): { success?: boolean; snapshot_id?: number; error?: string } {
-    const existing = forecastSnapshots.find((s) => s.asset_id === params.asset_id);
+    const db = sqliteState.db;
+    const trackedAt = formatTimestamp(new Date());
+    const assetType = params.asset_type || 'crypto';
+    const stopLoss = params.stop_loss ?? params.bear_case;
+    const targetPrice = params.target_price ?? params.expected_price_7d;
+    const riskReward = params.risk_reward ?? 0;
+    const stance = params.stance || 'NEUTRAL';
+
+    if (db) {
+      const existing = db
+        .prepare('SELECT id FROM forecast_snapshots WHERE LOWER(asset_id) = LOWER(?) LIMIT 1')
+        .get(params.asset_id);
+      if (existing) {
+        return { error: 'Već pratite ovaj instrument u Trackeru.' };
+      }
+      const info = db
+        .prepare(
+          `INSERT INTO forecast_snapshots (
+            asset_id, asset_name, ticker, asset_type,
+            current_price, expected_price_7d, bull_case, bear_case,
+            stop_loss, target_price, risk_reward, stance,
+            model_confidence, tracked_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          params.asset_id,
+          params.asset_name,
+          params.ticker,
+          assetType,
+          params.current_price,
+          params.expected_price_7d,
+          params.bull_case,
+          params.bear_case,
+          stopLoss,
+          targetPrice,
+          riskReward,
+          stance,
+          params.model_confidence,
+          trackedAt
+        );
+      return { success: true, snapshot_id: Number(info.lastInsertRowid) };
+    }
+
+    const existing = memorySnapshots.find(
+      (s) => s.asset_id.toLowerCase() === params.asset_id.toLowerCase()
+    );
     if (existing) {
-      return { error: 'Već pratite ovu valutu.' };
+      return { error: 'Već pratite ovaj instrument u Trackeru.' };
     }
     const id = nextSnapshotId++;
-    forecastSnapshots.unshift({
+    memorySnapshots.unshift({
       id,
       asset_id: params.asset_id,
       asset_name: params.asset_name,
       ticker: params.ticker,
-      asset_type: params.asset_type || 'crypto',
+      asset_type: assetType,
       current_price: params.current_price,
       expected_price_7d: params.expected_price_7d,
       bull_case: params.bull_case,
       bear_case: params.bear_case,
+      stop_loss: stopLoss,
+      target_price: targetPrice,
+      risk_reward: riskReward,
+      stance,
       model_confidence: params.model_confidence,
-      tracked_at: formatTimestamp(new Date()),
+      tracked_at: trackedAt,
     });
     return { success: true, snapshot_id: id };
   },
 
   getTrackedAssets(): TrackedSnapshot[] {
-    return [...forecastSnapshots];
+    const db = sqliteState.db;
+    if (db) {
+      const rows = db
+        .prepare('SELECT * FROM forecast_snapshots ORDER BY id DESC')
+        .all() as unknown as TrackedSnapshot[];
+      return rows;
+    }
+    return [...memorySnapshots];
   },
 
   removeTrackedAsset(snapshotId: number): boolean {
-    const idx = forecastSnapshots.findIndex((s) => s.id === snapshotId);
+    const db = sqliteState.db;
+    if (db) {
+      const info = db.prepare('DELETE FROM forecast_snapshots WHERE id = ?').run(snapshotId);
+      return Number(info.changes) > 0;
+    }
+    const idx = memorySnapshots.findIndex((s) => s.id === snapshotId);
     if (idx >= 0) {
-      forecastSnapshots.splice(idx, 1);
+      memorySnapshots.splice(idx, 1);
       return true;
     }
     return false;
@@ -179,22 +331,51 @@ export const MarketAnalysisService = {
     current_price?: number;
     ai_provider?: string;
   }) {
+    const db = sqliteState.db;
+    const createdAt = formatTimestamp(new Date());
+    const currentPrice = params.current_price ?? 0;
+    const aiProvider = params.ai_provider ?? 'openrouter';
+
+    if (db) {
+      const info = db
+        .prepare(
+          `INSERT INTO analysis_reports (
+            instrument_name, asset_type, ticker, current_price, report_text, ai_provider, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          params.instrument_name,
+          params.asset_type,
+          params.ticker,
+          currentPrice,
+          params.report_text,
+          aiProvider,
+          createdAt
+        );
+      return { success: true, report_id: Number(info.lastInsertRowid) };
+    }
+
     const id = nextReportId++;
-    analysisReports.unshift({
+    memoryReports.unshift({
       id,
       instrument_name: params.instrument_name,
       asset_type: params.asset_type,
       ticker: params.ticker,
-      current_price: params.current_price ?? 0,
+      current_price: currentPrice,
       report_text: params.report_text,
-      ai_provider: params.ai_provider ?? 'openrouter',
-      created_at: formatTimestamp(new Date()),
+      ai_provider: aiProvider,
+      created_at: createdAt,
     });
     return { success: true, report_id: id };
   },
 
   getAllReports() {
-    return analysisReports.map((r) => ({
+    const db = sqliteState.db;
+    const list = db
+      ? (db.prepare('SELECT * FROM analysis_reports ORDER BY id DESC').all() as unknown as StoredAnalysisReport[])
+      : memoryReports;
+
+    return list.map((r) => ({
       id: r.id,
       instrument_name: r.instrument_name,
       asset_type: r.asset_type,
@@ -207,13 +388,25 @@ export const MarketAnalysisService = {
   },
 
   getReport(reportId: number): StoredAnalysisReport | null {
-    return analysisReports.find((r) => r.id === reportId) ?? null;
+    const db = sqliteState.db;
+    if (db) {
+      const row = db
+        .prepare('SELECT * FROM analysis_reports WHERE id = ? LIMIT 1')
+        .get(reportId) as unknown as StoredAnalysisReport | undefined;
+      return row ?? null;
+    }
+    return memoryReports.find((r) => r.id === reportId) ?? null;
   },
 
   deleteReport(reportId: number): boolean {
-    const idx = analysisReports.findIndex((r) => r.id === reportId);
+    const db = sqliteState.db;
+    if (db) {
+      const info = db.prepare('DELETE FROM analysis_reports WHERE id = ?').run(reportId);
+      return Number(info.changes) > 0;
+    }
+    const idx = memoryReports.findIndex((r) => r.id === reportId);
     if (idx >= 0) {
-      analysisReports.splice(idx, 1);
+      memoryReports.splice(idx, 1);
       return true;
     }
     return false;

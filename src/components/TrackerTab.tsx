@@ -1,6 +1,19 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, Radar, Target, Trash2 } from 'lucide-react';
-import type { MarketAsset, PricePoint, TrackedSnapshot } from '../types.ts';
+import {
+  CheckCircle2,
+  Database,
+  ExternalLink,
+  Radar,
+  RefreshCw,
+  Target,
+  Trash2,
+} from 'lucide-react';
+import type {
+  LiveTrackedItem,
+  MarketAsset,
+  PricePoint,
+  TrackerLiveResponse,
+} from '../types.ts';
 
 interface TrackerTabProps {
   onShowToast: (msg: string, isError?: boolean) => void;
@@ -8,8 +21,22 @@ interface TrackerTabProps {
   onTrackedChange: () => void;
 }
 
+const STATUS_BADGE: Record<LiveTrackedItem['status'], { label: string; cls: string }> = {
+  TARGET_HIT: { label: 'Cilj dostignut', cls: 'text-emerald-300 bg-emerald-400/15' },
+  ON_TRACK: { label: 'U pravom smeru', cls: 'text-green-400 bg-green-400/10' },
+  OFF_TRACK: { label: 'Suprotan smer', cls: 'text-amber-300 bg-amber-400/10' },
+  STOP_HIT: { label: 'Stop-Loss probijen', cls: 'text-red-400 bg-red-400/15' },
+};
+
+function fmtPrice(v: number): string {
+  return `$${v.toLocaleString('en-US', {
+    minimumFractionDigits: v > 0 && v < 1 ? 4 : 2,
+    maximumFractionDigits: v > 0 && v < 1 ? 4 : 2,
+  })}`;
+}
+
 export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: TrackerTabProps) {
-  const [items, setItems] = useState<TrackedSnapshot[]>([]);
+  const [data, setData] = useState<TrackerLiveResponse | null>(null);
   const [histories, setHistories] = useState<Record<number, PricePoint[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -18,16 +45,16 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/tracker');
+      const res = await fetch('/api/tracker/live');
       if (!res.ok) {
-        setError('Greška pri učitavanju praćenih instrumenata.');
+        setError('Greška pri učitavanju praćenih pozicija.');
         return;
       }
-      const list = (await res.json()) as TrackedSnapshot[];
-      setItems(list);
+      const payload = (await res.json()) as TrackerLiveResponse;
+      setData(payload);
 
       const histEntries = await Promise.all(
-        list.map(async (it) => {
+        (payload.items || []).map(async (it) => {
           try {
             const hr = await fetch(
               `/api/asset/${encodeURIComponent(it.asset_id)}/history?days=7&asset_type=${encodeURIComponent(
@@ -60,7 +87,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
     try {
       const res = await fetch(`/api/tracker/${id}`, { method: 'DELETE' });
       if (res.ok) {
-        onShowToast('Uklonjeno iz Trackera.');
+        onShowToast('Pozicija uklonjena iz Trackera.');
         onTrackedChange();
         await loadTracker();
       }
@@ -69,23 +96,81 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
     }
   }
 
+  const items = data?.items || [];
+  const summary = data?.summary;
+  const storage = data?.storage;
+
   return (
     <div className="space-y-4 pb-6">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex items-center gap-2">
             <Target className="w-5 h-5 text-blue-400" />
-            <h1 className="text-xl font-bold text-white">Forecast Tracker</h1>
+            <h1 className="text-xl font-bold text-white">Swing Tracker &amp; Tačnost</h1>
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
-            Poređenje sačuvanih 7D AI prognoza sa realnim kretanjem cena
+            Poređenje sačuvanih AI swing setup-a sa trenutnim tržišnim cenama
           </p>
         </div>
-        <span className="text-xs font-semibold text-blue-300 tabular-nums">
-          Praćeno: {items.length}
-        </span>
+        <div className="flex items-center gap-2">
+          {storage && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 font-mono">
+              <Database className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{storage.engine.toUpperCase()}</span>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadTracker()}
+            disabled={loading}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs font-medium text-slate-200 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Osveži</span>
+          </button>
+        </div>
       </div>
+
+      {/* Live Model Accuracy & P&L Summary Strip */}
+      {summary && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+          <div className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08]">
+            <div className="text-[11px] text-slate-400">Praćene pozicije</div>
+            <div className="text-lg font-bold text-white font-mono mt-0.5">{summary.total}</div>
+            <div className="text-[11px] text-slate-500">Sačuvano u SQLite</div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08]">
+            <div className="text-[11px] text-slate-400">Tačnost smera (Win-Rate)</div>
+            <div className="text-lg font-bold text-emerald-400 font-mono mt-0.5">
+              {summary.win_rate_pct}%
+            </div>
+            <div className="text-[11px] text-slate-500">
+              {summary.on_track_count} / {summary.total} u smeru prognoze
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08]">
+            <div className="text-[11px] text-slate-400">Prosečan P&amp;L</div>
+            <div
+              className={`text-lg font-bold font-mono mt-0.5 ${
+                summary.avg_return_pct >= 0 ? 'text-green-400' : 'text-red-400'
+              }`}
+            >
+              {summary.avg_return_pct >= 0 ? '+' : ''}
+              {summary.avg_return_pct.toFixed(2)}%
+            </div>
+            <div className="text-[11px] text-slate-500">Prosek svih pozicija</div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08]">
+            <div className="text-[11px] text-slate-400">Dostignuti ciljevi</div>
+            <div className="text-lg font-bold text-blue-400 font-mono mt-0.5 inline-flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{summary.target_hits}</span>
+            </div>
+            <div className="text-[11px] text-slate-500">Pogodak Target 1</div>
+          </div>
+        </div>
+      )}
 
       {loading && (
         <div className="flex justify-center py-12">
@@ -98,7 +183,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
       {!loading && !error && items.length === 0 && (
         <div className="p-8 rounded-xl bg-[#131720] border border-white/[0.08] text-center space-y-1.5">
           <p className="text-sm font-medium text-slate-300">
-            Trenutno nema praćenih instrumenata.
+            Trenutno nema praćenih swing pozicija.
           </p>
           <p className="text-xs text-slate-500">
             Otvorite detalje bilo kog instrumenta i kliknite &ldquo;Zaprati u Trackeru&rdquo;.
@@ -110,12 +195,12 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
         {items.map((item) => {
           const ticker = (item.ticker || 'UNK').toUpperCase();
           const entryPrice = item.current_price || 0;
-          const targetPrice = item.expected_price_7d || 0;
-          const bullVal = item.bull_case || 0;
-          const bearVal = item.bear_case || 0;
+          const targetPrice = item.target_price || item.expected_price_7d || 0;
+          const stopLoss = item.stop_loss || item.bear_case || 0;
           const confidence = item.model_confidence || 0;
-          const expDelta = entryPrice > 0 ? ((targetPrice - entryPrice) / entryPrice) * 100 : 0;
-          const deltaColor = expDelta >= 0 ? 'text-green-400' : 'text-red-400';
+          const statusMeta = STATUS_BADGE[item.status] || STATUS_BADGE.ON_TRACK;
+          const liveDelta = item.actual_change_pct;
+          const isLivePos = liveDelta >= 0;
 
           let daysRemaining = 7;
           if (item.tracked_at) {
@@ -125,13 +210,6 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
               daysRemaining = Math.max(0, 7 - elapsedDays);
             }
           }
-          const daysColor =
-            daysRemaining > 2
-              ? 'text-green-400 bg-green-400/10'
-              : daysRemaining > 0
-                ? 'text-amber-400 bg-amber-400/10'
-                : 'text-red-400 bg-red-400/10';
-          const daysLabel = daysRemaining > 0 ? `${daysRemaining}d preostalo` : 'Isteklo';
 
           const histData = histories[item.id] || [];
           const recent = histData.slice(-7);
@@ -149,8 +227,8 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
                       id: item.asset_id,
                       name: item.asset_name,
                       ticker,
-                      current_price: entryPrice,
-                      change_24h: expDelta,
+                      current_price: item.live_price || entryPrice,
+                      change_24h: liveDelta,
                       asset_type: item.asset_type,
                     })
                   }
@@ -167,9 +245,10 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
                     <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-400">
                       <span className="font-mono">{ticker}</span>
                       <span>·</span>
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${daysColor}`}>
-                        {daysLabel}
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusMeta.cls}`}>
+                        {statusMeta.label}
                       </span>
+                      <span className="text-slate-500">{daysRemaining}d</span>
                     </div>
                   </div>
                 </button>
@@ -183,49 +262,39 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
                 </button>
               </div>
 
-              <div className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.06] space-y-2 tabular-nums">
+              <div className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.06] space-y-2.5 tabular-nums">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
                   <span className="inline-flex items-center gap-1">
                     <Radar className="w-3.5 h-3.5" />
-                    <span>7D PROGNOZA</span>
+                    <span>{item.stance || 'SWING'} SETUP</span>
                   </span>
-                  <span>Pouzdanost {confidence}%</span>
+                  <span>
+                    {item.risk_reward ? `R:R 1:${item.risk_reward} · ` : ''}Pouzdanost {confidence}%
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                   <div>
-                    <div className="text-[11px] text-slate-500">Ulazna cena</div>
-                    <div className="font-mono font-semibold text-white">
-                      ${entryPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </div>
+                    <div className="text-[10px] text-slate-500">Ulaz</div>
+                    <div className="font-mono font-semibold text-white">{fmtPrice(entryPrice)}</div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-slate-500">Cilj (7D)</div>
-                    <div className="font-mono font-semibold text-blue-400">
-                      ${targetPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <div className="text-[10px] text-slate-500">Live cena</div>
+                    <div className={`font-mono font-semibold ${isLivePos ? 'text-green-400' : 'text-red-400'}`}>
+                      {fmtPrice(item.live_price)}{' '}
+                      <span className="text-[10px]">
+                        ({isLivePos ? '+' : ''}
+                        {liveDelta.toFixed(2)}%)
+                      </span>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-slate-500">Očekivano Δ</div>
-                    <div className={`font-mono font-semibold ${deltaColor}`}>
-                      {expDelta >= 0 ? '+' : ''}
-                      {expDelta.toFixed(2)}%
-                    </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Target (TP1)</div>
+                    <div className="font-mono font-semibold text-emerald-400">{fmtPrice(targetPrice)}</div>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <div className="p-2 rounded bg-green-400/5 border border-green-400/20 text-center">
-                    <div className="text-[10px] text-green-400">BULL</div>
-                    <div className="text-xs font-mono font-bold text-white">
-                      ${bullVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </div>
-                  </div>
-                  <div className="p-2 rounded bg-red-400/5 border border-red-400/20 text-center">
-                    <div className="text-[10px] text-red-400">BEAR</div>
-                    <div className="text-xs font-mono font-bold text-white">
-                      ${bearVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500">Stop-Loss</div>
+                    <div className="font-mono font-semibold text-red-400">{fmtPrice(stopLoss)}</div>
                   </div>
                 </div>
               </div>

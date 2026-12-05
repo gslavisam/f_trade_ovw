@@ -15,8 +15,12 @@ env/
 
 # SQLite database (local data, not for version control)
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
+data/
+node_modules/
 
 # Build / dist
 dist/

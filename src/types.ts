@@ -55,8 +55,25 @@ export interface PolymarketItem {
   odds: string;
 }
 
+export interface SwingTradeSetup {
+  direction: 'LONG' | 'SHORT' | 'NEUTRAL';
+  horizon: string;
+  entry_ref: number;
+  entry_low: number;
+  entry_high: number;
+  stop_loss: number;
+  target_1: number;
+  target_2: number;
+  risk_reward: number;
+  atr14: number;
+  atr_pct: number;
+  support_level: number;
+  resistance_level: number;
+}
+
 export interface AssetTelemetry {
   indicators: Record<string, number | null>;
+  trade_setup?: SwingTradeSetup | null;
   order_book: string;
   sentiment_category: string;
   overall_sentiment: number;
@@ -80,6 +97,7 @@ export interface AIAnalysisResult {
     bear?: number;
     confidence?: number;
   };
+  trade_setup?: SwingTradeSetup;
 }
 
 export interface TrackedSnapshot {
@@ -92,8 +110,36 @@ export interface TrackedSnapshot {
   expected_price_7d: number;
   bull_case: number;
   bear_case: number;
+  stop_loss?: number;
+  target_price?: number;
+  risk_reward?: number;
+  stance?: string;
   model_confidence: number;
   tracked_at: string;
+}
+
+export interface LiveTrackedItem extends TrackedSnapshot {
+  live_price: number;
+  actual_change_pct: number;
+  directed_return_pct: number;
+  expected_change_pct: number;
+  status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK';
+}
+
+export interface TrackerLiveResponse {
+  items: LiveTrackedItem[];
+  summary: {
+    total: number;
+    on_track_count: number;
+    target_hits: number;
+    win_rate_pct: number;
+    avg_return_pct: number;
+  };
+  storage?: {
+    engine: string;
+    path: string;
+    persistent: boolean;
+  };
 }
 
 export interface ReportSummary {

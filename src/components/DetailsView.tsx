@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  Calculator,
   ChevronRight,
   Coins,
+  Crosshair,
   ExternalLink,
   Lightbulb,
   Newspaper,
@@ -61,6 +63,10 @@ export function DetailsView({
   const [tracking, setTracking] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
 
+  // Position size calculator state
+  const [capitalInput, setCapitalInput] = useState<string>('10000');
+  const [riskPct, setRiskPct] = useState<number>(1);
+
   const ticker = (asset.ticker || 'UNK').toUpperCase();
   const assetId = asset.id || asset.name.toLowerCase();
   const assetType = asset.asset_type || 'crypto';
@@ -68,7 +74,6 @@ export function DetailsView({
   const change = asset.change_24h || 0;
   const isPositive = change >= 0;
 
-  // Load chart history whenever timeframe or asset changes
   useEffect(() => {
     let cancelled = false;
     setHistoryLoading(true);
@@ -90,7 +95,6 @@ export function DetailsView({
     };
   }, [assetId, assetType, chartDays]);
 
-  // Load AI analysis + structured telemetry
   useEffect(() => {
     let cancelled = false;
     async function load() {
@@ -163,6 +167,7 @@ export function DetailsView({
   const expPrice = saneForecast(forecast.expected, Number((currentPrice * 1.03).toFixed(2)));
   const bullPrice = saneForecast(forecast.bull, Number((currentPrice * 1.1).toFixed(2)));
   const bearPrice = saneForecast(forecast.bear, Number((currentPrice * 0.92).toFixed(2)));
+  const tradeSetup = analysis?.trade_setup || telemetry?.trade_setup || null;
 
   async function handleTrack() {
     setTracking(true);
@@ -176,6 +181,10 @@ export function DetailsView({
         expected_price_7d: expPrice,
         bull_case: bullPrice,
         bear_case: bearPrice,
+        stop_loss: tradeSetup?.stop_loss ?? bearPrice,
+        target_price: tradeSetup?.target_1 ?? expPrice,
+        risk_reward: tradeSetup?.risk_reward ?? 0,
+        stance: tradeSetup?.direction || analysis?.stance || 'NEUTRAL',
         model_confidence: Number(forecast.confidence || 65),
       };
       const res = await fetch('/api/tracker', {
@@ -184,7 +193,7 @@ export function DetailsView({
         body: JSON.stringify(payload),
       });
       if (res.ok) {
-        onShowToast(`${asset.name} je uspešno dodat u Tracker!`);
+        onShowToast(`${asset.name} i Swing Setup su sačuvani u Tracker!`);
         onTrackedChange();
       } else {
         const err = await res.json().catch(() => ({}));
@@ -219,12 +228,23 @@ export function DetailsView({
   const macdSig = typeof ind.MACD_signal === 'number' ? ind.MACD_signal : null;
   const bbUp = typeof ind.BB_upper === 'number' ? ind.BB_upper : null;
   const bbLow = typeof ind.BB_lower === 'number' ? ind.BB_lower : null;
+  const atr14 = typeof ind.ATR_14 === 'number' ? ind.ATR_14 : null;
+  const atrPct = typeof ind.ATR_pct === 'number' ? ind.ATR_pct : null;
   const stochK = typeof ind.Stochastic_K === 'number' ? ind.Stochastic_K : null;
   const willR = typeof ind.Williams_R === 'number' ? ind.Williams_R : null;
 
+  // Risk & Position Sizing math
+  const capital = Math.max(0, Number.parseFloat(capitalInput) || 0);
+  const riskUsd = capital * (riskPct / 100);
+  const stopDist = tradeSetup ? Math.abs(tradeSetup.entry_ref - tradeSetup.stop_loss) : 0;
+  const rewardDist = tradeSetup ? Math.abs(tradeSetup.target_1 - tradeSetup.entry_ref) : 0;
+  const posUnits = stopDist > 0 ? riskUsd / stopDist : 0;
+  const posNotional = tradeSetup ? posUnits * tradeSetup.entry_ref : 0;
+  const potentialProfitUsd = posUnits * rewardDist;
+
   return (
     <div className="space-y-4 pb-8">
-      {/* Daily Move Banner (Google Finance concept) */}
+      {/* Daily Move Banner */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
         <div className="flex items-center gap-2 text-xs text-slate-200 min-w-0">
           <Sparkles className="w-4 h-4 text-blue-400 shrink-0" />
@@ -243,7 +263,7 @@ export function DetailsView({
             onAskExplore(
               `Zašto se cena za ${asset.name} (${ticker}) pomerila ${isPositive ? '+' : ''}${change.toFixed(
                 2
-              )}% danas? Analiziraj vesti i tehničke nivoe.`
+              )}% danas? Analiziraj swing setup, vesti i nivoe podrške/otpora.`
             )
           }
           className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0 transition-colors"
@@ -308,11 +328,12 @@ export function DetailsView({
         </button>
       </div>
 
-      {/* Interactive Price Chart */}
+      {/* Interactive Price Chart with OHLC Candles + SL/TP1 Levels */}
       <PriceChart
         points={history}
         days={chartDays}
         onChangeDays={setChartDays}
+        tradeSetup={tradeSetup}
         loading={historyLoading}
       />
 
@@ -320,7 +341,7 @@ export function DetailsView({
       <div className="border-b border-white/[0.08] flex items-center gap-6">
         {(
           [
-            { key: 'overview', label: 'Pregled' },
+            { key: 'overview', label: 'Swing Pregled' },
             { key: 'indicators', label: 'Indikatori & L2' },
             { key: 'news', label: 'Vesti & Polymarket' },
           ] as const
@@ -343,13 +364,13 @@ export function DetailsView({
         })}
       </div>
 
-      {/* Sub-Tab 1: Pregled */}
+      {/* Sub-Tab 1: Swing Pregled */}
       {activeSubTab === 'overview' && (
         <div className="space-y-3">
           {loading && (
             <div className="flex flex-col items-center justify-center py-10 space-y-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
               <div className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-              <p className="text-xs text-slate-400">Kvantitativna sinteza u toku...</p>
+              <p className="text-xs text-slate-400">Kvantitativna swing sinteza u toku...</p>
             </div>
           )}
 
@@ -361,6 +382,115 @@ export function DetailsView({
 
           {!loading && !error && analysis && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {/* Swing Trade Setup + Position Size Calculator */}
+              {tradeSetup && (
+                <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <Crosshair className="w-4 h-4 text-blue-400" />
+                      <span>Swing Trade Plan ({tradeSetup.horizon})</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs tabular-nums">
+                      <span className="text-slate-400">
+                        ATR(14): <strong className="text-slate-200 font-mono">{tradeSetup.atr_pct}%</strong>
+                      </span>
+                      <span>·</span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                          tradeSetup.direction === 'LONG'
+                            ? 'text-green-400 bg-green-400/10'
+                            : tradeSetup.direction === 'SHORT'
+                              ? 'text-red-400 bg-red-400/10'
+                              : 'text-amber-400 bg-amber-400/10'
+                        }`}
+                      >
+                        {tradeSetup.direction} · R:R 1:{tradeSetup.risk_reward}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[10px] text-slate-400 uppercase">Zona ulaza</div>
+                      <div className="text-xs font-mono font-bold text-white mt-0.5">
+                        {fmtPrice(tradeSetup.entry_low)} – {fmtPrice(tradeSetup.entry_high)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
+                      <div className="text-[10px] text-red-400 uppercase font-semibold">Stop-Loss (1.5×ATR)</div>
+                      <div className="text-xs font-mono font-bold text-white mt-0.5">
+                        {fmtPrice(tradeSetup.stop_loss)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
+                      <div className="text-[10px] text-green-400 uppercase font-semibold">Target 1</div>
+                      <div className="text-xs font-mono font-bold text-white mt-0.5">
+                        {fmtPrice(tradeSetup.target_1)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-emerald-400/5 border border-emerald-400/20">
+                      <div className="text-[10px] text-emerald-300 uppercase font-semibold">Target 2</div>
+                      <div className="text-xs font-mono font-bold text-white mt-0.5">
+                        {fmtPrice(tradeSetup.target_2)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Interactive Position Size Calculator */}
+                  <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
+                        <Calculator className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Kapital ($):</span>
+                      </span>
+                      <input
+                        type="number"
+                        min={100}
+                        step={500}
+                        value={capitalInput}
+                        onChange={(e) => setCapitalInput(e.target.value)}
+                        className="w-24 bg-[#0d1016] border border-white/[0.12] rounded-md px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-blue-400"
+                      />
+                      <span className="text-slate-400 ml-1">Rizik:</span>
+                      {[0.5, 1, 2].map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setRiskPct(r)}
+                          className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
+                            riskPct === r
+                              ? 'bg-blue-500/25 text-blue-300'
+                              : 'bg-white/[0.04] text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {r}%
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+                      <div>
+                        <span className="text-slate-400">Maks. rizik: </span>
+                        <strong className="font-mono text-red-400">${riskUsd.toFixed(0)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-400">Pozicija: </span>
+                        <strong className="font-mono text-white">
+                          {posUnits < 1 ? posUnits.toFixed(4) : posUnits.toFixed(2)} {ticker}
+                        </strong>{' '}
+                        <span className="text-slate-500 font-mono">
+                          (${Math.round(posNotional).toLocaleString('en-US')})
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400">Potencijal (TP1): </span>
+                        <strong className="font-mono text-green-400">+${potentialProfitUsd.toFixed(0)}</strong>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Stance & Summary */}
               <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
@@ -443,7 +573,7 @@ export function DetailsView({
       {/* Sub-Tab 2: Indikatori & L2 */}
       {activeSubTab === 'indicators' && (
         <div className="space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
             {[
               {
                 label: 'RSI (14)',
@@ -456,6 +586,11 @@ export function DetailsView({
                       : rsi < 30
                         ? 'Preprodato (<30)'
                         : 'Neutralna zona',
+              },
+              {
+                label: 'ATR (14)',
+                val: atr14 !== null ? `${fmtPrice(atr14)} (${atrPct?.toFixed(2) ?? '0'}%)` : 'N/A',
+                hint: 'Prosečan dnevni raspon',
               },
               {
                 label: 'SMA (20)',
@@ -480,7 +615,14 @@ export function DetailsView({
               {
                 label: 'Bollinger opseg',
                 val: bbLow !== null && bbUp !== null ? `${fmtPrice(bbLow)} – ${fmtPrice(bbUp)}` : 'N/A',
-                hint: 'Podrška / Otpor (2σ)',
+                hint: 'Opseg volatilnosti (2σ)',
+              },
+              {
+                label: 'Podrška / Otpor (20D)',
+                val: tradeSetup
+                  ? `${fmtPrice(tradeSetup.support_level)} / ${fmtPrice(tradeSetup.resistance_level)}`
+                  : 'N/A',
+                hint: 'Ključne swing zone',
               },
               {
                 label: 'Stochastic K / Williams %R',
@@ -496,7 +638,7 @@ export function DetailsView({
                 className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08] space-y-1"
               >
                 <div className="text-[11px] text-slate-400">{item.label}</div>
-                <div className="text-sm font-bold text-white font-mono tabular-nums truncate">
+                <div className="text-xs font-bold text-white font-mono tabular-nums truncate">
                   {item.val}
                 </div>
                 <div className="text-[11px] text-slate-500">{item.hint}</div>

@@ -8,6 +8,7 @@ import {
 } from './externalApis.ts';
 import {
   ForecastTrackerService,
+  getStorageInfo,
   MarketAnalysisService,
   NewsAndSentimentService,
   PriceHistoryCacheService,
@@ -18,7 +19,11 @@ export const apiRouter = express.Router();
 // --- MARKET ROUTES ---
 
 apiRouter.get('/health', (_req, res) => {
-  res.json({ status: 'Sistemi operativni', service: 'Crypto-Pulse API' });
+  res.json({
+    status: 'Sistemi operativni',
+    service: 'Crypto-Pulse API',
+    storage: getStorageInfo(),
+  });
 });
 
 apiRouter.get('/market/global', async (req, res) => {
@@ -190,11 +195,16 @@ apiRouter.post('/chat', async (req, res) => {
       const userAssets = ForecastTrackerService.getTrackedAssets();
       if (userAssets.length > 0) {
         const assetsInfo = userAssets
-          .map((a) => `- ${a.asset_name} (${a.ticker}): Ulazna cena $${a.current_price.toFixed(2)}`)
+          .map(
+            (a) =>
+              `- ${a.asset_name} (${a.ticker}): Ulaz $${a.current_price.toFixed(2)}, Cilj $${(
+                a.target_price || a.expected_price_7d
+              ).toFixed(2)}, Stop-Loss $${(a.stop_loss || a.bear_case).toFixed(2)}`
+          )
           .join('\n');
         msgList.unshift({
           role: 'system',
-          content: `VAŽNO: Korisnik u svom portfoliju prati sledeće instrumente:\n${assetsInfo}\nKada odgovaraš na pitanja, uzmi u obzir ove instrumente i budi specifičan u vezi sa njima.`,
+          content: `VAŽNO: Korisnik u svom portfoliju prati sledeće swing pozicije:\n${assetsInfo}\nKada odgovaraš na pitanja, uzmi u obzir ove instrumente, njihove ciljeve i stop-loss nivoe.`,
         });
       }
     }
@@ -214,6 +224,81 @@ apiRouter.get('/tracker', (_req, res) => {
   res.json(ForecastTrackerService.getTrackedAssets());
 });
 
+apiRouter.get('/tracker/live', async (_req, res) => {
+  try {
+    const snapshots = ForecastTrackerService.getTrackedAssets();
+    const enriched = await Promise.all(
+      snapshots.map(async (snap) => {
+        const cacheKey = `live_px_${snap.asset_type}_${snap.asset_id.toLowerCase()}`;
+        let livePrice = marketCache.get<number>(cacheKey);
+        if (livePrice === null) {
+          try {
+            const det = await MultiAssetDataProvider.getAssetDetails(snap.asset_id, snap.asset_type);
+            livePrice = det?.current_price || snap.current_price;
+            if (livePrice > 0) marketCache.set(cacheKey, livePrice, 60);
+          } catch {
+            livePrice = snap.current_price;
+          }
+        }
+        const entry = snap.current_price > 0 ? snap.current_price : livePrice;
+        const target = snap.target_price > 0 ? snap.target_price : snap.expected_price_7d;
+        const stop = snap.stop_loss > 0 ? snap.stop_loss : snap.bear_case;
+        const actualPct = entry > 0 ? ((livePrice - entry) / entry) * 100 : 0;
+        const expectedPct = entry > 0 ? ((target - entry) / entry) * 100 : 0;
+        const isShort = snap.stance.toUpperCase() === 'SHORT' || snap.stance.toUpperCase() === 'BEARISH' || target < entry;
+
+        let status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK' = 'ON_TRACK';
+        if (isShort) {
+          if (livePrice <= target && target > 0) status = 'TARGET_HIT';
+          else if (livePrice >= stop && stop > 0) status = 'STOP_HIT';
+          else if (livePrice <= entry) status = 'ON_TRACK';
+          else status = 'OFF_TRACK';
+        } else {
+          if (livePrice >= target && target > 0) status = 'TARGET_HIT';
+          else if (livePrice <= stop && stop > 0) status = 'STOP_HIT';
+          else if (livePrice >= entry) status = 'ON_TRACK';
+          else status = 'OFF_TRACK';
+        }
+
+        const directedReturnPct = isShort ? -actualPct : actualPct;
+        return {
+          ...snap,
+          live_price: livePrice,
+          actual_change_pct: Number(actualPct.toFixed(2)),
+          directed_return_pct: Number(directedReturnPct.toFixed(2)),
+          expected_change_pct: Number(expectedPct.toFixed(2)),
+          status,
+        };
+      })
+    );
+
+    const total = enriched.length;
+    const onTrackCount = enriched.filter(
+      (i) => i.status === 'TARGET_HIT' || i.status === 'ON_TRACK'
+    ).length;
+    const targetHits = enriched.filter((i) => i.status === 'TARGET_HIT').length;
+    const winRatePct = total > 0 ? Math.round((onTrackCount / total) * 100) : 0;
+    const avgReturnPct =
+      total > 0
+        ? Number((enriched.reduce((s, i) => s + i.directed_return_pct, 0) / total).toFixed(2))
+        : 0;
+
+    return res.json({
+      items: enriched,
+      summary: {
+        total,
+        on_track_count: onTrackCount,
+        target_hits: targetHits,
+        win_rate_pct: winRatePct,
+        avg_return_pct: avgReturnPct,
+      },
+      storage: getStorageInfo(),
+    });
+  } catch (err) {
+    return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška u Trackeru' });
+  }
+});
+
 apiRouter.post('/tracker', (req, res) => {
   const {
     asset_id,
@@ -224,6 +309,10 @@ apiRouter.post('/tracker', (req, res) => {
     expected_price_7d,
     bull_case,
     bear_case,
+    stop_loss,
+    target_price,
+    risk_reward,
+    stance,
     model_confidence,
   } = req.body || {};
 
@@ -236,6 +325,10 @@ apiRouter.post('/tracker', (req, res) => {
     expected_price_7d: Number(expected_price_7d || 0),
     bull_case: Number(bull_case || 0),
     bear_case: Number(bear_case || 0),
+    stop_loss: stop_loss !== undefined ? Number(stop_loss) : undefined,
+    target_price: target_price !== undefined ? Number(target_price) : undefined,
+    risk_reward: risk_reward !== undefined ? Number(risk_reward) : undefined,
+    stance: stance ? String(stance) : undefined,
     model_confidence: Number(model_confidence || 0),
   });
 

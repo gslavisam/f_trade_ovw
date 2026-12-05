@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import type { PricePoint } from '../types.ts';
+import type { PricePoint, SwingTradeSetup } from '../types.ts';
 
 interface PriceChartProps {
   points: PricePoint[];
   days: 7 | 30 | 90;
   onChangeDays: (d: 7 | 30 | 90) => void;
+  tradeSetup?: SwingTradeSetup | null;
   loading?: boolean;
 }
 
@@ -27,21 +28,38 @@ function formatVol(v: number): string {
   return String(Math.round(v));
 }
 
-export function PriceChart({ points, days, onChangeDays, loading }: PriceChartProps) {
+export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: PriceChartProps) {
+  const [chartMode, setChartMode] = useState<'line' | 'candles'>('candles');
   const [showSma, setShowSma] = useState(true);
   const [showBb, setShowBb] = useState(false);
   const [showVol, setShowVol] = useState(true);
+  const [showLevels, setShowLevels] = useState(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const hasOhlc = useMemo(
+    () =>
+      points.some(
+        (p) =>
+          typeof p.open === 'number' &&
+          typeof p.high === 'number' &&
+          typeof p.low === 'number' &&
+          p.high !== p.low
+      ),
+    [points]
+  );
+
+  const effectiveMode = chartMode === 'candles' && hasOhlc ? 'candles' : 'line';
 
   const computed = useMemo(() => {
     const n = points.length;
     if (n < 2) return null;
 
     const prices = points.map((p) => p.price);
+    const highs = points.map((p) => p.high ?? p.price);
+    const lows = points.map((p) => p.low ?? p.price);
     const volumes = points.map((p) => p.volume || 0);
     const hasVolume = volumes.some((v) => v > 0);
 
-    // Rolling SMA20 & Bollinger (adaptive window if < 20)
     const win = Math.min(20, Math.max(5, Math.floor(n / 2)));
     const sma: Array<number | null> = [];
     const bbUp: Array<number | null> = [];
@@ -62,10 +80,13 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
       }
     }
 
-    const allBounds = [...prices];
+    const allBounds = [...highs, ...lows];
     if (showBb) {
       for (const v of bbUp) if (v !== null) allBounds.push(v);
       for (const v of bbLow) if (v !== null) allBounds.push(v);
+    }
+    if (showLevels && tradeSetup) {
+      allBounds.push(tradeSetup.stop_loss, tradeSetup.target_1);
     }
 
     const minP = Math.min(...allBounds);
@@ -82,6 +103,8 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
 
     return {
       prices,
+      highs,
+      lows,
       volumes,
       hasVolume,
       sma,
@@ -92,15 +115,15 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
       padSpan,
       maxVol,
       periodDeltaPct,
-      minP,
-      maxP,
+      minP: Math.min(...lows),
+      maxP: Math.max(...highs),
     };
-  }, [points, showBb]);
+  }, [points, showBb, showLevels, tradeSetup]);
 
   const W = 720;
-  const H = 260;
+  const H = 270;
   const padL = 8;
-  const padR = 64;
+  const padR = 72;
   const padT = 14;
   const padB = 26;
   const plotW = W - padL - padR;
@@ -135,32 +158,61 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
     return segs.join(' ');
   }
 
+  const candleW = points.length > 1 ? Math.max(3, Math.min(11, (plotW / points.length) * 0.62)) : 6;
+
   return (
     <div className="rounded-xl bg-[#131720] border border-white/[0.08] p-4 space-y-3">
       {/* Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 bg-[#0d1016] p-1 rounded-lg border border-white/[0.06]">
-          {([
-            { d: 7, label: '7D' },
-            { d: 30, label: '1M' },
-            { d: 90, label: '3M' },
-          ] as const).map(({ d, label }) => {
-            const active = days === d;
-            return (
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 bg-[#0d1016] p-1 rounded-lg border border-white/[0.06]">
+            {([
+              { d: 7, label: '7D' },
+              { d: 30, label: '1M' },
+              { d: 90, label: '3M' },
+            ] as const).map(({ d, label }) => {
+              const active = days === d;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onChangeDays(d)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                    active ? 'bg-blue-500/20 text-blue-300' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          {hasOhlc && (
+            <div className="flex items-center gap-1 bg-[#0d1016] p-1 rounded-lg border border-white/[0.06]">
               <button
-                key={d}
                 type="button"
-                onClick={() => onChangeDays(d)}
-                className={`px-3 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-blue-500/20 text-blue-300'
+                onClick={() => setChartMode('candles')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  effectiveMode === 'candles'
+                    ? 'bg-white/[0.1] text-white'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {label}
+                Svećice
               </button>
-            );
-          })}
+              <button
+                type="button"
+                onClick={() => setChartMode('line')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  effectiveMode === 'line'
+                    ? 'bg-white/[0.1] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Linija
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -186,6 +238,19 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
           >
             Bollinger
           </button>
+          {tradeSetup && (
+            <button
+              type="button"
+              onClick={() => setShowLevels((v) => !v)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                showLevels
+                  ? 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300'
+                  : 'border-white/[0.08] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              SL / Target
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowVol((v) => !v)}
@@ -205,9 +270,18 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
         {activePoint && computed ? (
           <div className="flex flex-wrap items-center gap-3 tabular-nums">
             <span className="text-slate-400">{activePoint.date}</span>
-            <span className="font-mono font-semibold text-white">
-              {formatPriceShort(activePoint.price)}
-            </span>
+            {effectiveMode === 'candles' && typeof activePoint.open === 'number' ? (
+              <span className="font-mono text-[11px] text-slate-300">
+                O <strong className="text-white">{formatPriceShort(activePoint.open)}</strong> · H{' '}
+                <strong className="text-white">{formatPriceShort(activePoint.high ?? activePoint.price)}</strong> · L{' '}
+                <strong className="text-white">{formatPriceShort(activePoint.low ?? activePoint.price)}</strong> · C{' '}
+                <strong className="text-white">{formatPriceShort(activePoint.price)}</strong>
+              </span>
+            ) : (
+              <span className="font-mono font-semibold text-white">
+                {formatPriceShort(activePoint.price)}
+              </span>
+            )}
             {computed.hasVolume && activePoint.volume ? (
               <span className="text-slate-400">
                 Vol <span className="text-slate-200 font-mono">{formatVol(activePoint.volume)}</span>
@@ -233,18 +307,18 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
 
       {/* SVG Canvas */}
       {loading ? (
-        <div className="h-[240px] rounded-lg bg-white/[0.02] flex items-center justify-center">
+        <div className="h-[250px] rounded-lg bg-white/[0.02] flex items-center justify-center">
           <div className="w-6 h-6 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
         </div>
       ) : !computed ? (
-        <div className="h-[240px] rounded-lg bg-white/[0.02] flex items-center justify-center text-xs text-slate-500">
+        <div className="h-[250px] rounded-lg bg-white/[0.02] flex items-center justify-center text-xs text-slate-500">
           Istorijski podaci grafikona nisu dostupni za ovaj period.
         </div>
       ) : (
         <div className="relative w-full select-none">
           <svg
             viewBox={`0 0 ${W} ${H}`}
-            className="w-full h-[240px] overflow-visible"
+            className="w-full h-[250px] overflow-visible"
             onMouseLeave={() => setHoverIdx(null)}
             onMouseMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
@@ -293,15 +367,62 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
               );
             })}
 
+            {/* Swing Trade Levels (Target 1 & Stop-Loss) */}
+            {showLevels && tradeSetup && (
+              <g>
+                {[
+                  { label: 'TP1', val: tradeSetup.target_1, color: '#22c55e' },
+                  { label: 'SL', val: tradeSetup.stop_loss, color: '#ef4444' },
+                ].map((lvl) => {
+                  const y = toY(lvl.val, computed.padMin, computed.padSpan);
+                  if (y < padT - 4 || y > padT + plotH + 4) return null;
+                  return (
+                    <g key={lvl.label}>
+                      <line
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={y}
+                        y2={y}
+                        stroke={lvl.color}
+                        strokeWidth="1.1"
+                        strokeDasharray="5 4"
+                        opacity="0.75"
+                      />
+                      <rect
+                        x={padL + plotW + 3}
+                        y={y - 7}
+                        width="64"
+                        height="14"
+                        rx="3"
+                        fill={lvl.color}
+                        opacity="0.2"
+                      />
+                      <text
+                        x={padL + plotW + 6}
+                        y={y + 3}
+                        fill={lvl.color}
+                        fontSize="9"
+                        fontWeight="700"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {lvl.label} {lvl.val >= 1000 ? Math.round(lvl.val) : lvl.val.toFixed(lvl.val >= 1 ? 2 : 4)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+
             {/* Volume Histogram */}
             {showVol && computed.hasVolume && (
-              <g opacity="0.35">
+              <g opacity="0.3">
                 {computed.volumes.map((v, i) => {
                   if (v <= 0) return null;
-                  const barH = (v / computed.maxVol) * (plotH * 0.28);
+                  const barH = (v / computed.maxVol) * (plotH * 0.25);
                   const barW = Math.max(2, plotW / points.length - 2);
                   const cx = toX(i, points.length);
-                  const isBarUp = i === 0 || computed.prices[i] >= computed.prices[i - 1];
+                  const openP = points[i].open ?? (i > 0 ? computed.prices[i - 1] : computed.prices[i]);
+                  const isBarUp = computed.prices[i] >= openP;
                   return (
                     <rect
                       key={i}
@@ -350,25 +471,58 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
               />
             )}
 
-            {/* Area Fill */}
-            <path
-              d={`${buildPolyline(computed.prices, computed.padMin, computed.padSpan)} L${toX(
-                points.length - 1,
-                points.length
-              ).toFixed(1)},${(padT + plotH).toFixed(1)} L${toX(0, points.length).toFixed(1)},${(
-                padT + plotH
-              ).toFixed(1)} Z`}
-              fill={`url(#${fillId})`}
-            />
-
-            {/* Main Price Line */}
-            <path
-              d={buildPolyline(computed.prices, computed.padMin, computed.padSpan)}
-              fill="none"
-              stroke={strokeColor}
-              strokeWidth="2.1"
-              strokeLinejoin="round"
-            />
+            {/* Candles OR Area+Line */}
+            {effectiveMode === 'candles' ? (
+              <g>
+                {points.map((pt, i) => {
+                  const o = pt.open ?? pt.price;
+                  const h = pt.high ?? Math.max(o, pt.price);
+                  const l = pt.low ?? Math.min(o, pt.price);
+                  const c = pt.price;
+                  const up = c >= o;
+                  const col = up ? '#22c55e' : '#ef4444';
+                  const cx = toX(i, points.length);
+                  const yHigh = toY(h, computed.padMin, computed.padSpan);
+                  const yLow = toY(l, computed.padMin, computed.padSpan);
+                  const yOpen = toY(o, computed.padMin, computed.padSpan);
+                  const yClose = toY(c, computed.padMin, computed.padSpan);
+                  const bodyTop = Math.min(yOpen, yClose);
+                  const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
+                  return (
+                    <g key={i}>
+                      <line x1={cx} x2={cx} y1={yHigh} y2={yLow} stroke={col} strokeWidth="1.2" />
+                      <rect
+                        x={cx - candleW / 2}
+                        y={bodyTop}
+                        width={candleW}
+                        height={bodyH}
+                        rx="0.8"
+                        fill={col}
+                      />
+                    </g>
+                  );
+                })}
+              </g>
+            ) : (
+              <>
+                <path
+                  d={`${buildPolyline(computed.prices, computed.padMin, computed.padSpan)} L${toX(
+                    points.length - 1,
+                    points.length
+                  ).toFixed(1)},${(padT + plotH).toFixed(1)} L${toX(0, points.length).toFixed(1)},${(
+                    padT + plotH
+                  ).toFixed(1)} Z`}
+                  fill={`url(#${fillId})`}
+                />
+                <path
+                  d={buildPolyline(computed.prices, computed.padMin, computed.padSpan)}
+                  fill="none"
+                  stroke={strokeColor}
+                  strokeWidth="2.1"
+                  strokeLinejoin="round"
+                />
+              </>
+            )}
 
             {/* X-Axis Labels */}
             {[0, Math.floor((points.length - 1) / 2), points.length - 1].map((idx) => (
@@ -395,14 +549,16 @@ export function PriceChart({ points, days, onChangeDays, loading }: PriceChartPr
                   stroke="rgba(148,163,184,0.4)"
                   strokeDasharray="2 2"
                 />
-                <circle
-                  cx={toX(activePointIdx, points.length)}
-                  cy={toY(activePoint.price, computed.padMin, computed.padSpan)}
-                  r="4.5"
-                  fill={strokeColor}
-                  stroke="#0d1016"
-                  strokeWidth="2"
-                />
+                {effectiveMode === 'line' && (
+                  <circle
+                    cx={toX(activePointIdx, points.length)}
+                    cy={toY(activePoint.price, computed.padMin, computed.padSpan)}
+                    r="4.5"
+                    fill={strokeColor}
+                    stroke="#0d1016"
+                    strokeWidth="2"
+                  />
+                )}
               </g>
             )}
           </svg>
