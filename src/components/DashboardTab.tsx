@@ -1,29 +1,52 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Bitcoin,
   Brain,
+  Check,
   Flame,
   Gauge,
   LineChart,
   PieChart,
   Plus,
+  RefreshCw,
   Search,
+  SlidersHorizontal,
+  Target,
   TrendingUp,
   X,
 } from 'lucide-react';
-import type { AssetType, GlobalMarketResponse, MarketAsset, StatCard } from '../types.ts';
-import { getLocalWatchlist, removeLocalWatchlist } from '../utils/localPersistence.ts';
+import type {
+  AssetType,
+  GlobalMarketResponse,
+  MarketAsset,
+  ScreenerAsset,
+  StatCard,
+  TrackedSnapshot,
+} from '../types.ts';
+import {
+  getLocalTracked,
+  getLocalWatchlist,
+  removeLocalWatchlist,
+  upsertLocalTracked,
+} from '../utils/localPersistence.ts';
 
 interface DashboardTabProps {
   selectedAssetType: AssetType;
   watchlistRefreshKey: number;
+  trackerRefreshKey: number;
   onChangeAssetType: (type: AssetType) => void;
   onSelectAsset: (asset: MarketAsset) => void;
   onContextUpdate: (firstAsset?: MarketAsset) => void;
   onOpenPicker: () => void;
   onWatchlistChanged: (msg?: string) => void;
+  onTrackedChange: () => void;
+  onShowToast: (msg: string, isError?: boolean) => void;
 }
+
+type ScreenerFilter = 'ALL' | 'ACTIONABLE' | 'UPTREND' | 'DOWNTREND' | 'RR2';
+type ScreenerSort = 'DEFAULT' | 'BEST_RR' | 'DIST_ASC' | 'CHANGE_DESC' | 'RSI_ASC';
 
 const COLOR_MAP: Record<string, string> = {
   BLUE_400: 'text-blue-400',
@@ -82,32 +105,89 @@ function formatCompactMoney(val?: number): string {
 }
 
 const SECTION_TITLES: Record<AssetType, string> = {
-  crypto: 'Vodeće kriptovalute',
-  stock: 'Vodeće akcije',
-  index: 'Berzanski indeksi',
-  commodity: 'Robe i fjučersi',
+  crypto: 'Kripto Swing Skener',
+  stock: 'Akcije Swing Skener',
+  index: 'Indeksi Swing Skener',
+  commodity: 'Robe & Fjučersi Skener',
 };
 
 export function DashboardTab({
   selectedAssetType,
   watchlistRefreshKey,
+  trackerRefreshKey,
   onChangeAssetType,
   onSelectAsset,
   onContextUpdate,
   onOpenPicker,
   onWatchlistChanged,
+  onTrackedChange,
+  onShowToast,
 }: DashboardTabProps) {
   const [cards, setCards] = useState<StatCard[]>([]);
   const [assets, setAssets] = useState<MarketAsset[]>([]);
+  const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerAsset>>({});
   const [loading, setLoading] = useState(true);
+  const [screenerLoading, setScreenerLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
+  const [screenerFilter, setScreenerFilter] = useState<ScreenerFilter>('ALL');
+  const [screenerSort, setScreenerSort] = useState<ScreenerSort>('DEFAULT');
   const [removingKey, setRemovingKey] = useState<string | null>(null);
+  const [trackingId, setTrackingId] = useState<string | null>(null);
+  const [trackedIds, setTrackedIds] = useState<Set<string>>(() => {
+    return new Set(getLocalTracked().map((t) => t.asset_id.toLowerCase()));
+  });
 
   useEffect(() => {
     let cancelled = false;
+    const localSet = new Set(getLocalTracked().map((t) => t.asset_id.toLowerCase()));
+    setTrackedIds(localSet);
+    fetch('/api/tracker')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const merged = new Set(localSet);
+        for (const row of rows as TrackedSnapshot[]) {
+          if (row.asset_id) merged.add(String(row.asset_id).toLowerCase());
+        }
+        setTrackedIds(merged);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [trackerRefreshKey]);
+
+  const loadScreener = useCallback(
+    async (force = false, signalObj?: { cancelled: boolean }) => {
+      setScreenerLoading(true);
+      try {
+        const res = await fetch(
+          `/api/market/screener?limit=10&asset_type=${selectedAssetType}${force ? '&force=1' : ''}`
+        );
+        if (signalObj?.cancelled || !res.ok) return;
+        const rows = (await res.json()) as ScreenerAsset[];
+        if (signalObj?.cancelled || !Array.isArray(rows)) return;
+        const nextMap: Record<string, ScreenerAsset> = {};
+        for (const r of rows) {
+          nextMap[r.id] = r;
+        }
+        setScreenerMap(nextMap);
+      } catch {
+        // Non-fatal: base price list remains usable
+      } finally {
+        if (!signalObj?.cancelled) setScreenerLoading(false);
+      }
+    },
+    [selectedAssetType]
+  );
+
+  useEffect(() => {
+    const signalObj = { cancelled: false };
     async function load() {
       setLoading(true);
+      setScreenerLoading(true);
+      setScreenerMap({});
       setError(null);
       try {
         const localWatch = getLocalWatchlist();
@@ -122,7 +202,7 @@ export function DashboardTab({
           fetch(`/api/market/global?asset_type=${selectedAssetType}`),
           fetch(`/api/market/top?limit=10&asset_type=${selectedAssetType}`),
         ]);
-        if (cancelled) return;
+        if (signalObj.cancelled) return;
 
         if (globalRes.ok) {
           const gData = (await globalRes.json()) as GlobalMarketResponse;
@@ -135,22 +215,25 @@ export function DashboardTab({
           if (list.length > 0) {
             onContextUpdate(list[0]);
           }
+          void loadScreener(false, signalObj);
         } else {
           setError(`Greška pri učitavanju liste (${topRes.status})`);
+          setScreenerLoading(false);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!signalObj.cancelled) {
           setError(err instanceof Error ? err.message : 'Mrežna greška');
+          setScreenerLoading(false);
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!signalObj.cancelled) setLoading(false);
       }
     }
     void load();
     return () => {
-      cancelled = true;
+      signalObj.cancelled = true;
     };
-  }, [selectedAssetType, watchlistRefreshKey]);
+  }, [selectedAssetType, watchlistRefreshKey, loadScreener]);
 
   async function handleRemoveCustom(
     e: React.MouseEvent,
@@ -176,13 +259,118 @@ export function DashboardTab({
     }
   }
 
-  const filteredAssets = filterQuery.trim()
-    ? assets.filter(
-        (a) =>
-          a.name.toLowerCase().includes(filterQuery.toLowerCase()) ||
-          a.ticker.toLowerCase().includes(filterQuery.toLowerCase())
-      )
-    : assets;
+  async function handleQuickTrack(e: React.MouseEvent, asset: MarketAsset, sc: ScreenerAsset | null) {
+    e.stopPropagation();
+    const idLower = asset.id.toLowerCase();
+    if (trackedIds.has(idLower) || !sc || trackingId === asset.id) return;
+    setTrackingId(asset.id);
+    const price = sc.current_price || asset.current_price || 0;
+    const isShort = sc.direction === 'SHORT';
+    const payload = {
+      asset_id: asset.id,
+      asset_name: asset.name || asset.ticker,
+      ticker: (asset.ticker || 'UNK').toUpperCase(),
+      asset_type: String(asset.asset_type || selectedAssetType),
+      current_price: price,
+      expected_price_7d: sc.target_1,
+      bull_case: isShort ? sc.stop_loss : sc.target_2 || sc.target_1,
+      bear_case: isShort ? sc.target_2 || sc.target_1 : sc.stop_loss,
+      stop_loss: sc.stop_loss,
+      target_price: sc.target_1,
+      risk_reward: sc.risk_reward,
+      stance: sc.direction,
+      model_confidence: sc.model_confidence || 65,
+    };
+
+    try {
+      const res = await fetch('/api/tracker', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          snapshot_id?: number;
+          item?: TrackedSnapshot;
+        };
+        if (body.item) {
+          upsertLocalTracked(body.item);
+        } else {
+          upsertLocalTracked({
+            id: body.snapshot_id || Date.now(),
+            ...payload,
+            tracked_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          });
+        }
+        setTrackedIds((prev) => new Set([...prev, idLower]));
+        onTrackedChange();
+        onShowToast(`${payload.ticker} dodat u Tracker!`);
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        onShowToast(errBody.detail || 'Instrument je već u Trackeru.', true);
+      }
+    } catch {
+      onShowToast('Greška pri dodavanju u Tracker.', true);
+    } finally {
+      setTrackingId(null);
+    }
+  }
+
+  const enrichedAssets = useMemo(
+    () =>
+      assets.map((a) => ({
+        base: a,
+        sc: screenerMap[a.id] || null,
+      })),
+    [assets, screenerMap]
+  );
+
+  const filteredAndSorted = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    const filtered = enrichedAssets.filter(({ base, sc }) => {
+      if (q && !base.name.toLowerCase().includes(q) && !base.ticker.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (screenerFilter === 'ALL') return true;
+      if (!sc) return false;
+      if (screenerFilter === 'ACTIONABLE') {
+        return sc.recommendation === 'BUY' || sc.recommendation === 'SELL';
+      }
+      if (screenerFilter === 'UPTREND') return sc.trend_regime === 'UPTREND';
+      if (screenerFilter === 'DOWNTREND') return sc.trend_regime === 'DOWNTREND';
+      if (screenerFilter === 'RR2') return sc.rr_meets_2;
+      return true;
+    });
+
+    if (screenerSort === 'DEFAULT') return filtered;
+
+    return [...filtered].sort((x, y) => {
+      if (screenerSort === 'BEST_RR') {
+        const rrX = x.sc?.best_rr ?? -1;
+        const rrY = y.sc?.best_rr ?? -1;
+        return rrY - rrX;
+      }
+      if (screenerSort === 'DIST_ASC') {
+        const dX = x.sc ? (x.sc.in_entry_zone ? 0 : Math.abs(x.sc.dist_to_entry_pct)) : 9999;
+        const dY = y.sc ? (y.sc.in_entry_zone ? 0 : Math.abs(y.sc.dist_to_entry_pct)) : 9999;
+        return dX - dY;
+      }
+      if (screenerSort === 'CHANGE_DESC') {
+        return (y.base.change_24h || 0) - (x.base.change_24h || 0);
+      }
+      if (screenerSort === 'RSI_ASC') {
+        const rX = x.sc?.rsi14 ?? 999;
+        const rY = y.sc?.rsi14 ?? 999;
+        return rX - rY;
+      }
+      return 0;
+    });
+  }, [enrichedAssets, filterQuery, screenerFilter, screenerSort]);
+
+  const rr2Count = useMemo(
+    () => Object.values(screenerMap).filter((s) => s.rr_meets_2).length,
+    [screenerMap]
+  );
 
   return (
     <div className="space-y-5 pb-6">
@@ -191,7 +379,7 @@ export function DashboardTab({
         <div>
           <h1 className="text-xl font-bold text-white leading-tight">Pregled tržišta</h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Žive cene, tržišni sentiment i kvantitativni indikatori
+            Žive cene, 200D kvantitativni skener i swing odnos rizika i prinosa (bez trošenja AI tokena)
           </p>
         </div>
 
@@ -252,39 +440,108 @@ export function DashboardTab({
         </div>
       )}
 
-      {/* High-Density Market Table */}
+      {/* High-Density Swing Screener Table */}
       <div className="rounded-xl bg-[#131720] border border-white/[0.08] overflow-hidden">
-        <div className="px-4 py-3 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-white">
-            {SECTION_TITLES[selectedAssetType] || 'Instrumenti'}
-          </h2>
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-52">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={filterQuery}
-                onChange={(e) => setFilterQuery(e.target.value)}
-                placeholder="Filtriraj listu..."
-                className="w-full bg-[#0d1016] border border-white/[0.08] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
-              />
+        <div className="px-4 py-3 border-b border-white/[0.07] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-sm font-bold text-white">
+                {SECTION_TITLES[selectedAssetType] || 'Swing Skener'}
+              </h2>
+              {screenerLoading ? (
+                <span className="text-[11px] font-mono text-slate-400">
+                  Skeniranje 200D nivoa...
+                </span>
+              ) : (
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {filteredAndSorted.length}/{assets.length} · R:R≥1:2.0 ({rr2Count})
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={onOpenPicker}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-500/15 text-blue-300 border border-blue-400/30 hover:bg-blue-500/25 transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Dodaj instrument</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-48">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={filterQuery}
+                  onChange={(e) => setFilterQuery(e.target.value)}
+                  placeholder="Filtriraj listu..."
+                  className="w-full bg-[#0d1016] border border-white/[0.08] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadScreener(true)}
+                disabled={screenerLoading}
+                title="Osveži kvantitativni skener"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#0d1016] text-slate-300 border border-white/[0.08] hover:text-white hover:border-white/[0.18] transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${screenerLoading ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Osveži</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenPicker}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-500/15 text-blue-300 border border-blue-400/30 hover:bg-blue-500/25 transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Dodaj instrument</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Screener Filter & Sort Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="inline-flex flex-wrap items-center bg-[#0d1016] border border-white/[0.08] rounded-lg p-0.5 gap-0.5">
+              {(
+                [
+                  { key: 'ALL', label: 'Svi' },
+                  { key: 'ACTIONABLE', label: 'BUY / SELL' },
+                  { key: 'UPTREND', label: 'UPTREND' },
+                  { key: 'DOWNTREND', label: 'DOWNTREND' },
+                  { key: 'RR2', label: 'R:R ≥ 1:2.0' },
+                ] as const
+              ).map(({ key, label }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setScreenerFilter(key)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    screenerFilter === key
+                      ? 'bg-blue-500/20 text-blue-300'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+              <select
+                value={screenerSort}
+                onChange={(e) => setScreenerSort(e.target.value as ScreenerSort)}
+                aria-label="Sortiraj skener"
+                className="bg-[#0d1016] border border-white/[0.08] rounded-lg px-2.5 py-1 text-[11px] font-medium text-slate-300 focus:outline-none focus:border-blue-400"
+              >
+                <option value="DEFAULT">Redosled: Podrazumevano</option>
+                <option value="DIST_ASC">Sortiraj: Najbliže zoni ulaza</option>
+                <option value="BEST_RR">Sortiraj: Najbolji R:R</option>
+                <option value="CHANGE_DESC">Sortiraj: Promena 24h</option>
+                <option value="RSI_ASC">Sortiraj: Najniži RSI</option>
+              </select>
+            </div>
           </div>
         </div>
 
         {error && <p className="px-4 py-3 text-xs text-red-400">{error}</p>}
 
-        {!loading && !error && filteredAssets.length === 0 && (
+        {!loading && !error && filteredAndSorted.length === 0 && (
           <p className="px-4 py-6 text-xs text-slate-400 text-center">
-            Nema instrumenata za zadati filter. Koristite globalnu pretragu iznad za bilo koji ticker.
+            {screenerLoading
+              ? 'Učitavanje kvantitativnih signala skenera...'
+              : 'Nema instrumenata za izabrani skener filter. Promenite filter ili dodajte instrument.'}
           </p>
         )}
 
@@ -293,18 +550,33 @@ export function DashboardTab({
             <thead>
               <tr className="border-b border-white/[0.06] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th className="py-2.5 px-4">Instrument</th>
-                <th className="py-2.5 px-3 text-right hidden md:table-cell">Volumen 24h</th>
-                <th className="py-2.5 px-3 text-right hidden xl:table-cell">Trž. kap.</th>
+                <th className="py-2.5 px-3 hidden md:table-cell">Režim &amp; RSI</th>
+                <th className="py-2.5 px-3 hidden sm:table-cell">Signal &amp; R:R</th>
+                <th className="py-2.5 px-3 text-right hidden xl:table-cell">Volumen 24h</th>
                 <th className="py-2.5 px-3 text-right">Cena</th>
                 <th className="py-2.5 px-4 text-right">Promena 24h</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
-              {filteredAssets.map((a) => {
+              {filteredAndSorted.map(({ base: a, sc }) => {
                 const price = a.current_price || 0;
                 const change = a.change_24h || 0;
                 const isPositive = change >= 0;
                 const hasHttpImage = Boolean(a.icon && a.icon.startsWith('http'));
+
+                const recClass =
+                  sc?.recommendation === 'BUY'
+                    ? 'text-green-400 bg-green-400/10'
+                    : sc?.recommendation === 'SELL'
+                      ? 'text-red-400 bg-red-400/10'
+                      : 'text-amber-300 bg-amber-400/10';
+
+                const regimeClass =
+                  sc?.trend_regime === 'UPTREND'
+                    ? 'text-green-400'
+                    : sc?.trend_regime === 'DOWNTREND'
+                      ? 'text-red-400'
+                      : 'text-slate-300';
 
                 return (
                   <tr
@@ -333,25 +605,119 @@ export function DashboardTab({
                                 Dodat
                               </span>
                             )}
+                            {sc?.earnings_alert && (
+                              <span
+                                title="Earnings događaj u blizini (<72h)"
+                                className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-400 shrink-0"
+                              >
+                                <AlertTriangle className="w-3 h-3" />
+                              </span>
+                            )}
                           </div>
-                          <div className="text-[11px] font-mono text-slate-400">
-                            {a.ticker || 'UNK'} · {(a.asset_type || selectedAssetType).toUpperCase()}
+                          <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5">
+                            <span>
+                              {a.ticker || 'UNK'} · {(a.asset_type || selectedAssetType).toUpperCase()}
+                            </span>
+                            {sc && (
+                              <span className="sm:hidden text-slate-300">
+                                · {sc.recommendation} 1:{sc.best_rr.toFixed(2)}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-right text-xs text-slate-300 font-mono tabular-nums hidden md:table-cell">
+
+                    <td className="py-2.5 px-3 hidden md:table-cell">
+                      {sc ? (
+                        <div className="space-y-0.5 font-mono tabular-nums">
+                          <div className={`text-xs font-semibold ${regimeClass}`}>
+                            {sc.trend_regime}
+                          </div>
+                          <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                            <span
+                              className={
+                                sc.rsi14 !== null && (sc.rsi14 < 30 || sc.rsi14 > 70)
+                                  ? 'text-amber-400 font-semibold'
+                                  : ''
+                              }
+                            >
+                              RSI {sc.rsi14 !== null ? sc.rsi14.toFixed(1) : 'N/A'}
+                              {sc.rsi14 !== null && sc.rsi14 < 30
+                                ? ' (OS)'
+                                : sc.rsi14 !== null && sc.rsi14 > 70
+                                  ? ' (OB)'
+                                  : ''}
+                            </span>
+                            <span>· ATR {sc.atr_pct.toFixed(1)}%</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-mono text-slate-500">
+                          {screenerLoading ? '...' : '—'}
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="py-2.5 px-3 hidden sm:table-cell">
+                      {sc ? (
+                        <div className="space-y-0.5 font-mono tabular-nums">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${recClass}`}>
+                              {sc.recommendation}
+                            </span>
+                            <span
+                              className={`text-xs font-semibold ${
+                                sc.rr_meets_2 ? 'text-emerald-400' : 'text-slate-300'
+                              }`}
+                              title={`R:R sa trenutne cene 1:${sc.risk_reward.toFixed(2)} · Najbolja ivica zone 1:${sc.best_rr.toFixed(2)}`}
+                            >
+                              1:{sc.best_rr.toFixed(2)}
+                            </span>
+                            {sc.rsi_caution && (
+                              <span
+                                title={
+                                  sc.rsi_caution === 'OVERSOLD_SELL'
+                                    ? 'RSI < 30: Visok rizik kratkoročnog tehničkog odbitka uprkos SELL signalu'
+                                    : 'RSI > 70: Prekupljeno stanje — visok rizik povlačenja uprkos BUY signalu'
+                                }
+                                className="text-[10px] font-sans font-semibold text-amber-400"
+                              >
+                                {sc.rsi_caution === 'OVERSOLD_SELL' ? 'Oversold oprez' : 'Overbought oprez'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            <span className={sc.in_entry_zone ? 'text-blue-300 font-semibold' : ''}>
+                              {sc.in_entry_zone
+                                ? 'U zoni ulaza'
+                                : `${sc.dist_to_entry_pct >= 0 ? '+' : ''}${sc.dist_to_entry_pct.toFixed(1)}% do ulaza`}
+                            </span>
+                            {' · '}
+                            <span>
+                              T1 {sc.target_pct >= 0 ? '+' : ''}
+                              {sc.target_pct.toFixed(1)}%
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-mono text-slate-500">
+                          {screenerLoading ? '...' : '—'}
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="py-2.5 px-3 text-right text-xs text-slate-300 font-mono tabular-nums hidden xl:table-cell">
                       {formatCompactMoney(a.volume_24h)}
                     </td>
-                    <td className="py-2.5 px-3 text-right text-xs text-slate-300 font-mono tabular-nums hidden xl:table-cell">
-                      {formatCompactMoney(a.market_cap)}
-                    </td>
+
                     <td className="py-2.5 px-3 text-right text-sm font-semibold text-white font-mono tabular-nums">
                       ${price.toLocaleString('en-US', {
                         minimumFractionDigits: price > 0 && price < 1 ? 4 : 2,
                         maximumFractionDigits: price > 0 && price < 1 ? 4 : 2,
                       })}
                     </td>
+
                     <td className="py-2.5 px-4 text-right tabular-nums">
                       <div className="inline-flex items-center justify-end gap-1.5">
                         <span
@@ -364,6 +730,30 @@ export function DashboardTab({
                           {isPositive ? '+' : ''}
                           {change.toFixed(2)}%
                         </span>
+                        {sc && (
+                          <button
+                            type="button"
+                            disabled={trackedIds.has(a.id.toLowerCase()) || trackingId === a.id}
+                            onClick={(e) => void handleQuickTrack(e, a, sc)}
+                            title={
+                              trackedIds.has(a.id.toLowerCase())
+                                ? 'Već praćeno u Trackeru'
+                                : 'Zaprati swing setup u Trackeru jednim klikom'
+                            }
+                            aria-label={`Zaprati ${a.ticker} u Trackeru`}
+                            className={`p-1 rounded transition-colors ${
+                              trackedIds.has(a.id.toLowerCase())
+                                ? 'text-emerald-400 bg-emerald-500/10 cursor-default'
+                                : 'text-slate-400 hover:text-blue-300 hover:bg-blue-500/15 disabled:opacity-40'
+                            }`}
+                          >
+                            {trackedIds.has(a.id.toLowerCase()) ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Target className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                         {a.is_custom && (
                           <button
                             type="button"

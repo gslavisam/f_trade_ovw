@@ -2,6 +2,7 @@ import type { PriceHistoryPoint } from '../store.ts';
 import {
   formatCompactUsd,
   type BinanceFuturesMetrics,
+  type MacroContextInfo,
   type OrderBookZones,
   type RelativeStrengthInfo,
   type RssHeadlineItem,
@@ -418,6 +419,7 @@ export function buildQuantitativeAnalysis(params: {
   futures: BinanceFuturesMetrics | null;
   relativeStrength: RelativeStrengthInfo | null;
   premiumNews: Array<{ source: string; text: string }>;
+  macroContext?: MacroContextInfo | null;
 }): Record<string, unknown> {
   const {
     assetName,
@@ -434,6 +436,7 @@ export function buildQuantitativeAnalysis(params: {
     futures,
     relativeStrength,
     premiumNews,
+    macroContext,
   } = params;
 
   let score = 0;
@@ -487,6 +490,13 @@ export function buildQuantitativeAnalysis(params: {
     if (futures.bias === 'SHORT_CROWDED' && typeof rsi === 'number' && rsi < 40) score += 0.5;
   }
 
+  if (macroContext && (assetType === 'commodity' || assetType === 'index')) {
+    if (macroContext.dxy && macroContext.dxy.change_20d_pct >= 1.5) score -= 0.25;
+    else if (macroContext.dxy && macroContext.dxy.change_20d_pct <= -1.5) score += 0.25;
+    if (macroContext.us10y && macroContext.us10y.change_20d_pct >= 4.0) score -= 0.25;
+    else if (macroContext.us10y && macroContext.us10y.change_20d_pct <= -4.0) score += 0.25;
+  }
+
   const newsCat = (newsSentimentData.sentiment_category || 'NEUTRAL').toUpperCase();
   if (newsCat === 'POSITIVE') score += 1;
   else if (newsCat === 'NEGATIVE') score -= 1;
@@ -529,6 +539,9 @@ export function buildQuantitativeAnalysis(params: {
     catalysts.push(
       `Binance Futures: Funding Rate ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% · Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias === 'LONG_CROWDED' ? 'pregrejan long' : futures.bias === 'SHORT_CROWDED' ? 'short pritisak' : 'balansiran'}).`
     );
+  }
+  if ((assetType === 'commodity' || assetType === 'index') && macroContext) {
+    catalysts.push(`Makro okruženje (živo): ${macroContext.summary}`);
   }
   if (newsSentimentData.earnings_alert) {
     catalysts.push(

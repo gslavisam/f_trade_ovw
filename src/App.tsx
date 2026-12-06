@@ -320,6 +320,7 @@ export default function App() {
               <DashboardTab
                 selectedAssetType={selectedAssetType}
                 watchlistRefreshKey={watchlistRefreshKey}
+                trackerRefreshKey={trackerRefreshKey}
                 onChangeAssetType={(t) => {
                   setSelectedAssetType(t);
                   setDashboardContext((prev) => ({ ...prev, asset_type: t }));
@@ -328,6 +329,8 @@ export default function App() {
                 onContextUpdate={handleContextUpdate}
                 onOpenPicker={() => setPickerOpen(true)}
                 onWatchlistChanged={handleWatchlistChanged}
+                onTrackedChange={() => setTrackerRefreshKey((k) => k + 1)}
+                onShowToast={showToast}
               />
             )}
 

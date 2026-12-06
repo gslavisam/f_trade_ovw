@@ -49,72 +49,99 @@ apiRouter.get('/market/global', async (req, res) => {
   }
 });
 
+async function getCombinedMarketAssets(assetType: string, limit: number): Promise<MarketAssetItem[]> {
+  const rev = WatchlistService.getRevision();
+  const cacheKey = `top_assets_${assetType}_${limit}_v${rev}`;
+  const cached = marketCache.get<MarketAssetItem[]>(cacheKey);
+  if (cached) return cached;
+
+  const baseData = await MultiAssetDataProvider.getTopAssets(assetType, limit);
+  const customRows = WatchlistService.getAll(assetType);
+
+  if (customRows.length === 0) {
+    if (baseData && baseData.length > 0) {
+      marketCache.set(cacheKey, baseData, 60);
+    }
+    return baseData;
+  }
+
+  const customLookup = new Set(customRows.map((r) => r.asset_id.toLowerCase()));
+  const markedBase: MarketAssetItem[] = baseData.map((item) =>
+    customLookup.has(item.id.toLowerCase()) ? { ...item, is_custom: true } : item
+  );
+  const baseIds = new Set(baseData.map((item) => item.id.toLowerCase()));
+  const missingCustom = customRows.filter((row) => !baseIds.has(row.asset_id.toLowerCase()));
+
+  const extraItems: MarketAssetItem[] = await Promise.all(
+    missingCustom.map(async (row) => {
+      try {
+        const det = await MultiAssetDataProvider.getAssetDetails(row.asset_id, row.asset_type);
+        if (det) {
+          return {
+            ...det,
+            name: det.name || row.asset_name,
+            ticker: det.ticker || row.ticker,
+            icon: det.icon || row.icon || '',
+            is_custom: true,
+          };
+        }
+      } catch {
+        // fallback below
+      }
+      return {
+        id: row.asset_id,
+        name: row.asset_name,
+        ticker: row.ticker,
+        current_price: 0,
+        market_cap: 0,
+        volume_24h: 0,
+        change_24h: 0,
+        icon: row.icon || '',
+        asset_type: row.asset_type,
+        is_custom: true,
+      };
+    })
+  );
+
+  const combined = [...extraItems, ...markedBase];
+  if (combined.length > 0) {
+    marketCache.set(cacheKey, combined, 60);
+  }
+  return combined;
+}
+
 apiRouter.get('/market/top', async (req, res) => {
   try {
     const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
     const limit = Number.parseInt(String(req.query.limit || '10'), 10) || 10;
-    const rev = WatchlistService.getRevision();
-    const cacheKey = `top_assets_${assetType}_${limit}_v${rev}`;
-    const cached = marketCache.get(cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
-
-    const baseData = await MultiAssetDataProvider.getTopAssets(assetType, limit);
-    const customRows = WatchlistService.getAll(assetType);
-
-    if (customRows.length === 0) {
-      if (baseData && baseData.length > 0) {
-        marketCache.set(cacheKey, baseData, 60);
-      }
-      return res.json(baseData);
-    }
-
-    const customLookup = new Set(customRows.map((r) => r.asset_id.toLowerCase()));
-    const markedBase: MarketAssetItem[] = baseData.map((item) =>
-      customLookup.has(item.id.toLowerCase()) ? { ...item, is_custom: true } : item
-    );
-    const baseIds = new Set(baseData.map((item) => item.id.toLowerCase()));
-    const missingCustom = customRows.filter((row) => !baseIds.has(row.asset_id.toLowerCase()));
-
-    const extraItems: MarketAssetItem[] = await Promise.all(
-      missingCustom.map(async (row) => {
-        try {
-          const det = await MultiAssetDataProvider.getAssetDetails(row.asset_id, row.asset_type);
-          if (det) {
-            return {
-              ...det,
-              name: det.name || row.asset_name,
-              ticker: det.ticker || row.ticker,
-              icon: det.icon || row.icon || '',
-              is_custom: true,
-            };
-          }
-        } catch {
-          // fallback below
-        }
-        return {
-          id: row.asset_id,
-          name: row.asset_name,
-          ticker: row.ticker,
-          current_price: 0,
-          market_cap: 0,
-          volume_24h: 0,
-          change_24h: 0,
-          icon: row.icon || '',
-          asset_type: row.asset_type,
-          is_custom: true,
-        };
-      })
-    );
-
-    const combined = [...extraItems, ...markedBase];
-    if (combined.length > 0) {
-      marketCache.set(cacheKey, combined, 60);
-    }
+    const combined = await getCombinedMarketAssets(assetType, limit);
     return res.json(combined);
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška na serveru' });
+  }
+});
+
+apiRouter.get('/market/screener', async (req, res) => {
+  try {
+    const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
+    const limit = Number.parseInt(String(req.query.limit || '10'), 10) || 10;
+    const force = req.query.force === '1' || req.query.force === 'true';
+    const rev = WatchlistService.getRevision();
+    const cacheKey = `screener_v1_${assetType}_${limit}_v${rev}`;
+
+    if (!force) {
+      const cached = marketCache.get(cacheKey);
+      if (cached) return res.json(cached);
+    }
+
+    const baseAssets = await getCombinedMarketAssets(assetType, limit);
+    const screened = await AIServiceProvider.getMarketScreener(baseAssets, assetType, force);
+    if (screened.length > 0) {
+      marketCache.set(cacheKey, screened, 180);
+    }
+    return res.json(screened);
+  } catch (err) {
+    return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška u Swing Screener-u' });
   }
 });
 
@@ -222,7 +249,8 @@ apiRouter.get('/asset/:assetId/history', async (req, res) => {
     const assetId = req.params.assetId;
     const days = Number.parseInt(String(req.query.days || '7'), 10) || 7;
     const assetType = String(req.query.asset_type || 'crypto');
-    const cached = PriceHistoryCacheService.getHistory(`${assetId}_${assetType}`, String(days));
+    const force = req.query.force === '1' || req.query.force === 'true';
+    const cached = force ? null : PriceHistoryCacheService.getHistory(`${assetId}_${assetType}`, String(days));
     if (cached) {
       return res.json(cached);
     }
@@ -242,12 +270,13 @@ apiRouter.get('/asset/:assetId/telemetry', async (req, res) => {
     const assetType = String(req.query.asset_type || 'crypto');
     const name = String(req.query.name || assetId);
     const ticker = String(req.query.ticker || assetId);
+    const force = req.query.force === '1' || req.query.force === 'true';
     const cacheKey = `telemetry_${assetType}_${assetId.toLowerCase()}`;
-    const cached = marketCache.get(cacheKey);
+    const cached = force ? null : marketCache.get(cacheKey);
     if (cached) {
       return res.json(cached);
     }
-    const data = await AIServiceProvider.getAssetTelemetry(assetId, assetType, name, ticker);
+    const data = await AIServiceProvider.getAssetTelemetry(assetId, assetType, name, ticker, force);
     marketCache.set(cacheKey, data, 300);
     return res.json(data);
   } catch (err) {
@@ -266,10 +295,12 @@ apiRouter.post('/ai/analysis', async (req, res) => {
       current_price,
       change_24h,
       history = [],
+      force = false,
     } = req.body || {};
 
+    const forceRefresh = force === true || force === '1' || force === 'true';
     const aiKey = marketCache.generateAiKey(asset_name, Number(current_price || 0));
-    const cachedAi = marketCache.get(`ai_${aiKey}`);
+    const cachedAi = forceRefresh ? null : marketCache.get(`ai_${aiKey}`);
     if (cachedAi) {
       return res.json(cachedAi);
     }
@@ -283,7 +314,8 @@ apiRouter.post('/ai/analysis', async (req, res) => {
       asset_type,
       Number(current_price || 0),
       Number(change_24h || 0),
-      Array.isArray(history) ? history : []
+      Array.isArray(history) ? history : [],
+      forceRefresh
     );
 
     if (!analysis || 'error' in analysis) {
@@ -504,17 +536,21 @@ apiRouter.post('/analysis/run', async (req, res) => {
       asset_type = 'crypto',
       ticker,
       save = true,
+      force = false,
     } = req.body || {};
 
+    const forceRefresh = force === true || force === '1' || force === 'true';
     const runKey = `run_${String(ticker || '').toUpperCase()}_${asset_type}`;
-    const cachedRun = marketCache.get<{
-      instrument_name: string;
-      asset_type: string;
-      ticker: string;
-      current_price: number;
-      report: string;
-      ai_provider: string;
-    }>(runKey);
+    const cachedRun = forceRefresh
+      ? null
+      : marketCache.get<{
+          instrument_name: string;
+          asset_type: string;
+          ticker: string;
+          current_price: number;
+          report: string;
+          ai_provider: string;
+        }>(runKey);
 
     if (cachedRun) {
       let savedReport = undefined;
@@ -535,7 +571,8 @@ apiRouter.post('/analysis/run', async (req, res) => {
     const result = await FinancialAgentService.runAnalysis(
       instrument_name,
       asset_type,
-      ticker
+      ticker,
+      forceRefresh
     );
 
     if ('error' in result) {

@@ -2,6 +2,8 @@ import { marketCache } from '../cacheManager.ts';
 import type { PriceHistoryPoint } from '../store.ts';
 import {
   formatChartDate,
+  type MacroContextInfo,
+  type MacroMetricPoint,
   type MarketAssetItem,
   type RelativeStrengthInfo,
 } from '../types.ts';
@@ -564,6 +566,94 @@ export const MultiAssetDataProvider = {
       spread_pct: Number(spread.toFixed(2)),
       status,
     };
+  },
+
+  async getMacroContext(force = false): Promise<MacroContextInfo | null> {
+    const cacheKey = 'macro_ctx_v1';
+    const cached = force ? null : marketCache.get<MacroContextInfo>(cacheKey);
+    if (cached) return cached;
+
+    const extractPoint = async (
+      symbol: string,
+      label: string,
+      unit: '' | '%'
+    ): Promise<MacroMetricPoint | null> => {
+      const chart = await fetchYahooChart(symbol, '1mo', '1d');
+      const closes = (chart?.indicators?.quote?.[0]?.close || []).filter(
+        (c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0
+      );
+      if (closes.length === 0) return null;
+      const last = closes[closes.length - 1];
+      const prev = closes.length > 1 ? closes[closes.length - 2] : last;
+      const start = closes[0];
+      const chg1d = prev > 0 ? ((last - prev) / prev) * 100 : 0;
+      const chg20d = start > 0 ? ((last - start) / start) * 100 : 0;
+      return {
+        symbol,
+        label,
+        value: Number(last.toFixed(2)),
+        change_1d_pct: Number(chg1d.toFixed(2)),
+        change_20d_pct: Number(chg20d.toFixed(2)),
+        unit,
+      };
+    };
+
+    const [dxy, us10y] = await Promise.all([
+      extractPoint('DX-Y.NYB', 'US Dollar Index (DXY)', ''),
+      extractPoint('^TNX', 'US 10Y Prinos', '%'),
+    ]);
+
+    if (!dxy && !us10y) return null;
+
+    const dxyTrend =
+      dxy && dxy.change_20d_pct >= 0.75
+        ? 'jača'
+        : dxy && dxy.change_20d_pct <= -0.75
+          ? 'slabi'
+          : 'stabilan';
+    const yieldTrend =
+      us10y && us10y.change_20d_pct >= 2.0
+        ? 'rastu'
+        : us10y && us10y.change_20d_pct <= -2.0
+          ? 'padaju'
+          : 'stabilni';
+
+    let regime = 'Neutralan makro režim (DXY i prinosi bez snažnog trenda).';
+    if (dxyTrend === 'slabi' && yieldTrend === 'padaju') {
+      regime = 'Risk-on makro vetar u leđa: slabiji DXY i pad 10Y prinosa podržavaju zlato, robe i indekse.';
+    } else if (dxyTrend === 'jača' && yieldTrend === 'rastu') {
+      regime = 'Defanzivni makro pritisak: jači DXY i rast 10Y prinosa opterećuju robe, metale i akcije.';
+    } else if (dxyTrend === 'jača') {
+      regime = 'Jačanje dolara (DXY) stvara blagi pritisak na robe i zlato.';
+    } else if (dxyTrend === 'slabi') {
+      regime = 'Slabljenje dolara (DXY) olakšava rast roba i metala.';
+    } else if (yieldTrend === 'rastu') {
+      regime = 'Rast 10Y prinosa pooštrava uslove likvidnosti za indekse rasta i plemenite metale.';
+    } else if (yieldTrend === 'padaju') {
+      regime = 'Pad 10Y prinosa smanjuje pritisak troška kapitala na indekse i zlato.';
+    }
+
+    const parts: string[] = [];
+    if (dxy) {
+      parts.push(
+        `DXY: ${dxy.value.toFixed(2)} (${dxy.change_1d_pct >= 0 ? '+' : ''}${dxy.change_1d_pct.toFixed(2)}% 1D, ${dxy.change_20d_pct >= 0 ? '+' : ''}${dxy.change_20d_pct.toFixed(2)}% 20D)`
+      );
+    }
+    if (us10y) {
+      parts.push(
+        `US 10Y Prinos: ${us10y.value.toFixed(2)}% (${us10y.change_1d_pct >= 0 ? '+' : ''}${us10y.change_1d_pct.toFixed(2)}% 1D, ${us10y.change_20d_pct >= 0 ? '+' : ''}${us10y.change_20d_pct.toFixed(2)}% 20D)`
+      );
+    }
+    parts.push(regime);
+
+    const info: MacroContextInfo = {
+      dxy,
+      us10y,
+      regime,
+      summary: parts.join(' · '),
+    };
+    marketCache.set(cacheKey, info, 600);
+    return info;
   },
 
   async getTopAssets(assetType = 'crypto', limit = 10): Promise<MarketAssetItem[]> {

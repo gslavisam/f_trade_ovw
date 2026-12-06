@@ -110,6 +110,48 @@ export interface RelativeStrengthInfo {
   status: 'OUTPERFORM' | 'UNDERPERFORM' | 'INLINE';
 }
 
+export interface MacroMetricPoint {
+  symbol: string;
+  label: string;
+  value: number;
+  change_1d_pct: number;
+  change_20d_pct: number;
+  unit: '' | '%';
+}
+
+export interface MacroContextInfo {
+  dxy: MacroMetricPoint | null;
+  us10y: MacroMetricPoint | null;
+  regime: string;
+  summary: string;
+}
+
+export interface ScreenerAsset extends MarketAsset {
+  trend_regime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  recommendation: string;
+  stance: string;
+  risk_level: string;
+  rsi14: number | null;
+  rsi_caution: 'OVERSOLD_SELL' | 'OVERBOUGHT_BUY' | null;
+  rvol: number | null;
+  obv_trend: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
+  atr_pct: number;
+  direction: 'LONG' | 'SHORT' | 'NEUTRAL';
+  entry_low: number;
+  entry_high: number;
+  stop_loss: number;
+  target_1: number;
+  target_2: number;
+  model_confidence: number;
+  risk_reward: number;
+  best_rr: number;
+  rr_meets_2: boolean;
+  dist_to_entry_pct: number;
+  target_pct: number;
+  in_entry_zone: boolean;
+  earnings_alert: boolean;
+}
+
 export interface AssetTelemetry {
   indicators: Record<string, number | null>;
   trade_setup?: SwingTradeSetup | null;
@@ -121,6 +163,7 @@ export interface AssetTelemetry {
   l2_zones?: OrderBookZones | null;
   futures?: BinanceFuturesMetrics | null;
   relative_strength?: RelativeStrengthInfo | null;
+  macro_context?: MacroContextInfo | null;
   earnings_alert?: boolean;
   earnings_headline?: string;
   sentiment_category: string;
@@ -150,6 +193,7 @@ export interface AIAnalysisResult {
   rvol?: number | null;
   obv_trend?: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
   relative_strength?: RelativeStrengthInfo | null;
+  macro_context?: MacroContextInfo | null;
   futures?: BinanceFuturesMetrics | null;
   l2_zones?: OrderBookZones | null;
   earnings_alert?: boolean;

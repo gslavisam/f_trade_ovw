@@ -1,6 +1,7 @@
 import {
   formatCompactUsd,
   type BinanceFuturesMetrics,
+  type MacroContextInfo,
   type OrderBookZones,
   type RelativeStrengthInfo,
   type RssHeadlineItem,
@@ -31,6 +32,7 @@ export function buildQuantitativeReport(params: {
     headlines?: RssHeadlineItem[];
   };
   poly: string;
+  macroContext?: MacroContextInfo | null;
 }): string {
   const {
     instrumentName,
@@ -49,6 +51,7 @@ export function buildQuantitativeReport(params: {
     l2Summary,
     news,
     poly,
+    macroContext,
   } = params;
   const now = new Date();
   const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
@@ -88,6 +91,7 @@ export function buildQuantitativeReport(params: {
     futures,
     relativeStrength,
     premiumNews: [],
+    macroContext,
   });
 
   const setup = quant.trade_setup as SwingTradeSetup;
@@ -303,6 +307,9 @@ export function buildQuantitativeReport(params: {
         `Cena je blizu godišnjeg maksimuma (**${pos52}%** 52W opsega), gde je prostor za grešku manji bez svežeg katalizatora.`
       );
     }
+  }
+  if (macroContext) {
+    contextInsights.push(`Makro kontekst: ${macroContext.summary}`);
   }
   if (newsThemes.length > 0) {
     contextInsights.push(`Dominantne teme u vestima uključuju: ${newsThemes.join('; ')}.`);
@@ -535,7 +542,7 @@ ${techSectionSummary}
 
 ## 2. Fundamentalni kontekst, Likvidnost i Benchmark
 ${rsLine}
-${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${liquidityLine}
+${macroContext ? `- **Makro kontekst (DXY & US 10Y Prinos):** ${macroContext.summary}\n` : ''}${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${liquidityLine}
 - **Sentiment vesti:** ${news.sentiment_category || 'NEUTRAL'}${news.earnings_alert ? ` ⚠️ KATALIZATOR / EARNINGS U VESTIMA${news.earnings_headline ? ` (*${news.earnings_headline.slice(0, 90)}*)` : ''}` : ''}
 - **Polymarket:** ${polyLine}
 

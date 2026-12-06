@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PricePoint, SwingTradeSetup } from '../types.ts';
 
 interface PriceChartProps {
@@ -20,6 +20,13 @@ function formatPriceShort(v: number): string {
   return `$${v.toFixed(4)}`;
 }
 
+function formatAxisPrice(v: number): string {
+  if (!Number.isFinite(v)) return '0';
+  if (Math.abs(v) >= 1000) return Math.round(v).toLocaleString('en-US');
+  if (Math.abs(v) >= 1) return v.toFixed(2);
+  return v.toFixed(4);
+}
+
 function formatVol(v: number): string {
   if (!v || v <= 0) return 'N/A';
   if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
@@ -35,6 +42,25 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
   const [showVol, setShowVol] = useState(true);
   const [showLevels, setShowLevels] = useState(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [hoverY, setHoverY] = useState<number | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(720);
+
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next >= 300) setContainerWidth(next);
+    };
+    updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => updateWidth());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const hasOhlc = useMemo(
     () =>
@@ -80,13 +106,29 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
       }
     }
 
+    const baseMin = Math.min(...lows);
+    const baseMax = Math.max(...highs);
     const allBounds = [...highs, ...lows];
     if (showBb) {
       for (const v of bbUp) if (v !== null) allBounds.push(v);
       for (const v of bbLow) if (v !== null) allBounds.push(v);
     }
     if (showLevels && tradeSetup) {
-      allBounds.push(tradeSetup.stop_loss, tradeSetup.target_1);
+      const candidates = [
+        tradeSetup.stop_loss,
+        tradeSetup.target_1,
+        tradeSetup.entry_low,
+        tradeSetup.entry_high,
+        tradeSetup.soft_invalidation,
+      ].filter(
+        (v): v is number =>
+          typeof v === 'number' &&
+          Number.isFinite(v) &&
+          v > 0 &&
+          v >= baseMin * 0.55 &&
+          v <= baseMax * 1.65
+      );
+      allBounds.push(...candidates);
     }
 
     const minP = Math.min(...allBounds);
@@ -115,15 +157,15 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
       padSpan,
       maxVol,
       periodDeltaPct,
-      minP: Math.min(...lows),
-      maxP: Math.max(...highs),
+      minP: baseMin,
+      maxP: baseMax,
     };
   }, [points, showBb, showLevels, tradeSetup]);
 
-  const W = 720;
-  const H = 270;
+  const W = Math.max(400, containerWidth);
+  const H = 260;
   const padL = 8;
-  const padR = 72;
+  const padR = 76;
   const padT = 14;
   const padB = 26;
   const plotW = W - padL - padR;
@@ -146,6 +188,11 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
     return padT + plotH - ((price - padMin) / padSpan) * plotH;
   }
 
+  function fromY(yPx: number, padMin: number, padSpan: number): number {
+    const ratio = (padT + plotH - yPx) / plotH;
+    return padMin + ratio * padSpan;
+  }
+
   function buildPolyline(vals: Array<number | null>, padMin: number, padSpan: number): string {
     const segs: string[] = [];
     for (let i = 0; i < vals.length; i++) {
@@ -158,8 +205,56 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
     return segs.join(' ');
   }
 
+  function handlePointerMove(e: React.PointerEvent<SVGSVGElement>) {
+    if (!points.length) return;
+    const svg = svgRef.current ?? e.currentTarget;
+    let svgX = 0;
+    let svgY = 0;
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const mapped = pt.matrixTransform(ctm.inverse());
+      svgX = mapped.x;
+      svgY = mapped.y;
+    } else {
+      const rect = svg.getBoundingClientRect();
+      svgX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W;
+      svgY = ((e.clientY - rect.top) / Math.max(1, rect.height)) * H;
+    }
+
+    const clampedX = Math.max(padL, Math.min(padL + plotW, svgX));
+    const ratioX = (clampedX - padL) / Math.max(1, plotW);
+    const idx = Math.round(ratioX * (points.length - 1));
+    setHoverIdx(Math.max(0, Math.min(points.length - 1, idx)));
+
+    if (svgY >= padT && svgY <= padT + plotH) {
+      setHoverY(svgY);
+    } else {
+      setHoverY(null);
+    }
+  }
+
   const candleW =
-    points.length > 1 ? Math.max(1.4, Math.min(11, (plotW / points.length) * 0.68)) : 6;
+    points.length > 1 ? Math.max(1.8, Math.min(12, (plotW / points.length) * 0.68)) : 6;
+
+  // Precompute overlay coordinates for collision-free badges
+  const overlayCoords = useMemo(() => {
+    if (!computed || !showLevels || !tradeSetup) return null;
+    const yTp1 = toY(tradeSetup.target_1, computed.padMin, computed.padSpan);
+    const ySl = toY(tradeSetup.stop_loss, computed.padMin, computed.padSpan);
+    const yEntryLow = toY(tradeSetup.entry_low, computed.padMin, computed.padSpan);
+    const yEntryHigh = toY(tradeSetup.entry_high, computed.padMin, computed.padSpan);
+    const yInval =
+      typeof tradeSetup.soft_invalidation === 'number' && tradeSetup.soft_invalidation > 0
+        ? toY(tradeSetup.soft_invalidation, computed.padMin, computed.padSpan)
+        : null;
+    return { yTp1, ySl, yEntryLow, yEntryHigh, yInval };
+  }, [computed, showLevels, tradeSetup, plotH]);
+
+  const cursorPrice =
+    computed && hoverY !== null ? fromY(hoverY, computed.padMin, computed.padSpan) : null;
 
   return (
     <div className="rounded-xl bg-[#131720] border border-white/[0.08] p-4 space-y-3">
@@ -251,7 +346,7 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
                   : 'border-white/[0.08] text-slate-400 hover:text-slate-200'
               }`}
             >
-              SL / Target
+              Swing Nivoi
             </button>
           )}
           <button
@@ -310,28 +405,25 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
       </div>
 
       {/* SVG Canvas */}
-      {loading ? (
-        <div className="h-[250px] rounded-lg bg-white/[0.02] flex items-center justify-center">
-          <div className="w-6 h-6 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-        </div>
-      ) : !computed ? (
-        <div className="h-[250px] rounded-lg bg-white/[0.02] flex items-center justify-center text-xs text-slate-500">
-          Istorijski podaci grafikona nisu dostupni za ovaj period.
-        </div>
-      ) : (
-        <div className="relative w-full select-none">
+      <div ref={wrapperRef} className="relative w-full select-none">
+        {loading ? (
+          <div className="h-[260px] rounded-lg bg-white/[0.02] flex items-center justify-center">
+            <div className="w-6 h-6 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : !computed ? (
+          <div className="h-[260px] rounded-lg bg-white/[0.02] flex items-center justify-center text-xs text-slate-500">
+            Istorijski podaci grafikona nisu dostupni za ovaj period.
+          </div>
+        ) : (
           <svg
+            ref={svgRef}
             viewBox={`0 0 ${W} ${H}`}
-            className="w-full h-[250px] overflow-visible"
-            onMouseLeave={() => setHoverIdx(null)}
-            onMouseMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((e.clientX - rect.left) / rect.width) * W;
-              const clamped = Math.max(padL, Math.min(padL + plotW, relX));
-              const ratio = (clamped - padL) / plotW;
-              const idx = Math.round(ratio * (points.length - 1));
-              setHoverIdx(Math.max(0, Math.min(points.length - 1, idx)));
+            className="w-full h-[260px] overflow-visible touch-none cursor-crosshair"
+            onPointerLeave={() => {
+              setHoverIdx(null);
+              setHoverY(null);
             }}
+            onPointerMove={handlePointerMove}
           >
             <defs>
               <linearGradient id="chartGradUp" x1="0" y1="0" x2="0" y2="1">
@@ -365,55 +457,183 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
                     fontSize="10"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {val >= 1000 ? Math.round(val).toLocaleString('en-US') : val.toFixed(val >= 1 ? 2 : 4)}
+                    {formatAxisPrice(val)}
                   </text>
                 </g>
               );
             })}
 
-            {/* Swing Trade Levels (Target 1 & Stop-Loss) */}
-            {showLevels && tradeSetup && (
+            {/* Shaded Entry Zone (entry_low .. entry_high) */}
+            {overlayCoords && tradeSetup && (() => {
+              const topY = Math.max(padT, Math.min(overlayCoords.yEntryLow, overlayCoords.yEntryHigh));
+              const botY = Math.min(padT + plotH, Math.max(overlayCoords.yEntryLow, overlayCoords.yEntryHigh));
+              const zoneH = Math.max(2, botY - topY);
+              if (botY < padT || topY > padT + plotH) return null;
+              return (
+                <g>
+                  <rect
+                    x={padL}
+                    y={topY}
+                    width={plotW}
+                    height={zoneH}
+                    fill="rgba(59, 130, 246, 0.12)"
+                  />
+                  <line
+                    x1={padL}
+                    x2={padL + plotW}
+                    y1={topY}
+                    y2={topY}
+                    stroke="#60a5fa"
+                    strokeWidth="0.9"
+                    strokeDasharray="2 3"
+                    opacity="0.5"
+                  />
+                  <line
+                    x1={padL}
+                    x2={padL + plotW}
+                    y1={botY}
+                    y2={botY}
+                    stroke="#60a5fa"
+                    strokeWidth="0.9"
+                    strokeDasharray="2 3"
+                    opacity="0.5"
+                  />
+                  <rect
+                    x={padL + 4}
+                    y={Math.max(padT + 2, topY + 2)}
+                    width="138"
+                    height="13"
+                    rx="3"
+                    fill="rgba(15, 23, 42, 0.78)"
+                    stroke="rgba(96, 165, 250, 0.35)"
+                    strokeWidth="0.7"
+                  />
+                  <text
+                    x={padL + 8}
+                    y={Math.max(padT + 2, topY + 2) + 9.5}
+                    fill="#93c5fd"
+                    fontSize="8.5"
+                    fontWeight="700"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    ULAZ {formatAxisPrice(tradeSetup.entry_low)}–{formatAxisPrice(tradeSetup.entry_high)}
+                  </text>
+                </g>
+              );
+            })()}
+
+            {/* Swing Trade Levels (Target 1, Stop-Loss & Soft Invalidation) */}
+            {overlayCoords && tradeSetup && (
               <g>
                 {[
-                  { label: 'TP1', val: tradeSetup.target_1, color: '#22c55e' },
-                  { label: 'SL', val: tradeSetup.stop_loss, color: '#ef4444' },
+                  { label: 'TP1', val: tradeSetup.target_1, color: '#22c55e', y: overlayCoords.yTp1, dash: '5 4' },
+                  { label: 'SL', val: tradeSetup.stop_loss, color: '#ef4444', y: overlayCoords.ySl, dash: '5 4' },
                 ].map((lvl) => {
-                  const y = toY(lvl.val, computed.padMin, computed.padSpan);
-                  if (y < padT - 4 || y > padT + plotH + 4) return null;
+                  if (lvl.y < padT - 4 || lvl.y > padT + plotH + 4) return null;
                   return (
                     <g key={lvl.label}>
                       <line
                         x1={padL}
                         x2={padL + plotW}
-                        y1={y}
-                        y2={y}
+                        y1={lvl.y}
+                        y2={lvl.y}
                         stroke={lvl.color}
                         strokeWidth="1.1"
-                        strokeDasharray="5 4"
-                        opacity="0.75"
+                        strokeDasharray={lvl.dash}
+                        opacity="0.8"
                       />
                       <rect
                         x={padL + plotW + 3}
-                        y={y - 7}
-                        width="64"
+                        y={lvl.y - 7}
+                        width="70"
                         height="14"
                         rx="3"
                         fill={lvl.color}
-                        opacity="0.2"
+                        opacity="0.22"
                       />
                       <text
                         x={padL + plotW + 6}
-                        y={y + 3}
+                        y={lvl.y + 3}
                         fill={lvl.color}
                         fontSize="9"
                         fontWeight="700"
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        {lvl.label} {lvl.val >= 1000 ? Math.round(lvl.val) : lvl.val.toFixed(lvl.val >= 1 ? 2 : 4)}
+                        {lvl.label} {formatAxisPrice(lvl.val)}
                       </text>
                     </g>
                   );
                 })}
+
+                {overlayCoords.yInval !== null &&
+                  tradeSetup.soft_invalidation &&
+                  overlayCoords.yInval >= padT - 4 &&
+                  overlayCoords.yInval <= padT + plotH + 4 && (() => {
+                    const yI = overlayCoords.yInval;
+                    const collidesRight =
+                      Math.abs(yI - overlayCoords.yTp1) < 16 ||
+                      Math.abs(yI - overlayCoords.ySl) < 16;
+                    return (
+                      <g>
+                        <line
+                          x1={padL}
+                          x2={padL + plotW}
+                          y1={yI}
+                          y2={yI}
+                          stroke="#f97316"
+                          strokeWidth="1.15"
+                          strokeDasharray="4 4"
+                          opacity="0.85"
+                        />
+                        {collidesRight ? (
+                          <>
+                            <rect
+                              x={padL + 4}
+                              y={yI - 15}
+                              width="92"
+                              height="13"
+                              rx="3"
+                              fill="rgba(15, 23, 42, 0.82)"
+                              stroke="rgba(249, 115, 22, 0.45)"
+                              strokeWidth="0.7"
+                            />
+                            <text
+                              x={padL + 8}
+                              y={yI - 5.5}
+                              fill="#fb923c"
+                              fontSize="8.5"
+                              fontWeight="700"
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              INVAL {formatAxisPrice(tradeSetup.soft_invalidation)}
+                            </text>
+                          </>
+                        ) : (
+                          <>
+                            <rect
+                              x={padL + plotW + 3}
+                              y={yI - 7}
+                              width="70"
+                              height="14"
+                              rx="3"
+                              fill="#f97316"
+                              opacity="0.2"
+                            />
+                            <text
+                              x={padL + plotW + 6}
+                              y={yI + 3}
+                              fill="#fb923c"
+                              fontSize="9"
+                              fontWeight="700"
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              INVAL {formatAxisPrice(tradeSetup.soft_invalidation)}
+                            </text>
+                          </>
+                        )}
+                      </g>
+                    );
+                  })()}
               </g>
             )}
 
@@ -475,6 +695,17 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
               />
             )}
 
+            {/* Hovered Candle Column Highlight */}
+            {hoverIdx !== null && activePointIdx !== null && (
+              <rect
+                x={toX(activePointIdx, points.length) - (candleW + 4) / 2}
+                y={padT}
+                width={candleW + 4}
+                height={plotH}
+                fill="rgba(255,255,255,0.035)"
+              />
+            )}
+
             {/* Candles OR Area+Line */}
             {effectiveMode === 'candles' ? (
               <g>
@@ -492,9 +723,17 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
                   const yClose = toY(c, computed.padMin, computed.padSpan);
                   const bodyTop = Math.min(yOpen, yClose);
                   const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
+                  const isHovered = hoverIdx === i;
                   return (
-                    <g key={i}>
-                      <line x1={cx} x2={cx} y1={yHigh} y2={yLow} stroke={col} strokeWidth="1.2" />
+                    <g key={i} opacity={hoverIdx !== null && !isHovered ? 0.86 : 1}>
+                      <line
+                        x1={cx}
+                        x2={cx}
+                        y1={yHigh}
+                        y2={yLow}
+                        stroke={col}
+                        strokeWidth={isHovered ? '1.6' : '1.2'}
+                      />
                       <rect
                         x={cx - candleW / 2}
                         y={bodyTop}
@@ -542,32 +781,62 @@ export function PriceChart({ points, days, onChangeDays, tradeSetup, loading }: 
               </text>
             ))}
 
-            {/* Hover Crosshair */}
-            {activePointIdx !== null && activePoint && (
+            {/* Pixel-Exact Hover Crosshair (X + Y + Y-Axis Price Badge) */}
+            {hoverIdx !== null && activePointIdx !== null && activePoint && (
               <g>
                 <line
                   x1={toX(activePointIdx, points.length)}
                   x2={toX(activePointIdx, points.length)}
                   y1={padT}
                   y2={padT + plotH}
-                  stroke="rgba(148,163,184,0.4)"
-                  strokeDasharray="2 2"
+                  stroke="rgba(148,163,184,0.45)"
+                  strokeDasharray="3 3"
                 />
-                {effectiveMode === 'line' && (
-                  <circle
-                    cx={toX(activePointIdx, points.length)}
-                    cy={toY(activePoint.price, computed.padMin, computed.padSpan)}
-                    r="4.5"
-                    fill={strokeColor}
-                    stroke="#0d1016"
-                    strokeWidth="2"
-                  />
+                {hoverY !== null && cursorPrice !== null && (
+                  <g>
+                    <line
+                      x1={padL}
+                      x2={padL + plotW}
+                      y1={hoverY}
+                      y2={hoverY}
+                      stroke="rgba(148,163,184,0.4)"
+                      strokeDasharray="3 3"
+                    />
+                    <rect
+                      x={padL + plotW + 3}
+                      y={hoverY - 8}
+                      width="70"
+                      height="16"
+                      rx="3"
+                      fill="#1e293b"
+                      stroke="#475569"
+                      strokeWidth="0.8"
+                    />
+                    <text
+                      x={padL + plotW + 6}
+                      y={hoverY + 3.5}
+                      fill="#f8fafc"
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {formatAxisPrice(cursorPrice)}
+                    </text>
+                  </g>
                 )}
+                <circle
+                  cx={toX(activePointIdx, points.length)}
+                  cy={toY(activePoint.price, computed.padMin, computed.padSpan)}
+                  r={effectiveMode === 'line' ? '4.5' : '3.2'}
+                  fill={effectiveMode === 'line' ? strokeColor : '#f8fafc'}
+                  stroke="#0d1016"
+                  strokeWidth="1.8"
+                />
               </g>
             )}
           </svg>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

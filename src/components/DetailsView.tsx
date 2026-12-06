@@ -8,9 +8,11 @@ import {
   Coins,
   Crosshair,
   ExternalLink,
+  Globe,
   Lightbulb,
   Newspaper,
   Plus,
+  RefreshCw,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
@@ -71,6 +73,7 @@ export function DetailsView({
   const [telemetry, setTelemetry] = useState<AssetTelemetry | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tracking, setTracking] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
 
   // Position size calculator state
@@ -80,8 +83,16 @@ export function DetailsView({
   const ticker = (asset.ticker || 'UNK').toUpperCase();
   const assetId = asset.id || asset.name.toLowerCase();
   const assetType = asset.asset_type || 'crypto';
-  const currentPrice = asset.current_price || 0;
-  const change = asset.change_24h || 0;
+  const [livePrice, setLivePrice] = useState<number>(asset.current_price || 0);
+  const [liveChange, setLiveChange] = useState<number>(asset.change_24h || 0);
+
+  useEffect(() => {
+    setLivePrice(asset.current_price || 0);
+    setLiveChange(asset.change_24h || 0);
+  }, [assetId, asset.current_price, asset.change_24h]);
+
+  const currentPrice = livePrice || asset.current_price || 0;
+  const change = liveChange;
   const isPositive = change >= 0;
 
   useEffect(() => {
@@ -163,7 +174,83 @@ export function DetailsView({
     return () => {
       cancelled = true;
     };
-  }, [assetId, asset.name, assetType, ticker, currentPrice, change]);
+  }, [assetId, asset.name, assetType, ticker, asset.current_price, asset.change_24h]);
+
+  async function handleForceRefresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setError(null);
+    try {
+      const [detRes, chartRes, hist30Res, telRes] = await Promise.all([
+        fetch(`/api/asset/${encodeURIComponent(assetId)}?asset_type=${encodeURIComponent(assetType)}`),
+        fetch(
+          `/api/asset/${encodeURIComponent(assetId)}/history?days=${chartDays}&asset_type=${encodeURIComponent(
+            assetType
+          )}&force=1`
+        ),
+        fetch(
+          `/api/asset/${encodeURIComponent(assetId)}/history?days=30&asset_type=${encodeURIComponent(
+            assetType
+          )}&force=1`
+        ),
+        fetch(
+          `/api/asset/${encodeURIComponent(assetId)}/telemetry?asset_type=${encodeURIComponent(
+            assetType
+          )}&name=${encodeURIComponent(asset.name)}&ticker=${encodeURIComponent(ticker)}&force=1`
+        ),
+      ]);
+
+      let freshPrice = currentPrice;
+      let freshChange = change;
+      if (detRes.ok) {
+        const det = (await detRes.json()) as Partial<MarketAsset>;
+        if (typeof det.current_price === 'number' && det.current_price > 0) {
+          freshPrice = det.current_price;
+          setLivePrice(det.current_price);
+        }
+        if (typeof det.change_24h === 'number') {
+          freshChange = det.change_24h;
+          setLiveChange(det.change_24h);
+        }
+      }
+      if (chartRes.ok) {
+        const pts = (await chartRes.json()) as PricePoint[];
+        if (Array.isArray(pts)) setHistory(pts);
+      }
+      let hist30: PricePoint[] = [];
+      if (hist30Res.ok) {
+        hist30 = (await hist30Res.json()) as PricePoint[];
+      }
+      if (telRes.ok) {
+        setTelemetry((await telRes.json()) as AssetTelemetry);
+      }
+
+      const aiRes = await fetch('/api/ai/analysis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          asset_name: asset.name || 'Nepoznato',
+          ticker,
+          asset_type: assetType,
+          current_price: freshPrice,
+          change_24h: freshChange,
+          history: hist30,
+          force: true,
+        }),
+      });
+      if (aiRes.ok) {
+        setAnalysis((await aiRes.json()) as AIAnalysisResult);
+        onShowToast(`${ticker} osvežen sa živim podacima!`);
+      } else {
+        const errBody = await aiRes.json().catch(() => ({}));
+        onShowToast(errBody.detail || 'Greška pri osvežavanju analize.', true);
+      }
+    } catch (err) {
+      onShowToast(`Greška pri osvežavanju: ${err instanceof Error ? err.message : String(err)}`, true);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const saneForecast = (val: unknown, fallback: number) => {
     const v = Number(val || 0);
@@ -264,6 +351,7 @@ export function DetailsView({
   const rvol = analysis?.rvol ?? telemetry?.rvol ?? null;
   const obvTrend = analysis?.obv_trend || telemetry?.obv_trend;
   const relStrength = analysis?.relative_strength || telemetry?.relative_strength || null;
+  const macroContext = analysis?.macro_context || telemetry?.macro_context || null;
   const l2Zones = analysis?.l2_zones || telemetry?.l2_zones || null;
   const futures = analysis?.futures || telemetry?.futures || null;
   const earningsAlert = Boolean(analysis?.earnings_alert || telemetry?.earnings_alert);
@@ -398,15 +486,28 @@ export function DetailsView({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={tracking}
-          onClick={handleTrack}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Zaprati u Trackeru</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={refreshing || loading}
+            onClick={() => void handleForceRefresh()}
+            title="Prisilno osveži živu cenu, indikatore, vesti i AI swing analizu"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-blue-400' : ''}`} />
+            <span>{refreshing ? 'Osvežavanje...' : 'Osveži sveže'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={tracking}
+            onClick={handleTrack}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Zaprati u Trackeru</span>
+          </button>
+        </div>
       </div>
 
       {/* Interactive Price Chart with OHLC Candles + SL/TP1 Levels */}
@@ -495,6 +596,12 @@ export function DetailsView({
                       >
                         {tradeSetup.direction} · R:R 1:{tradeSetup.risk_reward}
                       </span>
+                      {rsi !== null &&
+                        ((recVal.includes('SELL') && rsi < 30) || (recVal.includes('BUY') && rsi > 70)) && (
+                          <span className="text-[11px] font-semibold text-amber-400">
+                            · {rsi < 30 ? 'Oversold oprez (RSI < 30)' : 'Overbought oprez (RSI > 70)'}
+                          </span>
+                        )}
                     </div>
                   </div>
 
@@ -776,52 +883,106 @@ export function DetailsView({
             ))}
           </div>
 
-          {/* Cumulative L2 Order Book & Binance Futures */}
+          {/* Cumulative L2 Order Book or Live Macro Context & Futures / Relative Strength */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                  <Activity className="w-4 h-4 text-emerald-400" />
-                  <span>Kumulativni L2 Order Book (Binance)</span>
+            {assetType !== 'crypto' && macroContext ? (
+              <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                    <Globe className="w-4 h-4 text-emerald-400" />
+                    <span>Makro kontekst (DXY &amp; US 10Y Prinos)</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400">Yahoo Finance Live</span>
                 </div>
-                {l2Zones && (
-                  <span
-                    className={`text-xs font-mono font-bold tabular-nums ${
-                      l2Zones.imbalance_2pct >= 0 ? 'text-green-400' : 'text-red-400'
-                    }`}
-                  >
-                    Imbalans ±2%: {l2Zones.imbalance_2pct >= 0 ? '+' : ''}
-                    {l2Zones.imbalance_2pct}%
-                  </span>
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+                  {macroContext.dxy && (
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400 font-sans">US Dollar Index (DXY)</div>
+                      <div className="text-white font-bold mt-0.5">
+                        {macroContext.dxy.value.toFixed(2)}
+                      </div>
+                      <div
+                        className={`text-[11px] mt-0.5 ${
+                          macroContext.dxy.change_20d_pct >= 0 ? 'text-amber-400' : 'text-green-400'
+                        }`}
+                      >
+                        1D {macroContext.dxy.change_1d_pct >= 0 ? '+' : ''}
+                        {macroContext.dxy.change_1d_pct.toFixed(2)}% · 20D{' '}
+                        {macroContext.dxy.change_20d_pct >= 0 ? '+' : ''}
+                        {macroContext.dxy.change_20d_pct.toFixed(2)}%
+                      </div>
+                    </div>
+                  )}
+                  {macroContext.us10y && (
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400 font-sans">US 10Y Prinos</div>
+                      <div className="text-white font-bold mt-0.5">
+                        {macroContext.us10y.value.toFixed(2)}%
+                      </div>
+                      <div
+                        className={`text-[11px] mt-0.5 ${
+                          macroContext.us10y.change_20d_pct >= 0 ? 'text-amber-400' : 'text-green-400'
+                        }`}
+                      >
+                        1D {macroContext.us10y.change_1d_pct >= 0 ? '+' : ''}
+                        {macroContext.us10y.change_1d_pct.toFixed(2)}% · 20D{' '}
+                        {macroContext.us10y.change_20d_pct >= 0 ? '+' : ''}
+                        {macroContext.us10y.change_20d_pct.toFixed(2)}%
+                      </div>
+                    </div>
+                  )}
+                  <div className="col-span-2 text-slate-300 leading-relaxed font-sans text-xs">
+                    {macroContext.regime}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                    <Activity className="w-4 h-4 text-emerald-400" />
+                    <span>Kumulativni L2 Order Book (Binance)</span>
+                  </div>
+                  {l2Zones && (
+                    <span
+                      className={`text-xs font-mono font-bold tabular-nums ${
+                        l2Zones.imbalance_2pct >= 0 ? 'text-green-400' : 'text-red-400'
+                      }`}
+                    >
+                      Imbalans ±2%: {l2Zones.imbalance_2pct >= 0 ? '+' : ''}
+                      {l2Zones.imbalance_2pct}%
+                    </span>
+                  )}
+                </div>
+
+                {l2Zones ? (
+                  <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400 font-sans">Bid dubina (±2% / ±5%)</div>
+                      <div className="text-green-400 font-bold mt-0.5">
+                        {fmtCompactUsd(l2Zones.bid_usd_2pct)} / {fmtCompactUsd(l2Zones.bid_usd_5pct)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400 font-sans">Ask dubina (±2% / ±5%)</div>
+                      <div className="text-red-400 font-bold mt-0.5">
+                        {fmtCompactUsd(l2Zones.ask_usd_2pct)} / {fmtCompactUsd(l2Zones.ask_usd_5pct)}
+                      </div>
+                    </div>
+                    <div className="col-span-2 text-slate-300 leading-relaxed font-sans text-xs">
+                      Glavni Support zid: <strong className="font-mono text-white">{fmtPrice(l2Zones.support_wall_price)}</strong> ({fmtCompactUsd(l2Zones.support_wall_usd)})
+                      {' · '}
+                      Resistance zid: <strong className="font-mono text-white">{fmtPrice(l2Zones.resistance_wall_price)}</strong> ({fmtCompactUsd(l2Zones.resistance_wall_usd)})
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-300 font-mono leading-relaxed">
+                    {telemetry?.order_book || 'Učitavanje L2 dubine...'}
+                  </p>
                 )}
               </div>
-
-              {l2Zones ? (
-                <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
-                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
-                    <div className="text-[11px] text-slate-400 font-sans">Bid dubina (±2% / ±5%)</div>
-                    <div className="text-green-400 font-bold mt-0.5">
-                      {fmtCompactUsd(l2Zones.bid_usd_2pct)} / {fmtCompactUsd(l2Zones.bid_usd_5pct)}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
-                    <div className="text-[11px] text-slate-400 font-sans">Ask dubina (±2% / ±5%)</div>
-                    <div className="text-red-400 font-bold mt-0.5">
-                      {fmtCompactUsd(l2Zones.ask_usd_2pct)} / {fmtCompactUsd(l2Zones.ask_usd_5pct)}
-                    </div>
-                  </div>
-                  <div className="col-span-2 text-slate-300 leading-relaxed font-sans text-xs">
-                    Glavni Support zid: <strong className="font-mono text-white">{fmtPrice(l2Zones.support_wall_price)}</strong> ({fmtCompactUsd(l2Zones.support_wall_usd)})
-                    {' · '}
-                    Resistance zid: <strong className="font-mono text-white">{fmtPrice(l2Zones.resistance_wall_price)}</strong> ({fmtCompactUsd(l2Zones.resistance_wall_usd)})
-                  </div>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-300 font-mono leading-relaxed">
-                  {telemetry?.order_book || 'Učitavanje L2 dubine...'}
-                </p>
-              )}
-            </div>
+            )}
 
             <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -960,6 +1121,10 @@ export function DetailsView({
                 {
                   name: 'Kumulativni L2 Order Book & Futures',
                   desc: 'Imbalans ±2% meri odnos kupovne i prodajne likvidnosti oko trenutne cene. Pozitivan Funding > +0.04% na Futures tržištu upozorava na pretrpane long pozicije.',
+                },
+                {
+                  name: 'Makro kontekst (DXY & US 10Y Prinos)',
+                  desc: 'Jačanje dolara (DXY) i rast 10-godišnjih prinosa obično vrše pritisak na zlato i berzanske indekse, dok njihov pad podržava risk-on imovinu i metale.',
                 },
               ].map((item) => (
                 <div key={item.name} className="py-2.5 border-b border-white/[0.05] space-y-0.5">

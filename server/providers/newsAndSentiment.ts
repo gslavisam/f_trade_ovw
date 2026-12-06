@@ -219,11 +219,11 @@ export const PremiumNewsProvider = {
   },
 };
 
-export async function getOrderBookZones(ticker: string): Promise<OrderBookZones | null> {
+export async function getOrderBookZones(ticker: string, force = false): Promise<OrderBookZones | null> {
   const clean = ticker.toUpperCase();
   const symbol = clean.endsWith('USDT') ? clean : `${clean}USDT`;
   const cacheKey = `l2_zones_v1_${symbol}`;
-  const cached = marketCache.get<OrderBookZones>(cacheKey);
+  const cached = force ? null : marketCache.get<OrderBookZones>(cacheKey);
   if (cached) return cached;
 
   const url = `https://api.binance.com/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=200`;
@@ -321,11 +321,11 @@ export async function getOrderBookWalls(ticker: string): Promise<string> {
   return zones ? zones.summary : 'L2 Order Book trenutno nije dostupan.';
 }
 
-export async function getBinanceFuturesMetrics(ticker: string): Promise<BinanceFuturesMetrics | null> {
+export async function getBinanceFuturesMetrics(ticker: string, force = false): Promise<BinanceFuturesMetrics | null> {
   const clean = ticker.toUpperCase();
   const symbol = clean.endsWith('USDT') ? clean : `${clean}USDT`;
   const cacheKey = `futures_v1_${symbol}`;
-  const cached = marketCache.get<BinanceFuturesMetrics>(cacheKey);
+  const cached = force ? null : marketCache.get<BinanceFuturesMetrics>(cacheKey);
   if (cached) return cached;
 
   try {
@@ -363,17 +363,19 @@ export async function getBinanceFuturesMetrics(ticker: string): Promise<BinanceF
   }
 }
 
-export async function getNewsAndSentiment(assetName: string, assetType = 'crypto', ticker?: string) {
+export async function getNewsAndSentiment(assetName: string, assetType = 'crypto', ticker?: string, force = false) {
   const normType = (assetType || 'crypto').toLowerCase();
   const cleanTicker = (ticker || '').trim().toUpperCase();
   const cacheKey = `news_v6_${normType}_${(cleanTicker || assetName).toLowerCase()}`;
-  const cached = marketCache.get<{
-    overall_sentiment: number;
-    sentiment_category: string;
-    headlines: RssHeadlineItem[];
-    earnings_alert: boolean;
-    earnings_headline?: string;
-  }>(cacheKey);
+  const cached = force
+    ? null
+    : marketCache.get<{
+        overall_sentiment: number;
+        sentiment_category: string;
+        headlines: RssHeadlineItem[];
+        earnings_alert: boolean;
+        earnings_headline?: string;
+      }>(cacheKey);
   if (cached) return cached;
 
   const suffixMap: Record<string, string> = {

@@ -32,6 +32,9 @@ Vraća 4 globalne KPI kartice prilagođene klasi imovine (`crypto | stock | inde
 ### `GET /api/market/top?asset_type=crypto&limit=10`
 Vraća rangiranu listu top instrumenata za zadatu klasu (`crypto` sa CoinGecko/Binance, ostale klase sa Yahoo Finance), objedinjenu sa korisnički dodatim instrumentima iz `watchlist_instruments` (`is_custom: true`). Keširano 60s.
 
+### `GET /api/market/screener?asset_type=crypto&limit=10&force=1`
+Deterministički **Swing Screener** endpoint (bez LLM poziva i bez trošenja AI tokena). Za celu listu instrumenata računa 200D `trend_regime`, `RSI(14)`, `rsi_caution` (`OVERSOLD_SELL` / `OVERBOUGHT_BUY`), `RVOL`, `OBV`, `ATR%`, `recommendation` (`BUY/SELL/HOLD`), `risk_reward` (spot), `best_rr` (najbolja ivica ulazne zone), `rr_meets_2` (`>= 1:2.0`), `dist_to_entry_pct`, `target_pct`, `in_entry_zone`, `target_2`, `model_confidence` i `earnings_alert`, koristeći živi makro kontekst za `index`/`commodity`. Keširano 180s (parametar `force=1` zaobilazi keš).
+
 ### `GET /api/market/discover?asset_type=crypto&mode=trending`
 Otkrivanje tržišnih prilika za `InstrumentPickerModal`. Podržani režimi (`mode`): `trending`, `most_traded` i `movers`. Keširano 120s.
 
@@ -53,18 +56,18 @@ Objedinjena pretraga instrumenata preko predefinisanih alijasa, Yahoo Finance pr
 ### `GET /api/asset/:assetId?asset_type=crypto`
 Detalji pojedinačnog instrumenta (trenutna cena, 24h promena, volumen, market cap, ikona).
 
-### `GET /api/asset/:assetId/history?days=30&asset_type=crypto`
-Vraća niz OHLCV tačaka (`date`, `price`, `open`, `high`, `low`, `volume`). Podržava bilo koji opseg (`7`, `30`, `90`, `200`). Keširano 12h u `PriceHistoryCacheService`.
+### `GET /api/asset/:assetId/history?days=30&asset_type=crypto&force=1`
+Vraća niz OHLCV tačaka (`date`, `price`, `open`, `high`, `low`, `volume`). Podržava bilo koji opseg (`7`, `30`, `90`, `200`). Keširano 12h u `PriceHistoryCacheService` (`force=1` zaobilazi keš).
 
-### `GET /api/asset/:assetId/telemetry?asset_type=crypto&name=Solana&ticker=SOL`
-Centralna telemetrijska ruta za `DetailsView` i `ExplorePanel`. Paralelno prikuplja 200D istoriju, indikatore, `trade_setup`, `trend_regime`, `rvol`, `obv_trend`, `l2_zones`, `futures`, `relative_strength`, deduplirane vesti sa `age_label`, `earnings_alert` i Polymarket opklade. Keširano 300s.
+### `GET /api/asset/:assetId/telemetry?asset_type=crypto&name=Solana&ticker=SOL&force=1`
+Centralna telemetrijska ruta za `DetailsView` i `ExplorePanel`. Paralelno prikuplja 200D istoriju, indikatore, `trade_setup`, `trend_regime`, `rvol`, `obv_trend`, `l2_zones`, `futures`, `relative_strength`, `macro_context` (`DXY` & `US 10Y` za `index`/`commodity`), deduplirane vesti sa `age_label`, `earnings_alert` i Polymarket opklade. Keširano 300s (`force=1` osvežava sve žive izvore).
 
 ---
 
 ## 3. AI Analiza & Kontekstualni Chat
 
 ### `POST /api/ai/analysis`
-Izvršava swing sintezu (LLM sa smernicama po klasi imovine ili kvantitativni fallback), povezuje 200D indikatore, `trade_setup` (uključujući `rr_entry_low`, `rr_entry_high` i `soft_invalidation`), `l2_zones`, `futures`, `relative_strength` i usklađenu 7D prognozu. Keširano 420s po bucket-u cene.
+Izvršava swing sintezu (LLM sa smernicama po klasi imovine ili kvantitativni fallback), povezuje 200D indikatore, `trade_setup` (uključujući `rr_entry_low`, `rr_entry_high` i `soft_invalidation`), `l2_zones`, `futures`, `relative_strength` i usklađenu 7D prognozu. Keširano 420s po bucket-u cene (opciono `force: true` zaobilazi keš cene, vesti, L2/Futures, makro i LLM odgovora).
 
 **Request Body:**
 ```json
@@ -191,7 +194,7 @@ Briše praćenu poziciju iz SQLite baze.
 ## 5. Finansijski Izveštaji (`analysis_reports` u SQLite)
 
 ### `POST /api/analysis/run`
-Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L2/Futures, vesti, Polymarket, dinamičke smernice po klasi imovine, LLM sa auto-nastavkom i `isCompleteReport` validacijom ili kvantitativni fallback) i opcionalno čuva izveštaj u bazu (`save: true`). Keširano 15 min po tikeru.
+Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L2/Futures, vesti, Polymarket, dinamičke smernice po klasi imovine, LLM sa auto-nastavkom i `isCompleteReport` validacijom ili kvantitativni fallback) i opcionalno čuva izveštaj u bazu (`save: true`). Keširano 15 min po tikeru (opciono `force: true` zaobilazi keš i vuče sveže podatke).
 
 **Request Body:**
 ```json
@@ -199,7 +202,8 @@ Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L
   "instrument_name": "Gold Futures",
   "asset_type": "commodity",
   "ticker": "GC=F",
-  "save": true
+  "save": true,
+  "force": false
 }
 ```
 

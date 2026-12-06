@@ -1,6 +1,7 @@
 import {
   formatCompactUsd,
   type BinanceFuturesMetrics,
+  type MacroContextInfo,
   type OrderBookZones,
   type RelativeStrengthInfo,
   type SwingTradeSetup,
@@ -61,6 +62,7 @@ export function buildMarketAnalysisMessages(params: {
     headlines: Array<{ age_label?: string; text: string }>;
   };
   polymarketOdds: string;
+  macroContext?: MacroContextInfo | null;
 }): Array<{ role: 'system' | 'user'; content: string }> {
   const {
     trenutniDatum,
@@ -80,6 +82,7 @@ export function buildMarketAnalysisMessages(params: {
     futures,
     newsSentimentData,
     polymarketOdds,
+    macroContext,
   } = params;
 
   const indSummaryParts = [
@@ -131,6 +134,7 @@ Indikatori (200D): ${indSummaryParts.join(', ')}
 52W opseg: $${fullIndicators.Low_52W ?? 'N/A'} – $${fullIndicators.High_52W ?? 'N/A'}
 Swing sidro (ATR): Support=$${baseSetup.support_level}, Resistance=$${baseSetup.resistance_level}, Target1=$${baseSetup.target_1}, StopLoss=$${baseSetup.stop_loss}
 ${relativeStrength ? `Relativna snaga (30D): ${ticker} ${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d}% (${relativeStrength.status})` : ''}
+${macroContext ? `Makro kontekst (živo): ${macroContext.summary}` : ''}
 ${l2Zones ? l2Zones.summary : ''}
 ${futures ? `Futures: Funding=${futures.funding_rate_pct}%, OI=${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
 ${newsSentimentData.earnings_alert ? `UPOZORENJE: Detektovane sveže earnings vesti (<72h): ${newsSentimentData.earnings_headline}` : ''}
@@ -168,6 +172,7 @@ export function buildFinancialReportPrompts(params: {
   };
   heads: string[];
   polyResult: string;
+  macroContext?: MacroContextInfo | null;
 }): { systemMsg: string; userMsg: string } {
   const {
     instrumentName,
@@ -191,6 +196,7 @@ export function buildFinancialReportPrompts(params: {
     newsResult,
     heads,
     polyResult,
+    macroContext,
   } = params;
 
   const typeLabelMap: Record<string, string> = {
@@ -224,6 +230,7 @@ export function buildFinancialReportPrompts(params: {
 - Bollinger: Gornja ${fmt(ind.BB_upper)} | Srednja ${fmt(ind.BB_middle)} | Donja ${fmt(ind.BB_lower)}
 - Stochastic K/D: ${typeof ind.Stochastic_K === 'number' ? ind.Stochastic_K.toFixed(1) : 'N/A'} / ${typeof ind.Stochastic_D === 'number' ? ind.Stochastic_D.toFixed(1) : 'N/A'} | Williams %R: ${typeof ind.Williams_R === 'number' ? ind.Williams_R.toFixed(1) : 'N/A'}
 ${relativeStrength ? `- Relativna snaga (30D): ${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d}% (spread ${relativeStrength.spread_pct >= 0 ? '+' : ''}${relativeStrength.spread_pct}% — ${relativeStrength.status})` : ''}
+${macroContext ? `- Makro kontekst (DXY & US 10Y Prinos, živo): ${macroContext.summary}` : ''}
 ${l2Zones ? `- L2 Dubina: ${l2Zones.summary}` : ''}
 ${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
 

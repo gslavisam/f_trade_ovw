@@ -13,6 +13,7 @@ import {
   reconcileForecastWithSetup,
 } from '../quant/calculator.ts';
 import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
+import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
 import type { PriceHistoryPoint } from '../store.ts';
 
 function makeHistory(count: number, startPrice: number, dailyDrift: number, volumeTrend: 'up' | 'down' | 'flat'): PriceHistoryPoint[] {
@@ -338,3 +339,202 @@ Tehnička slika je jasno silazna.`;
     assert.equal(isCompleteReport(truncated), false);
   });
 });
+
+describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => {
+  const sampleMacro = {
+    dxy: {
+      symbol: 'DX-Y.NYB',
+      label: 'US Dollar Index (DXY)',
+      value: 105.4,
+      change_1d_pct: 0.45,
+      change_20d_pct: 2.35,
+      unit: '' as const,
+    },
+    us10y: {
+      symbol: '^TNX',
+      label: 'US 10Y Prinos',
+      value: 4.92,
+      change_1d_pct: 0.82,
+      change_20d_pct: 3.1,
+      unit: '%' as const,
+    },
+    regime: 'Jačanje dolara (DXY +2.35% 20D) i rast prinosa (+3.10% 20D) vrše makro pritisak.',
+    summary: 'DXY 105.40 (+0.45% 1D / +2.35% 20D) | US 10Y Prinos 4.92% (+0.82% 1D / +3.10% 20D)',
+  };
+
+  it('injects MacroContextInfo into commodity quant catalysts, prompts, and fallback report', () => {
+    const hist = makeHistory(200, 2600, -0.001, 'flat');
+    const price = hist[hist.length - 1].price;
+    const ind = computeFullIndicators(hist);
+    const regime = deriveMarketRegimeContext(price, ind);
+
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Gold Futures',
+      ticker: 'GC=F',
+      assetType: 'commodity',
+      price,
+      change24h: -0.6,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: {
+        overall_sentiment: 0.5,
+        sentiment_category: 'NEUTRAL',
+        headlines: [],
+      },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+      macroContext: sampleMacro,
+    });
+
+    const catalysts = (quant.catalysts || []) as string[];
+    assert.ok(
+      catalysts.some((c) => c.includes('Makro okruženje') && c.includes('DXY 105.40')),
+      'Expected macro catalyst line in commodity quant output'
+    );
+
+    const setup = quant.trade_setup as ReturnType<typeof calcSwingTradeSetup>;
+    const forecast = quant.forecast as { expected: number; bull: number; bear: number; confidence: number };
+
+    const { userMsg } = buildFinancialReportPrompts({
+      instrumentName: 'Gold Futures',
+      ticker: 'GC=F',
+      assetType: 'commodity',
+      resolvedAssetType: 'commodity',
+      resolvedAssetId: 'GC=F',
+      today: '06.12.2026.',
+      price,
+      change: -0.6,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      regime,
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: {
+        recommendation: String(quant.recommendation),
+        stance: String(quant.stance),
+        risk_level: String(quant.risk_level),
+      },
+      quantSetup: setup,
+      quantForecast: forecast,
+      latestDollarVol: null,
+      newsResult: { sentiment_category: 'NEUTRAL', earnings_alert: false },
+      heads: [],
+      polyResult: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      macroContext: sampleMacro,
+    });
+
+    assert.match(userMsg, /Makro kontekst \(DXY & US 10Y Prinos, živo\):/);
+    assert.match(userMsg, /DXY 105\.40/);
+    assert.match(userMsg, /Specifične smernice za ROBE \/ FUTURES/i);
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'Gold Futures',
+      ticker: 'GC=F',
+      assetType: 'commodity',
+      price,
+      change: -0.6,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      macroContext: sampleMacro,
+    });
+
+    assert.equal(isCompleteReport(report), true);
+    assert.match(report, /\*\*Makro kontekst \(DXY & US 10Y Prinos\):\*\*/);
+  });
+
+  it('evaluates Screener best_rr and rr_meets_2 deterministically across LONG and SHORT setups', () => {
+    const longSetup = calcSwingTradeSetup({
+      price: 100,
+      stance: 'BULLISH',
+      recommendation: 'BUY',
+      indicators: { ATR_14: 4, SMA_20: 97, Swing_Low_20: 93, Swing_High_20: 106 },
+    });
+    const bestLongRr = Math.max(longSetup.risk_reward, longSetup.rr_entry_low ?? longSetup.risk_reward);
+    assert.ok(bestLongRr >= 2.0, `Expected LONG entry edge best_rr (${bestLongRr}) >= 2.0`);
+
+    const shortSetup = calcSwingTradeSetup({
+      price: 255,
+      stance: 'BEARISH',
+      recommendation: 'SELL',
+      indicators: { ATR_14: 9, SMA_20: 259, Swing_Low_20: 245, Swing_High_20: 268 },
+    });
+    const bestShortRr = Math.max(shortSetup.risk_reward, shortSetup.rr_entry_high ?? shortSetup.risk_reward);
+    assert.ok(bestShortRr >= 2.0, `Expected SHORT entry edge best_rr (${bestShortRr}) >= 2.0`);
+  });
+
+  it('derives dist_to_entry_pct, target_pct, in_entry_zone, target_2, and extreme RSI cautions', () => {
+    const longSetup = calcSwingTradeSetup({
+      price: 100,
+      stance: 'BULLISH',
+      recommendation: 'BUY',
+      indicators: { ATR_14: 4, SMA_20: 97, Swing_Low_20: 93, Swing_High_20: 106 },
+    });
+    const obMetrics = deriveScreenerMetrics(
+      100,
+      { RSI_14: 74.2 },
+      {
+        recommendation: 'BUY',
+        stance: 'BULLISH',
+        risk_level: 'MEDIUM',
+        trade_setup: longSetup,
+        forecast: { confidence: 78 },
+      }
+    );
+    assert.equal(obMetrics.rsi_caution, 'OVERBOUGHT_BUY');
+    assert.equal(obMetrics.target_2, longSetup.target_2);
+    assert.equal(obMetrics.model_confidence, 78);
+    assert.ok(obMetrics.dist_to_entry_pct <= 0, 'LONG ideal entry edge should be at or below current price');
+    assert.ok(obMetrics.target_pct > 0, 'LONG target_pct should be positive');
+    assert.equal(typeof obMetrics.in_entry_zone, 'boolean');
+
+    const shortSetup = calcSwingTradeSetup({
+      price: 255,
+      stance: 'BEARISH',
+      recommendation: 'SELL',
+      indicators: { ATR_14: 9, SMA_20: 259, Swing_Low_20: 245, Swing_High_20: 268 },
+    });
+    const osMetrics = deriveScreenerMetrics(
+      255,
+      { RSI_14: 27.1 },
+      {
+        recommendation: 'SELL',
+        stance: 'BEARISH',
+        risk_level: 'MEDIUM',
+        trade_setup: shortSetup,
+        forecast: { confidence: 72 },
+      }
+    );
+    assert.equal(osMetrics.rsi_caution, 'OVERSOLD_SELL');
+    assert.ok(osMetrics.dist_to_entry_pct >= 0, 'SHORT ideal entry edge should be at or above current price');
+    assert.ok(osMetrics.target_pct < 0, 'SHORT target_pct should be negative');
+
+    const inZoneMetrics = deriveScreenerMetrics(
+      shortSetup.entry_low + (shortSetup.entry_high - shortSetup.entry_low) / 2,
+      { RSI_14: 45 },
+      {
+        recommendation: 'SELL',
+        stance: 'BEARISH',
+        risk_level: 'LOW',
+        trade_setup: shortSetup,
+        forecast: { confidence: 70 },
+      }
+    );
+    assert.equal(inZoneMetrics.in_entry_zone, true);
+    assert.equal(inZoneMetrics.rsi_caution, null);
+  });
+});
+

@@ -38,9 +38,12 @@ export {
 } from './services/analysisOrchestrator.ts';
 export type {
   BinanceFuturesMetrics,
+  MacroContextInfo,
+  MacroMetricPoint,
   MarketAssetItem,
   OrderBookZones,
   RelativeStrengthInfo,
   RssHeadlineItem,
+  ScreenerItem,
   SwingTradeSetup,
 } from './types.ts';

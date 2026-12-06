@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowLeft, BarChart2, Download, Play, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, BarChart2, Download, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { AssetType, DashboardContext, FullReport } from '../types.ts';
 import {
   getLocalReports,
@@ -24,8 +24,10 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
   const [dlgType, setDlgType] = useState<AssetType>('crypto');
   const [dlgInstrument, setDlgInstrument] = useState('');
   const [dlgTicker, setDlgTicker] = useState('');
+  const [dlgForce, setDlgForce] = useState(false);
   const [dlgStatus, setDlgStatus] = useState('');
   const [running, setRunning] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
 
   async function loadReports() {
     setLoading(true);
@@ -93,6 +95,7 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
     setDlgType(dashboardContext.asset_type || 'crypto');
     setDlgInstrument(dashboardContext.instrument_name || '');
     setDlgTicker(dashboardContext.ticker || '');
+    setDlgForce(false);
     setDlgStatus('');
     setDialogOpen(true);
   }
@@ -105,7 +108,11 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
       return;
     }
     setRunning(true);
-    setDlgStatus('Generisanje finansijskog izveštaja u toku...');
+    setDlgStatus(
+      dlgForce
+        ? 'Prisilno osvežavanje živih podataka i generisanje izveštaja...'
+        : 'Generisanje finansijskog izveštaja u toku...'
+    );
     try {
       const res = await fetch('/api/analysis/run', {
         method: 'POST',
@@ -115,6 +122,7 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
           asset_type: dlgType,
           ticker,
           save: true,
+          force: dlgForce,
         }),
       });
       if (res.ok) {
@@ -180,7 +188,62 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={regenerating}
+              onClick={async () => {
+                if (regenerating) return;
+                setRegenerating(true);
+                try {
+                  const res = await fetch('/api/analysis/run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      instrument_name: selectedReport.instrument_name,
+                      asset_type: selectedReport.asset_type,
+                      ticker: selectedReport.ticker,
+                      save: true,
+                      force: true,
+                    }),
+                  });
+                  if (res.ok) {
+                    const data = (await res.json()) as {
+                      saved_report?: FullReport;
+                      instrument_name?: string;
+                      asset_type?: string;
+                      ticker?: string;
+                      current_price?: number;
+                      report?: string;
+                      ai_provider?: string;
+                    };
+                    const fresh: FullReport =
+                      data.saved_report || {
+                        id: Date.now(),
+                        instrument_name: data.instrument_name || selectedReport.instrument_name,
+                        asset_type: data.asset_type || selectedReport.asset_type,
+                        ticker: data.ticker || selectedReport.ticker,
+                        current_price: Number(data.current_price || selectedReport.current_price),
+                        ai_provider: data.ai_provider || 'quantitative-engine',
+                        report_text: data.report || selectedReport.report_text,
+                        preview: (data.report || '').slice(0, 200),
+                        created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+                      };
+                    upsertLocalReport(fresh);
+                    setSelectedReport(fresh);
+                    void loadReports();
+                  }
+                } finally {
+                  setRegenerating(false);
+                }
+              }}
+              title="Generiši svež izveštaj sa trenutnom cenom i vestima (zaobiđi keš)"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-400/30 bg-blue-500/10 hover:bg-blue-500/20 disabled:opacity-50 text-blue-300 text-xs font-medium whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${regenerating ? 'animate-spin' : ''}`} />
+              <span>{regenerating ? 'Osvežavanje...' : 'Osveži izveštaj'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -371,6 +434,16 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
                   className="w-full bg-[#0d1016] border border-white/[0.12] rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-400"
                 />
               </div>
+
+              <label className="flex items-center gap-2 pt-1 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={dlgForce}
+                  onChange={(e) => setDlgForce(e.target.checked)}
+                  className="rounded border-white/20 bg-[#0d1016] text-blue-500 focus:ring-blue-500"
+                />
+                <span>Prisilno osveži podatke (zaobiđi 15-min keš)</span>
+              </label>
 
               {dlgStatus && <p className="text-xs text-blue-300">{dlgStatus}</p>}
             </div>
