@@ -645,7 +645,9 @@ export const FinancialAgentService = {
     const quantSetup = quantAnchor.trade_setup as SwingTradeSetup;
     const quantForecast = quantAnchor.forecast as { expected: number; bull: number; bear: number; confidence: number };
     const latestDollarVol = typeof ind.Latest_Dollar_Vol === 'number' ? ind.Latest_Dollar_Vol : null;
-    const heads = (newsResult.headlines || []).slice(0, 4).map((h) => h.text || '');
+    const heads = (newsResult.headlines || [])
+      .slice(0, 8)
+      .map((h) => `${h.age_label ? `[${h.age_label}${h.source ? ` · ${h.source}` : ''}] ` : ''}${h.text || ''}`);
     const now = new Date();
     const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
 

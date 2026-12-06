@@ -51,6 +51,9 @@ export interface SwingTradeSetup {
   rr_entry_low?: number;
   rr_entry_high?: number;
   soft_invalidation?: number;
+  structural_blocker?: number;
+  structural_blocker_label?: string;
+  structural_rr?: number;
   atr14: number;
   atr_pct: number;
   support_level: number;

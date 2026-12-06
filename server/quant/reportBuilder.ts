@@ -242,7 +242,7 @@ export function buildQuantitativeReport(params: {
   const headsBlock =
     validHeads.length > 0
       ? validHeads
-          .slice(0, 4)
+          .slice(0, 6)
           .map((h) => `- ${h.text}${h.age_label ? ` (${h.age_label})` : ''}`)
           .join('\n')
       : '- Nema izdvojenih aktuelnih vesti za ovaj instrument.';
@@ -359,14 +359,18 @@ export function buildQuantitativeReport(params: {
     setupType = 'Trend-following LONG';
     triggerRule = `Održavanje iznad zone ulaza (${fmtDollar(setup.entry_low)} – ${fmtDollar(setup.entry_high)}) uz pozitivan momentum.`;
     invalidationRule = `Proboj ispod ${fmtDollar(setup.stop_loss)} (1.5×ATR) aktivira izlaz iz pozicije.`;
-    if (high52 !== null && setup.target_1 > high52) {
+    if (setup.structural_blocker) {
+      floorCeilingNote = `Prva velika prepreka na putu ka Target 1 je ${setup.structural_blocker_label || '52W maksimum'} na **${fmtDollar(setup.structural_blocker)}** (realni R:R do prvog zida je **1:${setup.structural_rr}**; puni ATR Target 1 ${fmtDollar(setup.target_1)} otvara se tek po proboju).`;
+    } else if (high52 !== null && setup.target_1 > high52) {
       floorCeilingNote = `Prva velika prepreka na putu ka Target 1 je 52W maksimum na **${fmtDollar(high52)}** — tu je realno očekivati delimično uzimanje profita pre nastavka ka ${fmtDollar(setup.target_1)}.`;
     }
   } else if (recommendation === 'SELL') {
     setupType = 'Defanzivni SHORT / Smanjenje izloženosti';
     triggerRule = `Odbijanje od otpora ${fmtDollar(setup.entry_high)} ili nastavak slabosti ispod 20D podrške (${fmtDollar(setup.support_level)}).`;
     invalidationRule = `Povratak i zatvaranje iznad ${fmtDollar(setup.stop_loss)} poništava medveđi scenario.`;
-    if (low52 !== null && setup.target_1 < low52) {
+    if (setup.structural_blocker) {
+      floorCeilingNote = `Iako ATR projekcija spušta Target 1 do ${fmtDollar(setup.target_1)}, između trenutne cene i tog cilja stoji **${setup.structural_blocker_label || '52W dno'} (${fmtDollar(setup.structural_blocker)})**. Realni R:R do prvog zida iznosi samo **1:${setup.structural_rr}**, dok se puni cilj ${fmtDollar(setup.target_1)} otvara tek po probijanju tog dna.`;
+    } else if (low52 !== null && setup.target_1 < low52) {
       floorCeilingNote = `Iako ATR projekcija spušta Target 1 do ${fmtDollar(setup.target_1)}, između trenutne cene i tog cilja stoji **kritično 52W dno (${fmtDollar(low52)} – ${fmtDollar(setup.support_level)})**. Kupci često brane ovu zonu, pa je ${fmtDollar(low52)} prvi realni nivo za proveru pre daljeg pada.`;
     }
   } else if (rsi < 30) {
@@ -424,14 +428,17 @@ export function buildQuantitativeReport(params: {
     recReason = `Kratkoročna slabost i pritisak prodavaca sprečavaju BUY signal; sačekati stabilizaciju iznad podrške.`;
   }
 
+  const stopDistPctAbs = Math.max(0.1, Math.abs(slPct));
+  const suggestedRiskCap = atrPct !== null && atrPct >= 6 ? 0.5 : riskLevel === 'HIGH' ? 0.5 : 1.0;
+  const impliedExposurePct = Number(((suggestedRiskCap / stopDistPctAbs) * 100).toFixed(1));
   const sizingRule =
     atrPct !== null && atrPct >= 6
-      ? `Zbog izuzetno visokog ATR-a (${fmtOsc(atrPct, 2)}%), preporučuje se prepolovljena veličina pozicije (maks. 0.5% rizika kapitala) kako bi Stop-Loss na ${fmtDollar(setup.stop_loss)} ostao pod kontrolom.`
+      ? `Zbog izuzetno visokog ATR-a (${fmtOsc(atrPct, 2)}%), ograničiti maksimalni rizik na **0.5% kapitala** do Stop-Loss-a (${fmtDollar(setup.stop_loss)}, udaljen ${stopDistPctAbs.toFixed(1)}%), što odgovara nominalnoj veličini pozicije od **~${impliedExposurePct}% kapitala**.`
       : riskLevel === 'HIGH' || (atrPct !== null && atrPct >= 2.8)
-        ? `Zbog ${riskLevel} rizika (ATR ${fmtOsc(atrPct, 2)}%), ograničiti rizik na **0.5%–1.0% kapitala** po trejdu i ne ulaziti punom alokacijom pre potvrde u zoni ${fmtDollar(pbLow)}–${fmtDollar(pbHigh)} ili iznad ${fmtDollar(setup.resistance_level)}.`
+        ? `Zbog ${riskLevel} rizika (ATR ${fmtOsc(atrPct, 2)}%), ograničiti rizik na **${suggestedRiskCap}% kapitala** po trejdu (nominalna alokacija **~${impliedExposurePct}% kapitala** uz Stop-Loss na ${stopDistPctAbs.toFixed(1)}%) i ne ulaziti punom alokacijom pre potvrde u zoni ${fmtDollar(pbLow)}–${fmtDollar(pbHigh)} ili iznad ${fmtDollar(setup.resistance_level)}.`
         : recommendation === 'HOLD'
-          ? `Ne žuriti sa punom alokacijom dok cena ne potvrdi odbitak iznad ${fmtDollar(setup.resistance_level)} ili pullback ka ${fmtDollar(pbHigh)}; strogo poštovati invalidaciju na ${fmtDollar(setup.support_level)}.`
-          : `Prilagoditi veličinu pozicije ATR volatilnosti (${fmtOsc(atrPct, 2)}%) uz obavezni Stop-Loss na ${fmtDollar(setup.stop_loss)}.`;
+          ? `Ne žuriti sa ulazom dok cena ne potvrdi odbitak iznad ${fmtDollar(setup.resistance_level)} ili pullback ka ${fmtDollar(pbHigh)}; strogo poštovati invalidaciju na ${fmtDollar(setup.support_level)}.`
+          : `Rizik po trejdu ograničiti na **1.0% kapitala** (nominalna pozicija ~${impliedExposurePct}% kapitala uz obavezni Stop-Loss na ${fmtDollar(setup.stop_loss)}).`;
 
   const cleanPoly = String(poly || '').trim();
   const polyLine =
@@ -528,7 +535,7 @@ export function buildQuantitativeReport(params: {
 - **Strukturni režim:** ${structuralDetail} | ${shortTermLabel}
 - **SMA_20 / SMA_50 / SMA_200:** ${fmtDollar(ind.SMA_20)} / ${fmtDollar(ind.SMA_50)} / ${fmtDollar(ind.SMA_200)}
 - **52W Opseg (High / Low):** ${fmtDollar(high52)} / ${fmtDollar(low52)}${pos52 !== null ? ` (trenutno na ${pos52}% opsega)` : ''}
-- **Volumen & Tok:** RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} | OBV (10D)=${obvTrend}
+- **Volumen & Tok:** RVOL (20D)=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} | OBV (10D)=${obvTrend}
 - **ATR (14):** ${fmtDollar(ind.ATR_14)} (${fmtOsc(atrPct, 2)}%) | **RSI_14:** ${fmtOsc(ind.RSI_14)} (${rsiLabel})
 - **MACD:** ${fmtPrice(ind.MACD)} | **Signal:** ${fmtPrice(ind.MACD_signal)} | **Histogram:** ${fmtPrice(ind.MACD_histogram)}
 - **Bollinger Bands:** Gornja ${fmtDollar(bbUp)} | Srednja ${fmtDollar(bbMid)} | Donja ${fmtDollar(bbLow)}

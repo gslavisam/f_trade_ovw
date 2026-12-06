@@ -327,6 +327,25 @@ export function calcSwingTradeSetup(params: {
   const rrEntryLow = calcRR(entryLowFinal);
   const rrEntryHigh = calcRR(entryHighFinal);
 
+  const high52 = typeof indicators.High_52W === 'number' && indicators.High_52W > 0 ? indicators.High_52W : null;
+  const low52 = typeof indicators.Low_52W === 'number' && indicators.Low_52W > 0 ? indicators.Low_52W : null;
+
+  let structuralBlocker: number | undefined;
+  let structuralBlockerLabel: string | undefined;
+  let structuralRr: number | undefined;
+
+  if (direction === 'SHORT' && low52 !== null && low52 < entryRefFinal * 0.995 && low52 > target1Final * 1.005) {
+    structuralBlocker = rnd(low52);
+    structuralBlockerLabel = '52W dno';
+    const risk = Math.max(1e-6, stopLossFinal - entryRefFinal);
+    structuralRr = Number((Math.max(0, entryRefFinal - structuralBlocker) / risk).toFixed(2));
+  } else if (direction !== 'SHORT' && high52 !== null && high52 > entryRefFinal * 1.005 && high52 < target1Final * 0.995) {
+    structuralBlocker = rnd(high52);
+    structuralBlockerLabel = '52W maksimum';
+    const risk = Math.max(1e-6, entryRefFinal - stopLossFinal);
+    structuralRr = Number((Math.max(0, structuralBlocker - entryRefFinal) / risk).toFixed(2));
+  }
+
   return {
     direction,
     horizon: '3–14 dana',
@@ -340,6 +359,9 @@ export function calcSwingTradeSetup(params: {
     rr_entry_low: rrEntryLow,
     rr_entry_high: rrEntryHigh,
     soft_invalidation: softInvalidation,
+    structural_blocker: structuralBlocker,
+    structural_blocker_label: structuralBlockerLabel,
+    structural_rr: structuralRr,
     atr14: Number(atr.toFixed(p < 1 ? 4 : 2)),
     atr_pct: atrPct,
     support_level: support,
