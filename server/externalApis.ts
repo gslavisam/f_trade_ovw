@@ -1008,7 +1008,7 @@ ${fundSectionSummary}
 - **Preferirana zona ulaza:** ${entryZoneDisplay}
 - **7D Statistički raspon (ATR model):** ${fmtDollar(forecast.expected)} (${expPct >= 0 ? '+' : ''}${expPct.toFixed(2)}%) · Raspon ${fmtDollar(forecast.bear)} – ${fmtDollar(forecast.bull)} (konfluencija indikatora: ${forecast.confidence}% — usklađenost trenda, momentuma, volumena i vesti)
 - **Target 1 / Target 2:** ${fmtDollar(setup.target_1)} (${t1Pct >= 0 ? '+' : ''}${t1Pct.toFixed(2)}%) / ${fmtDollar(setup.target_2)}
-- **Stop-Loss (1.5×ATR):** ${fmtDollar(setup.stop_loss)} (${slPct.toFixed(2)}%) | **R:R (sa trenutne cene):** 1:${setup.risk_reward}
+- **Stop-Loss (1.5×ATR):** ${fmtDollar(setup.stop_loss)} (${slPct.toFixed(2)}%) | **R:R (sa trenutne cene):** 1:${setup.risk_reward}${setup.rr_entry_low !== undefined && setup.rr_entry_high !== undefined ? ` (sa ivica zone ulaza: 1:${setup.rr_entry_low} – 1:${setup.rr_entry_high})` : ''}
 ${rrQualityNote ? `- **Ocena R:R kvaliteta:** ${rrQualityNote}\n` : ''}${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}- **Okidač za ulaz:** ${triggerRule}
 - **Alternativni scenario:** ${altScenario}
 - **Invalidacija:** ${invalidationRule}
@@ -2553,6 +2553,9 @@ export interface SwingTradeSetup {
   target_1: number;
   target_2: number;
   risk_reward: number;
+  rr_entry_low?: number;
+  rr_entry_high?: number;
+  soft_invalidation?: number;
   atr14: number;
   atr_pct: number;
   support_level: number;
@@ -2580,6 +2583,8 @@ export function calcSwingTradeSetup(params: {
   const swingHigh = typeof indicators.Swing_High_20 === 'number' ? indicators.Swing_High_20 : p * 1.06;
   const bbLow = typeof indicators.BB_lower === 'number' ? indicators.BB_lower : swingLow;
   const bbUp = typeof indicators.BB_upper === 'number' ? indicators.BB_upper : swingHigh;
+  const sma20 = typeof indicators.SMA_20 === 'number' && indicators.SMA_20 > 0 ? indicators.SMA_20 : null;
+  const sma50 = typeof indicators.SMA_50 === 'number' && indicators.SMA_50 > 0 ? indicators.SMA_50 : null;
 
   const support = rnd(Math.max(p * 0.7, Math.min(p * 0.99, (swingLow + bbLow) / 2)));
   const resistance = rnd(Math.min(p * 1.35, Math.max(p * 1.01, (swingHigh + bbUp) / 2)));
@@ -2598,6 +2603,7 @@ export function calcSwingTradeSetup(params: {
   let stopLoss = p - atr * 1.5;
   let target1 = p + atr * 2.4;
   let target2 = p + atr * 3.8;
+  let softInvalidation: number | undefined;
 
   if (direction === 'SHORT') {
     entryLow = p - atr * 0.15;
@@ -2605,27 +2611,115 @@ export function calcSwingTradeSetup(params: {
     stopLoss = p + atr * 1.5;
     target1 = Math.max(p * 0.65, p - atr * 2.4);
     target2 = Math.max(p * 0.5, p - atr * 3.8);
+
+    // Align SHORT entryHigh strictly below nearest MA resistance used as soft invalidation
+    const resMAs = [sma20, sma50]
+      .filter((v): v is number => v !== null && v > p * 1.002 && v < stopLoss * 0.995)
+      .sort((a, b) => a - b);
+    const nearestResMA = resMAs[0];
+    if (nearestResMA !== undefined) {
+      softInvalidation = rnd(nearestResMA);
+      if (nearestResMA >= p + atr * 0.12 && entryHigh >= nearestResMA) {
+        entryHigh = nearestResMA * 0.998;
+        if (entryLow >= entryHigh) {
+          entryLow = Math.max(p * 0.95, entryHigh - atr * 0.25);
+        }
+      }
+    } else if (resistance < stopLoss) {
+      softInvalidation = resistance;
+    }
+  } else {
+    // Align LONG/NEUTRAL entryLow strictly above nearest MA support used as soft invalidation
+    const supMAs = [sma20, sma50]
+      .filter((v): v is number => v !== null && v < p * 0.998 && v > stopLoss * 1.005)
+      .sort((a, b) => b - a);
+    const nearestSupMA = supMAs[0];
+    if (nearestSupMA !== undefined) {
+      softInvalidation = rnd(nearestSupMA);
+      if (nearestSupMA <= p - atr * 0.12 && entryLow <= nearestSupMA) {
+        entryLow = nearestSupMA * 1.002;
+        if (entryHigh <= entryLow) {
+          entryHigh = Math.min(p * 1.05, entryLow + atr * 0.25);
+        }
+      }
+    } else if (support > stopLoss) {
+      softInvalidation = support;
+    }
   }
 
-  const riskDist = Math.max(1e-6, Math.abs(p - stopLoss));
-  const rewardDist = Math.abs(target1 - p);
-  const rr = Number((rewardDist / riskDist).toFixed(2));
+  const entryRefFinal = rnd(p);
+  const entryLowFinal = rnd(Math.max(0.0001, Math.min(entryLow, entryHigh)));
+  const entryHighFinal = rnd(Math.max(entryLowFinal, entryHigh));
+  const stopLossFinal = rnd(Math.max(0.0001, stopLoss));
+  const target1Final = rnd(target1);
+  const target2Final = rnd(target2);
+
+  const calcRR = (entryPx: number): number => {
+    const risk =
+      direction === 'SHORT'
+        ? Math.max(1e-6, stopLossFinal - entryPx)
+        : Math.max(1e-6, entryPx - stopLossFinal);
+    const reward =
+      direction === 'SHORT'
+        ? Math.max(0, entryPx - target1Final)
+        : Math.max(0, target1Final - entryPx);
+    return Number((reward / risk).toFixed(2));
+  };
+
+  const rr = calcRR(entryRefFinal);
+  const rrEntryLow = calcRR(entryLowFinal);
+  const rrEntryHigh = calcRR(entryHighFinal);
 
   return {
     direction,
     horizon: '3–14 dana',
-    entry_ref: rnd(p),
-    entry_low: rnd(Math.max(0.0001, entryLow)),
-    entry_high: rnd(entryHigh),
-    stop_loss: rnd(Math.max(0.0001, stopLoss)),
-    target_1: rnd(target1),
-    target_2: rnd(target2),
+    entry_ref: entryRefFinal,
+    entry_low: entryLowFinal,
+    entry_high: entryHighFinal,
+    stop_loss: stopLossFinal,
+    target_1: target1Final,
+    target_2: target2Final,
     risk_reward: rr,
+    rr_entry_low: rrEntryLow,
+    rr_entry_high: rrEntryHigh,
+    soft_invalidation: softInvalidation,
     atr14: Number(atr.toFixed(p < 1 ? 4 : 2)),
     atr_pct: atrPct,
     support_level: support,
     resistance_level: resistance,
   };
+}
+
+function getAssetClassPromptGuidelines(assetType: string, ticker: string, assetId: string): string {
+  const norm = (assetType || 'crypto').toLowerCase();
+  const tUpper = (ticker || '').trim().toUpperCase();
+  const idLower = (assetId || '').trim().toLowerCase();
+  const isBtc = norm === 'crypto' && (tUpper === 'BTC' || idLower === 'bitcoin' || idLower === 'btc');
+  const isSp500 = norm === 'index' && (tUpper === '^GSPC' || tUpper === 'SPX' || idLower === '^gspc');
+
+  if (norm === 'crypto') {
+    return `**Specifične smernice za KRIPTO:**
+- Obavezno protumači Binance Futures Funding Rate i Open Interest (proceni rizik od long/short squeeze-a; visok pozitivan funding uz rast cene = rizik od long squeeze-a, negativan funding = potencijal za short squeeze — nemoj samo prepisati brojke).
+- Iskoristi L2 dubinu knjige naloga (bid/ask zidove) da potvrdiš zone podrške/otpora i upozori na 24/7 vikend volatilnost i šire ATR raspone.
+- ${isBtc ? 'Za BTC tumači relativnu snagu u odnosu na šire rizično tržište (S&P 500) i institucionalni tok kapitala.' : 'Za altcoine tumači relativnu snagu u odnosu na BTC (dominacija Bitcoina i rotacija kapitala).'}`;
+  }
+
+  if (norm === 'index') {
+    return `**Specifične smernice za INDEKSE:**
+- Fokusiraj fundamentalnu sekciju na makro okruženje (kamatne stope, inflacija, prinosi obveznica, likvidnost i risk-on/risk-off sentiment), a ne na vesti pojedinačnih kompanija.
+- ${isSp500 ? 'Ovo je referentni indeks (S&P 500) — oceni ukupnu širinu i zdravlje tržišta.' : 'Uporedi 30D relativnu snagu u odnosu na S&P 500 kako bi video da li ovaj indeks prednjači ili zaostaje globalno.'}
+- Indeksi imaju niži ATR i manji šum od pojedinačnih akcija — probijanje SMA_50 ili SMA_200 tretiraj kao snažan sistemski signal za celo tržište i prilagodi veličinu pozicije.`;
+  }
+
+  if (norm === 'commodity' || norm === 'futures') {
+    return `**Specifične smernice za ROBE / FUTURES:**
+- Poveži kretanje cene sa snagom američkog dolara (DXY), realnim prinosima (posebno za zlato/metale), zalihama, sezonalnošću, OPEC/proizvodnim kvotama i geopolitičkim rizicima iz vesti.
+- U sekciji o riziku obavezno naglasi prirodu futures ugovora (ugrađena poluga / leverage, rollover rizik i osetljivost na nagle makro i geopolitičke vesti).`;
+  }
+
+  return `**Specifične smernice za AKCIJE:**
+- Proveri da li je detektovan earnings izveštaj ili važan korporativni događaj; ako jeste, obavezno upozori na **overnight gap rizik** (gde Stop-Loss može biti preskočen na otvaranju berze) i preporuči manju poziciju.
+- Tumači fundamente iz vesti (marže, smernice/guidance, regulativa) zajedno sa 30D relativnom snagom u odnosu na S&P 500 kako bi razdvojio opšti pad/rast tržišta od specifične slabosti/snage same kompanije.`;
 }
 
 export const AIServiceProvider = {
@@ -3100,6 +3194,7 @@ export const AIServiceProvider = {
 
     const candidates = getProviderCandidates();
     if (candidates.length > 0) {
+      const assetGuidelines = getAssetClassPromptGuidelines(resolved.asset_type, ticker, resolved.asset_id);
       const messages: Array<{ role: 'system' | 'user'; content: string }> = [
         {
           role: 'system',
@@ -3135,7 +3230,9 @@ ${l2Zones ? l2Zones.summary : ''}
 ${futures ? `Futures: Funding=${futures.funding_rate_pct}%, OI=${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
 ${newsSentimentData.earnings_alert ? `UPOZORENJE: Detektovane sveže earnings vesti (<72h): ${newsSentimentData.earnings_headline}` : ''}
 News sentiment: ${newsSentimentData.sentiment_category} | ${newsHeadlinesStr}
-Polymarket: ${polymarketOdds}`,
+Polymarket: ${polymarketOdds}
+
+${assetGuidelines}`,
         },
       ];
 
@@ -3504,7 +3601,7 @@ export const FinancialAgentService = {
 
     if (candidates.length > 0) {
       const systemMsg =
-        'Ti si iskusan institucionalni swing analitičar sa 20 godina iskustva koji piše izveštaj kolegi traderu. Piši isključivo na srpskom jeziku. Tumači šta brojke znače u praksi i kako se uklapaju u širu sliku; izbegavaj sirova nabrajanja bez tumačenja, izbegavaj kontradikcije između režima i oscilatora, i uvek jasno upozori ako je odnos rizika i prinosa (R:R) sa trenutne cene marginalan (< 1:2.0).';
+        'Ti si iskusan institucionalni swing analitičar sa 20 godina iskustva koji piše izveštaj kolegi traderu. Piši isključivo na književnom srpskom jeziku (ekavica) koristeći standardnu berzansku terminologiju (akcije, podrška, otpor, ciljna cena, obim prometa; izbegavaj nepostojeće reči poput „delice“ ili „cilat“). Tumači šta brojke znače u praksi i kako se uklapaju u širu sliku; izbegavaj sirova nabrajanja bez tumačenja, izbegavaj kontradikcije između režima i oscilatora, i uvek jasno upozori ako je odnos rizika i prinosa (R:R) sa trenutne cene marginalan (manji od 1:2.0). Nikada ne procenjuj R:R odnose odokativno — koristi isključivo egzaktne vrednosti iz referentnih kvantitativnih oslonaca i precizno naglasi koji deo zone ulaza ispunjava kriterijum 1:2.0.';
       const userMsg = `Napiši detaljan finansijski izveštaj za sledeći instrument:
 
 **Instrument:** ${instrumentName} (${ticker}) — ${typeLabel}
@@ -3530,12 +3627,15 @@ ${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, Open Inter
 - Kvantitativni signal: ${quantAnchor.recommendation} (Stav: ${quantAnchor.stance}, Rizik: ${quantAnchor.risk_level})
 - 20D Podrška / Otpor: $${fmt(quantSetup.support_level)} / $${fmt(quantSetup.resistance_level)}
 - Referentna zona ulaza: $${fmt(quantSetup.entry_low)} – $${fmt(quantSetup.entry_high)}
-- Stop-Loss (1.5×ATR): $${fmt(quantSetup.stop_loss)} | Target 1 / Target 2: $${fmt(quantSetup.target_1)} / $${fmt(quantSetup.target_2)} | R:R sa trenutne cene: 1:${quantSetup.risk_reward}
+- Stop-Loss (1.5×ATR): $${fmt(quantSetup.stop_loss)} | Target 1 / Target 2: $${fmt(quantSetup.target_1)} / $${fmt(quantSetup.target_2)}${quantSetup.soft_invalidation ? ` | Meka invalidacija (MA/struktura): $${fmt(quantSetup.soft_invalidation)}` : ''}
+- R:R sa trenutne cene: 1:${quantSetup.risk_reward} | R:R sa ivica referentne zone ulaza: 1:${quantSetup.rr_entry_low ?? quantSetup.risk_reward} (donja ivica $${fmt(quantSetup.entry_low)}) – 1:${quantSetup.rr_entry_high ?? quantSetup.risk_reward} (gornja ivica $${fmt(quantSetup.entry_high)})
 - 7D ATR Statistički raspon: $${fmt(quantForecast.bear)} – $${fmt(quantForecast.bull)} (očekivano $${fmt(quantForecast.expected)}, konfluencija indikatora ${quantForecast.confidence}%)
 
 **Sentiment vesti:** ${newsResult.sentiment_category || 'NEUTRAL'}${newsResult.earnings_alert ? ` (EARNINGS / KATALIZATOR U VESTIMA: ${newsResult.earnings_headline || 'detektovan'})` : ''}
 **Relevantne vesti:** ${JSON.stringify(heads)}
 **Polymarket:** ${String(polyResult)}
+
+${getAssetClassPromptGuidelines(resolved.asset_type, ticker, resolved.asset_id)}
 
 Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove):
 0. **Izvršni rezime** (3–4 rečenice na vrhu — šta se dešava, zašto, i šta trader treba da uradi)

@@ -70,6 +70,9 @@ export interface SwingTradeSetup {
   target_1: number;
   target_2: number;
   risk_reward: number;
+  rr_entry_low?: number;
+  rr_entry_high?: number;
+  soft_invalidation?: number;
   atr14: number;
   atr_pct: number;
   support_level: number;
