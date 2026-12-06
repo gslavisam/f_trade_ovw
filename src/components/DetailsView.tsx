@@ -24,7 +24,13 @@ import type {
   PricePoint,
   TrackedSnapshot,
 } from '../types.ts';
-import { upsertLocalTracked } from '../utils/localPersistence.ts';
+import {
+  getCachedAssetDetails,
+  getCachedChartHistory,
+  saveCachedAssetDetails,
+  saveCachedChartHistory,
+  upsertLocalTracked,
+} from '../utils/localPersistence.ts';
 
 interface DetailsViewProps {
   asset: MarketAsset;
@@ -87,15 +93,27 @@ export function DetailsView({
   const [liveChange, setLiveChange] = useState<number>(asset.change_24h || 0);
 
   useEffect(() => {
-    setLivePrice(asset.current_price || 0);
-    setLiveChange(asset.change_24h || 0);
-  }, [assetId, asset.current_price, asset.change_24h]);
+    const cached = getCachedAssetDetails(assetId, assetType);
+    if (cached && cached.livePrice > 0) {
+      setLivePrice(cached.livePrice);
+      setLiveChange(cached.liveChange);
+    } else {
+      setLivePrice(asset.current_price || 0);
+      setLiveChange(asset.change_24h || 0);
+    }
+  }, [assetId, assetType, asset.current_price, asset.change_24h]);
 
   const currentPrice = livePrice || asset.current_price || 0;
   const change = liveChange;
   const isPositive = change >= 0;
 
   useEffect(() => {
+    const cachedPts = getCachedChartHistory(assetId, assetType, chartDays);
+    if (cachedPts && cachedPts.length > 0) {
+      setHistory(cachedPts);
+      setHistoryLoading(false);
+      return;
+    }
     let cancelled = false;
     setHistoryLoading(true);
     fetch(
@@ -105,7 +123,10 @@ export function DetailsView({
     )
       .then((r) => (r.ok ? r.json() : []))
       .then((pts) => {
-        if (!cancelled && Array.isArray(pts)) setHistory(pts);
+        if (!cancelled && Array.isArray(pts)) {
+          setHistory(pts);
+          saveCachedChartHistory(assetId, assetType, chartDays, pts);
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -117,29 +138,69 @@ export function DetailsView({
   }, [assetId, assetType, chartDays]);
 
   useEffect(() => {
+    const cached = getCachedAssetDetails(assetId, assetType);
+    if (cached?.telemetry && cached?.analysis) {
+      setTelemetry(cached.telemetry);
+      setAnalysis(cached.analysis);
+      if (cached.livePrice > 0) {
+        setLivePrice(cached.livePrice);
+        setLiveChange(cached.liveChange);
+      }
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     let cancelled = false;
     async function load() {
       setLoading(true);
       setError(null);
       setActiveSubTab('overview');
+      if (cached?.telemetry) {
+        setTelemetry(cached.telemetry);
+      } else {
+        setTelemetry(null);
+      }
+      setAnalysis(null);
+
       try {
+        const cachedHist30 = getCachedChartHistory(assetId, assetType, 30);
         const [histRes, telRes] = await Promise.all([
-          fetch(
-            `/api/asset/${encodeURIComponent(assetId)}/history?days=30&asset_type=${encodeURIComponent(
-              assetType
-            )}`
-          ),
-          fetch(
-            `/api/asset/${encodeURIComponent(assetId)}/telemetry?asset_type=${encodeURIComponent(
-              assetType
-            )}&name=${encodeURIComponent(asset.name)}&ticker=${encodeURIComponent(ticker)}`
-          ),
+          cachedHist30
+            ? Promise.resolve(null)
+            : fetch(
+                `/api/asset/${encodeURIComponent(assetId)}/history?days=30&asset_type=${encodeURIComponent(
+                  assetType
+                )}`
+              ),
+          cached?.telemetry
+            ? Promise.resolve(null)
+            : fetch(
+                `/api/asset/${encodeURIComponent(assetId)}/telemetry?asset_type=${encodeURIComponent(
+                  assetType
+                )}&name=${encodeURIComponent(asset.name)}&ticker=${encodeURIComponent(ticker)}`
+              ),
         ]);
 
-        let hist30: PricePoint[] = [];
-        if (histRes.ok) hist30 = (await histRes.json()) as PricePoint[];
-        if (!cancelled && telRes.ok) {
-          setTelemetry((await telRes.json()) as AssetTelemetry);
+        let hist30: PricePoint[] = cachedHist30 || [];
+        if (histRes && histRes.ok) {
+          hist30 = (await histRes.json()) as PricePoint[];
+          if (Array.isArray(hist30) && hist30.length > 0) {
+            saveCachedChartHistory(assetId, assetType, 30, hist30);
+          }
+        }
+
+        let nextTelemetry: AssetTelemetry | null = cached?.telemetry ?? null;
+        if (telRes && telRes.ok) {
+          nextTelemetry = (await telRes.json()) as AssetTelemetry;
+          if (!cancelled) {
+            setTelemetry(nextTelemetry);
+            saveCachedAssetDetails(assetId, assetType, {
+              telemetry: nextTelemetry,
+              livePrice: asset.current_price || 0,
+              liveChange: asset.change_24h || 0,
+            });
+          }
         }
 
         const aiRes = await fetch('/api/ai/analysis', {
@@ -149,8 +210,8 @@ export function DetailsView({
             asset_name: asset.name || 'Nepoznato',
             ticker,
             asset_type: assetType,
-            current_price: currentPrice,
-            change_24h: change,
+            current_price: asset.current_price || 0,
+            change_24h: asset.change_24h || 0,
             history: hist30,
           }),
         });
@@ -160,7 +221,14 @@ export function DetailsView({
           const errBody = await aiRes.json().catch(() => ({}));
           setError(errBody.detail || 'Analiza trenutno nije dostupna');
         } else {
-          setAnalysis((await aiRes.json()) as AIAnalysisResult);
+          const nextAnalysis = (await aiRes.json()) as AIAnalysisResult;
+          setAnalysis(nextAnalysis);
+          saveCachedAssetDetails(assetId, assetType, {
+            telemetry: nextTelemetry,
+            analysis: nextAnalysis,
+            livePrice: asset.current_price || 0,
+            liveChange: asset.change_24h || 0,
+          });
         }
       } catch (err) {
         if (!cancelled) {
@@ -174,7 +242,7 @@ export function DetailsView({
     return () => {
       cancelled = true;
     };
-  }, [assetId, asset.name, assetType, ticker, asset.current_price, asset.change_24h]);
+  }, [assetId, asset.name, assetType, ticker]);
 
   async function handleForceRefresh() {
     if (refreshing) return;
@@ -188,11 +256,13 @@ export function DetailsView({
             assetType
           )}&force=1`
         ),
-        fetch(
-          `/api/asset/${encodeURIComponent(assetId)}/history?days=30&asset_type=${encodeURIComponent(
-            assetType
-          )}&force=1`
-        ),
+        chartDays === 30
+          ? Promise.resolve(null)
+          : fetch(
+              `/api/asset/${encodeURIComponent(assetId)}/history?days=30&asset_type=${encodeURIComponent(
+                assetType
+              )}&force=1`
+            ),
         fetch(
           `/api/asset/${encodeURIComponent(assetId)}/telemetry?asset_type=${encodeURIComponent(
             assetType
@@ -213,16 +283,26 @@ export function DetailsView({
           setLiveChange(det.change_24h);
         }
       }
+      let freshChartPts: PricePoint[] = [];
       if (chartRes.ok) {
         const pts = (await chartRes.json()) as PricePoint[];
-        if (Array.isArray(pts)) setHistory(pts);
+        if (Array.isArray(pts)) {
+          freshChartPts = pts;
+          setHistory(pts);
+          saveCachedChartHistory(assetId, assetType, chartDays, pts);
+        }
       }
-      let hist30: PricePoint[] = [];
-      if (hist30Res.ok) {
+      let hist30: PricePoint[] = chartDays === 30 ? freshChartPts : [];
+      if (hist30Res && hist30Res.ok) {
         hist30 = (await hist30Res.json()) as PricePoint[];
+        if (Array.isArray(hist30)) {
+          saveCachedChartHistory(assetId, assetType, 30, hist30);
+        }
       }
+      let freshTelemetry: AssetTelemetry | null = telemetry;
       if (telRes.ok) {
-        setTelemetry((await telRes.json()) as AssetTelemetry);
+        freshTelemetry = (await telRes.json()) as AssetTelemetry;
+        setTelemetry(freshTelemetry);
       }
 
       const aiRes = await fetch('/api/ai/analysis', {
@@ -239,7 +319,14 @@ export function DetailsView({
         }),
       });
       if (aiRes.ok) {
-        setAnalysis((await aiRes.json()) as AIAnalysisResult);
+        const freshAnalysis = (await aiRes.json()) as AIAnalysisResult;
+        setAnalysis(freshAnalysis);
+        saveCachedAssetDetails(assetId, assetType, {
+          telemetry: freshTelemetry,
+          analysis: freshAnalysis,
+          livePrice: freshPrice,
+          liveChange: freshChange,
+        });
         onShowToast(`${ticker} osvežen sa živim podacima!`);
       } else {
         const errBody = await aiRes.json().catch(() => ({}));
@@ -491,7 +578,7 @@ export function DetailsView({
             type="button"
             disabled={refreshing || loading}
             onClick={() => void handleForceRefresh()}
-            title="Prisilno osveži živu cenu, indikatore, vesti i AI swing analizu"
+            title="Prisilno osveži živu cenu, indikatore, vesti i AI swing analizu (keš važi 7 min)"
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-blue-400' : ''}`} />

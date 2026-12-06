@@ -176,3 +176,5 @@ Radi zaštite od rate-limit ograničenja javnih API-ja i brzog odziva korisničk
 | `poly_struct_v2_{type}_{asset}_{ticker}` | 3h | Filtrirane Polymarket opklade |
 | `news_v6_{type}_{ticker}` | 4h | Agregirani, deduplirani i težinski ocenjeni RSS naslovi |
 | `PriceHistoryCacheService` | 12h | Istorijske serije cena (`7`, `30`, `90`, `200` dana) |
+
+Na klijentskoj strani (`src/utils/localPersistence.ts`), `DetailsView` dodatno drži **7-minutni keš** (memorija + `sessionStorage`) za već otvorene instrumente (grafikon, telemetrija, vesti i AI swing analiza), tako da povratak na instrument bude trenutan, dok dugme **Osveži sveže** zaobilazi oba keša i upisuje sveže podatke.

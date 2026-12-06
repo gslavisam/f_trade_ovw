@@ -1,8 +1,176 @@
-import type { FullReport, TrackedSnapshot } from '../types.ts';
+import type {
+  AIAnalysisResult,
+  AssetTelemetry,
+  FullReport,
+  PricePoint,
+  TrackedSnapshot,
+} from '../types.ts';
 
 const TRACKER_KEY = 'mp_tracked_snapshots_v1';
 const WATCHLIST_KEY = 'mp_watchlist_v1';
 const REPORTS_KEY = 'mp_reports_v1';
+const DETAILS_CACHE_KEY = 'mp_details_cache_v1';
+const CHART_CACHE_KEY = 'mp_chart_cache_v1';
+
+export const CLIENT_DETAILS_TTL_MS = 7 * 60 * 1000;
+
+export interface CachedAssetDetails {
+  telemetry: AssetTelemetry | null;
+  analysis: AIAnalysisResult | null;
+  livePrice: number;
+  liveChange: number;
+  cachedAt: number;
+  expiresAt: number;
+}
+
+interface CachedChartSeries {
+  points: PricePoint[];
+  cachedAt: number;
+  expiresAt: number;
+}
+
+const memoryDetailsCache = new Map<string, CachedAssetDetails>();
+const memoryChartCache = new Map<string, CachedChartSeries>();
+
+function detailsKey(assetId: string, assetType: string): string {
+  return `${assetType.toLowerCase()}::${assetId.toLowerCase()}`;
+}
+
+function chartKey(assetId: string, assetType: string, days: number): string {
+  return `${assetType.toLowerCase()}::${assetId.toLowerCase()}::${days}`;
+}
+
+function readSessionMap<T extends { expiresAt: number }>(storageKey: string): Record<string, T> {
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const now = Date.now();
+    const out: Record<string, T> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, T>)) {
+      if (v && typeof v === 'object' && typeof v.expiresAt === 'number' && v.expiresAt > now) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionMap<T extends { cachedAt: number; expiresAt: number }>(
+  storageKey: string,
+  entries: Record<string, T>,
+  maxItems: number
+): void {
+  try {
+    const now = Date.now();
+    const valid = Object.entries(entries)
+      .filter(([, v]) => v && v.expiresAt > now)
+      .sort((a, b) => b[1].cachedAt - a[1].cachedAt)
+      .slice(0, maxItems);
+    window.sessionStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(valid)));
+  } catch {
+    // ignore storage quota errors; in-memory Map still works
+  }
+}
+
+export function getCachedAssetDetails(assetId: string, assetType: string): CachedAssetDetails | null {
+  const key = detailsKey(assetId, assetType);
+  const now = Date.now();
+  const mem = memoryDetailsCache.get(key);
+  if (mem && mem.expiresAt > now) {
+    return mem;
+  }
+  if (mem) {
+    memoryDetailsCache.delete(key);
+  }
+  const stored = readSessionMap<CachedAssetDetails>(DETAILS_CACHE_KEY);
+  const hit = stored[key];
+  if (hit && hit.expiresAt > now) {
+    memoryDetailsCache.set(key, hit);
+    return hit;
+  }
+  return null;
+}
+
+export function saveCachedAssetDetails(
+  assetId: string,
+  assetType: string,
+  data: {
+    telemetry?: AssetTelemetry | null;
+    analysis?: AIAnalysisResult | null;
+    livePrice?: number;
+    liveChange?: number;
+  }
+): CachedAssetDetails {
+  const key = detailsKey(assetId, assetType);
+  const now = Date.now();
+  const prev = getCachedAssetDetails(assetId, assetType);
+  const entry: CachedAssetDetails = {
+    telemetry: data.telemetry !== undefined ? data.telemetry : prev?.telemetry ?? null,
+    analysis: data.analysis !== undefined ? data.analysis : prev?.analysis ?? null,
+    livePrice:
+      typeof data.livePrice === 'number' && data.livePrice > 0
+        ? data.livePrice
+        : prev?.livePrice ?? 0,
+    liveChange:
+      typeof data.liveChange === 'number'
+        ? data.liveChange
+        : prev?.liveChange ?? 0,
+    cachedAt: now,
+    expiresAt: now + CLIENT_DETAILS_TTL_MS,
+  };
+  memoryDetailsCache.set(key, entry);
+  const stored = readSessionMap<CachedAssetDetails>(DETAILS_CACHE_KEY);
+  stored[key] = entry;
+  writeSessionMap(DETAILS_CACHE_KEY, stored, 16);
+  return entry;
+}
+
+export function getCachedChartHistory(
+  assetId: string,
+  assetType: string,
+  days: number
+): PricePoint[] | null {
+  const key = chartKey(assetId, assetType, days);
+  const now = Date.now();
+  const mem = memoryChartCache.get(key);
+  if (mem && mem.expiresAt > now) {
+    return mem.points;
+  }
+  if (mem) {
+    memoryChartCache.delete(key);
+  }
+  const stored = readSessionMap<CachedChartSeries>(CHART_CACHE_KEY);
+  const hit = stored[key];
+  if (hit && hit.expiresAt > now && Array.isArray(hit.points)) {
+    memoryChartCache.set(key, hit);
+    return hit.points;
+  }
+  return null;
+}
+
+export function saveCachedChartHistory(
+  assetId: string,
+  assetType: string,
+  days: number,
+  points: PricePoint[]
+): void {
+  if (!Array.isArray(points) || points.length === 0) return;
+  const key = chartKey(assetId, assetType, days);
+  const now = Date.now();
+  const entry: CachedChartSeries = {
+    points,
+    cachedAt: now,
+    expiresAt: now + CLIENT_DETAILS_TTL_MS,
+  };
+  memoryChartCache.set(key, entry);
+  const stored = readSessionMap<CachedChartSeries>(CHART_CACHE_KEY);
+  stored[key] = entry;
+  writeSessionMap(CHART_CACHE_KEY, stored, 32);
+}
 
 export interface StoredWatchlistEntry {
   asset_id: string;
