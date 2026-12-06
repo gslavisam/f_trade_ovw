@@ -7,7 +7,7 @@ Sve rute su definisane u `server/apiApp.ts` i dostupne pod prefiksom `/api` (lok
 ## 1. Sistem & Zdravlje
 
 ### `GET /api/health`
-Vraća operativni status API-ja i informacije o aktivnom SQLite skladištu.
+Vraća operativni status API-ja i informacije o aktivnom SQLite skladištu (`persistent: true` lokalno, `false` na ephemeralnom Vercel `/tmp` skladištu).
 
 **Primer odgovora:**
 ```json
@@ -24,16 +24,31 @@ Vraća operativni status API-ja i informacije o aktivnom SQLite skladištu.
 
 ---
 
-## 2. Tržište & Instrumenti
+## 2. Tržište, Discovery, Watchlist & Instrumenti
 
 ### `GET /api/market/global?asset_type=crypto`
 Vraća 4 globalne KPI kartice prilagođene klasi imovine (`crypto | stock | index | commodity`). Keširano 60s.
 
 ### `GET /api/market/top?asset_type=crypto&limit=10`
-Vraća rangiranu listu top instrumenata za zadatu klasu (`crypto` sa CoinGecko/Binance, ostale klase sa Yahoo Finance). Keširano 60s.
+Vraća rangiranu listu top instrumenata za zadatu klasu (`crypto` sa CoinGecko/Binance, ostale klase sa Yahoo Finance), objedinjenu sa korisnički dodatim instrumentima iz `watchlist_instruments` (`is_custom: true`). Keširano 60s.
 
-### `GET /api/asset/search?q=NVDA`
-Objedinjena pretraga instrumenata preko predefinisanih alijasa, Yahoo Finance pretrage (akcije/indeksi/robe) i CoinGecko pretrage (kripto). Keširano 120s.
+### `GET /api/market/discover?asset_type=crypto&mode=trending`
+Otkrivanje tržišnih prilika za `InstrumentPickerModal`. Podržani režimi (`mode`): `trending`, `most_traded` i `movers`. Keširano 120s.
+
+### `GET /api/watchlist?asset_type=stock`
+Vraća korisnički dodate instrumente (opciono filtrirane po `asset_type`).
+
+### `POST /api/watchlist`
+Dodaje prilagođeni instrument u `watchlist_instruments` tabelu (`asset_id`, `asset_name`, `ticker`, `asset_type`, `icon`).
+
+### `POST /api/watchlist/sync`
+Sinhronizuje listu instrumenata iz klijentskog `localStorage` kada server radi u ephemeralnom serverless režimu (`!storage.persistent`).
+
+### `DELETE /api/watchlist?asset_id=AMD&asset_type=stock`
+Uklanja instrument sa korisničke liste praćenja (parametre prima kroz query string ili request body).
+
+### `GET /api/asset/search?q=NVDA&asset_type=stock`
+Objedinjena pretraga instrumenata preko predefinisanih alijasa, Yahoo Finance pretrage (akcije/indeksi/robe) i CoinGecko pretrage (kripto), sa opcionim filterom `asset_type`. Keširano 120s.
 
 ### `GET /api/asset/:assetId?asset_type=crypto`
 Detalji pojedinačnog instrumenta (trenutna cena, 24h promena, volumen, market cap, ikona).
@@ -49,7 +64,7 @@ Centralna telemetrijska ruta za `DetailsView` i `ExplorePanel`. Paralelno prikup
 ## 3. AI Analiza & Kontekstualni Chat
 
 ### `POST /api/ai/analysis`
-Izvršava swing sintezu (LLM ili kvantitativni fallback), povezuje 200D indikatore, `trade_setup`, `l2_zones`, `futures`, `relative_strength` i usklađenu 7D prognozu. Keširano 420s po bucket-u cene.
+Izvršava swing sintezu (LLM sa smernicama po klasi imovine ili kvantitativni fallback), povezuje 200D indikatore, `trade_setup` (uključujući `rr_entry_low`, `rr_entry_high` i `soft_invalidation`), `l2_zones`, `futures`, `relative_strength` i usklađenu 7D prognozu. Keširano 420s po bucket-u cene.
 
 **Request Body:**
 ```json
@@ -98,7 +113,10 @@ Izvršava swing sintezu (LLM ili kvantitativni fallback), povezuje 200D indikato
     "stop_loss": 138.10,
     "target_1": 156.50,
     "target_2": 163.10,
-    "risk_reward": 1.6,
+    "risk_reward": 1.59,
+    "rr_entry_low": 2.35,
+    "rr_entry_high": 1.36,
+    "soft_invalidation": 142.10,
     "atr14": 4.71,
     "atr_pct": 3.24,
     "support_level": 137.40,
@@ -137,8 +155,11 @@ Kontekstualni AI kopilot za panel **Istražite**.
 ### `GET /api/tracker`
 Vraća listu sirovih sačuvanih snapshot-a iz SQLite baze.
 
-### `GET /api/tracker/live`
-Paralelno dohvata žive cene za sve praćene pozicije, računa `% P&L`, usmereni prinos, status (`TARGET_HIT`, `STOP_HIT`, `ON_TRACK`, `OFF_TRACK`), zbirni `win_rate_pct`, `avg_return_pct` i `storage` info.
+### `POST /api/tracker/sync`
+Vraća i po potrebi obnavlja snapshot-e iz klijentskog `localStorage` kada backend nije perzistentan.
+
+### `GET /api/tracker/live` i `POST /api/tracker/live`
+Paralelno dohvata žive cene za sve praćene pozicije, računa `% P&L`, usmereni prinos, status (`TARGET_HIT`, `STOP_HIT`, `ON_TRACK`, `OFF_TRACK`), zbirni `win_rate_pct`, `avg_return_pct` i `storage` info. `POST` varijanta podržava opciono obnavljanje snapshot-a iz tela zahteva i `force: true` za zaobilaženje 60s keša žive cene.
 
 ### `POST /api/tracker`
 Dodaje novu swing poziciju u SQLite bazu (odbija duplikate za isti `asset_id` sa statusom `400`).
@@ -162,7 +183,7 @@ Dodaje novu swing poziciju u SQLite bazu (odbija duplikate za isti `asset_id` sa
 }
 ```
 
-### `DELETE /api/tracker/:snapshotId`
+### `DELETE /api/tracker/:snapshotId?asset_id=...`
 Briše praćenu poziciju iz SQLite baze.
 
 ---
@@ -170,7 +191,7 @@ Briše praćenu poziciju iz SQLite baze.
 ## 5. Finansijski Izveštaji (`analysis_reports` u SQLite)
 
 ### `POST /api/analysis/run`
-Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L2/Futures, vesti, Polymarket, LLM sa auto-nastavkom ili kvantitativni fallback) i opcionalno čuva izveštaj u bazu (`save: true`). Keširano 15 min po tikeru.
+Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L2/Futures, vesti, Polymarket, dinamičke smernice po klasi imovine, LLM sa auto-nastavkom i `isCompleteReport` validacijom ili kvantitativni fallback) i opcionalno čuva izveštaj u bazu (`save: true`). Keširano 15 min po tikeru.
 
 **Request Body:**
 ```json
@@ -185,8 +206,11 @@ Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L
 ### `GET /api/analysis`
 Lista svih sačuvanih izveštaja (sa `preview` odsečkom od 200 karaktera).
 
+### `POST /api/analysis/sync`
+Sinhronizuje sačuvane izveštaje iz klijentskog `localStorage` na ephemeralnim serverless instancama.
+
 ### `GET /api/analysis/:reportId`
 Vraća kompletan Markdown tekst za izabrani izveštaj.
 
-### `DELETE /api/analysis/:reportId`
+### `DELETE /api/analysis/:reportId?ticker=...&created_at=...`
 Briše izveštaj iz SQLite baze.
