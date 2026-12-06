@@ -1,6 +1,13 @@
+import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import OpenAI from 'openai';
 import { marketCache } from './cacheManager.ts';
 import { AssetIndicatorCacheService, type PriceHistoryPoint } from './store.ts';
+
+const __extFilename = fileURLToPath(import.meta.url);
+const __extDirname = path.dirname(__extFilename);
+dotenv.config({ path: path.resolve(__extDirname, '../.env') });
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -116,32 +123,34 @@ function getProviderCandidates(): ProviderCandidate[] {
       )
     : orDefaultModels;
 
+  const clientOpts = { maxRetries: 0, timeout: 35000 };
+
   const map: Record<string, ProviderCandidate | null> = {
     openrouter: orKey
       ? {
           provider: 'openrouter',
-          client: new OpenAI({ apiKey: orKey, baseURL: 'https://openrouter.ai/api/v1' }),
+          client: new OpenAI({ ...clientOpts, apiKey: orKey, baseURL: 'https://openrouter.ai/api/v1' }),
           models: orModels,
         }
       : null,
     groq: gqKey
       ? {
           provider: 'groq',
-          client: new OpenAI({ apiKey: gqKey, baseURL: 'https://api.groq.com/openai/v1' }),
+          client: new OpenAI({ ...clientOpts, apiKey: gqKey, baseURL: 'https://api.groq.com/openai/v1' }),
           models: [process.env.GROQ_MODEL || 'groq/compound'],
         }
       : null,
     openai: oaKey
       ? {
           provider: 'openai',
-          client: new OpenAI({ apiKey: oaKey }),
+          client: new OpenAI({ ...clientOpts, apiKey: oaKey }),
           models: ['gpt-4o-mini'],
         }
       : null,
     zai: zaiKey
       ? {
           provider: 'zai',
-          client: new OpenAI({ apiKey: zaiKey, baseURL: 'https://api.z.ai/api/paas/v4/' }),
+          client: new OpenAI({ ...clientOpts, apiKey: zaiKey, baseURL: 'https://api.z.ai/api/paas/v4/' }),
           models: ['glm-4-flash'],
         }
       : null,
@@ -149,6 +158,7 @@ function getProviderCandidates(): ProviderCandidate[] {
       ? {
           provider: 'gemini',
           client: new OpenAI({
+            ...clientOpts,
             apiKey: geminiKey,
             baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/',
           }),
@@ -159,7 +169,7 @@ function getProviderCandidates(): ProviderCandidate[] {
       active === 'lmstudio' || lmBase
         ? {
             provider: 'lmstudio',
-            client: new OpenAI({ apiKey: lmKey, baseURL: lmBase || 'http://127.0.0.1:1234/v1' }),
+            client: new OpenAI({ ...clientOpts, apiKey: lmKey, baseURL: lmBase || 'http://127.0.0.1:1234/v1' }),
             models: [lmModel],
           }
         : null,
@@ -874,7 +884,56 @@ function buildQuantitativeReport(params: {
       ? cleanPoly
       : 'Nema aktivnih relevantnih Polymarket tržišta za ovaj instrument.';
 
-  // Build Executive Summary (3 concise sentences)
+  // Section-level bold summaries (Sections 1, 2, 3) & Final Conclusion (Section 5)
+  const techMomentumPhrase =
+    macd !== null && macdHist !== null
+      ? macd > 0 && macdHist > 0
+        ? 'MACD i pozitivan histogram potvrđuju aktivan uzlazni zamah'
+        : macd > 0 && macdHist <= 0
+          ? 'negativan MACD histogram upozorava na kratkoročno hlađenje unutar uzlaznog trenda'
+          : macd < 0 && macdHist > 0
+            ? 'iako je MACD negativan, pozitivan histogram nagoveštava usporavanje pada'
+            : 'negativan MACD i histogram potvrđuju kontrolu prodavaca'
+      : 'indikatori momentuma su u neutralnoj fazi';
+
+  const techSectionSummary = `**Rezime tehničke slike:** ${instrumentName} se nalazi u režimu **${regimeShort}** (${shortTermLabel}), ali ${techMomentumPhrase}, dok ATR od ${fmtOsc(atrPct, 2)}% drži dnevnu volatilnost ${atrPct !== null && atrPct >= 2.8 ? 'povišenom' : 'pod kontrolom'}.`;
+
+  const newsCatUpper = (news.sentiment_category || 'NEUTRAL').toUpperCase();
+  const rsPhrase = relativeStrength
+    ? relativeStrength.status === 'OUTPERFORM'
+      ? `30D snaga nadmašuje ${relativeStrength.benchmark} (+${relativeStrength.spread_pct}%)`
+      : relativeStrength.status === 'UNDERPERFORM'
+        ? `30D učinak zaostaje za ${relativeStrength.benchmark} (${relativeStrength.spread_pct}%)`
+        : `30D učinak prati ${relativeStrength.benchmark} (${relativeStrength.spread_pct >= 0 ? '+' : ''}${relativeStrength.spread_pct}%)`
+    : 'bez izrazitog 30D odstupanja od benchmarka';
+
+  let fundRelation = 'daje mešovitu i neutralnu potvrdu tehničkoj slici';
+  if (trendRegime === 'UPTREND') {
+    if (newsCatUpper === 'NEGATIVE' || obvTrend === 'DISTRIBUCIJA' || relativeStrength?.status === 'UNDERPERFORM') {
+      fundRelation = 'delimično **protivreči** tehničkom UPTREND-u i zahteva potvrdu kupaca pre ulaska';
+    } else if (newsCatUpper === 'POSITIVE' || obvTrend === 'AKUMULACIJA' || relativeStrength?.status === 'OUTPERFORM') {
+      fundRelation = '**potvrđuje** tehnički UPTREND stabilnim tokom kapitala i interesovanjem kupaca';
+    }
+  } else if (trendRegime === 'DOWNTREND') {
+    if (newsCatUpper === 'NEGATIVE' || obvTrend === 'DISTRIBUCIJA' || relativeStrength?.status === 'UNDERPERFORM') {
+      fundRelation = '**potvrđuje** tehničku slabost jer nema institucionalne akumulacije niti pozitivnog katalizatora';
+    } else if (newsCatUpper === 'POSITIVE' || obvTrend === 'AKUMULACIJA') {
+      fundRelation = 'delimično **protivreči** silaznom trendu i stvara prostor za tehnički odbitak ako podrška izdrži';
+    }
+  } else if (newsCatUpper === 'NEGATIVE' || obvTrend === 'DISTRIBUCIJA') {
+    fundRelation = 'naginje defanzivi i usporava eventualni proboj iz bočnog opsega';
+  } else if (newsCatUpper === 'POSITIVE' || obvTrend === 'AKUMULACIJA') {
+    fundRelation = 'blago podržava pokušaj stabilizacije iznad ključne podrške';
+  }
+
+  const fundSectionSummary = `**Rezime fundamentalnog konteksta:** Uz ${newsCatUpper} sentiment vesti, OBV ${obvTrend} (RVOL ${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'}) i činjenicu da ${rsPhrase}, šira slika ${fundRelation}.`;
+
+  const swingSectionSummary =
+    recommendation === 'HOLD' && pbLow < setup.entry_low
+      ? `**Rezime swing plana:** Sa trenutne cene R:R je marginalan (1:${setup.risk_reward}), pa je disciplinovan plan čekanje pullbacka u zonu ${fmtDollar(pbLow)}–${fmtDollar(pbHigh)} ili breakout potvrde iznad ${fmtDollar(setup.resistance_level)} ka Target 1 (${fmtDollar(setup.target_1)}) i Target 2 (${fmtDollar(setup.target_2)}), uz Stop-Loss na ${fmtDollar(setup.stop_loss)}.`
+      : `**Rezime swing plana:** Ključni opseg odluke je ${fmtDollar(setup.support_level)} – ${fmtDollar(setup.resistance_level)}, sa preferiranom zonom ${entryZoneDisplay}, ciljevima ${fmtDollar(setup.target_1)} / ${fmtDollar(setup.target_2)}, Stop-Loss-om na ${fmtDollar(setup.stop_loss)} i odnosom R:R 1:${setup.risk_reward}.`;
+
+  // Executive Summary (3–4 sentences: what is happening, why, and what trader should do)
   const execS1 = `${instrumentName} (${ticker}) se trguje na **${fmtDollar(price)}** (${change >= 0 ? '+' : ''}${change.toFixed(2)}%) u okviru režima **${regimeShort}**${relativeStrength ? `, uz 30D relativnu snagu od ${relativeStrength.spread_pct >= 0 ? '+' : ''}${relativeStrength.spread_pct}% u odnosu na ${relativeStrength.benchmark}` : ''}.`;
   const execS2 =
     macd !== null && macd < 0 && macdHist !== null && macdHist > 0
@@ -887,12 +946,29 @@ function buildQuantitativeReport(params: {
       ? `${fmtDollar(setup.support_level)} (podrška) – ${fmtDollar(setup.resistance_level)} (breakout otpor)`
       : `${fmtDollar(setup.support_level)} – ${fmtDollar(setup.entry_high)}`;
   const execS3 = `Kvantitativni model daje preporuku **${recommendation}** (rizik **${riskLevel}**), pri čemu je ključna zona odluke **${keyDecisionRange}**.`;
+  const execS4 =
+    recommendation === 'BUY'
+      ? `Trader može tražiti kontrolisani ulaz u zoni ${fmtDollar(setup.entry_low)}–${fmtDollar(setup.entry_high)} uz Stop-Loss na ${fmtDollar(setup.stop_loss)} i cilj ${fmtDollar(setup.target_1)}.`
+      : recommendation === 'SELL'
+        ? `Trader treba da izbegava nove long pozicije i zaštiti kapital dok se cena ne stabilizuje iznad ${fmtDollar(setup.stop_loss)}.`
+        : `Trader ne treba da juri cenu u sredini opsega, već da sačeka pullback ka ${fmtDollar(pbLow)}–${fmtDollar(pbHigh)} ili potvrđen breakout iznad ${fmtDollar(setup.resistance_level)}.`;
+
+  // Final Conclusion (Section 5 — 3–4 crisp sentences unifying all sections)
+  const conclusionS1 = `Tehnički gledano, ${ticker} je u režimu **${regimeShort}** (${fmtDollar(price)}), gde cena ${sma20 !== null && price >= sma20 ? `drži kratkoročnu SMA_20 podršku (${fmtDollar(sma20)})` : `ostaje pod pritiskom ispod SMA_20 (${fmtDollar(sma20)})`} uz RSI ${fmtOsc(rsi)} i dnevni ATR od ${fmtOsc(atrPct, 2)}%.`;
+  const conclusionS2 = `Fundamentalni i volumenski kontekst (${newsCatUpper} vesti, OBV ${obvTrend}, RVOL ${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'}) ${fundRelation}.`;
+  const conclusionS3 = `Swing prognoza za narednih 3–14 dana projektuje referentni opseg ${fmtDollar(forecast.bear)} – ${fmtDollar(forecast.bull)} prema Target 1 na ${fmtDollar(setup.target_1)}, uz R:R sa trenutne cene od 1:${setup.risk_reward}.`;
+  const conclusionS4 =
+    recommendation === 'BUY'
+      ? `Preporuka je **BUY** (${riskLevel} rizik): fokus je na održavanju iznad ${fmtDollar(setup.entry_low)} uz strogi Stop-Loss na ${fmtDollar(setup.stop_loss)} i ograničenje rizika kapitala prema ATR volatilnosti.`
+      : recommendation === 'SELL'
+        ? `Preporuka je **SELL** (${riskLevel} rizik): prioritet je defanziva ili smanjenje izloženosti dok se ne vrati kontrola kupaca iznad ${fmtDollar(setup.stop_loss)}.`
+        : `Zbog toga je najrazumnija odluka **HOLD** (${riskLevel} rizik): sačuvajte kapital dok cena ne pruži bolji ulaz na pullbacku (${fmtDollar(pbLow)}–${fmtDollar(pbHigh)}) ili ne potvrdi snagu zatvaranjem iznad ${fmtDollar(setup.resistance_level)} uz pojačan volumen.`;
 
   return `# Finansijski Izveštaj: ${instrumentName} (${ticker})
 
 **Datum analize:** ${today} | **Tip:** ${assetType.toUpperCase()} | **Trenutna cena:** ${fmtDollar(price)} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)
 
-> **Izvršni rezime:** ${execS1} ${execS2} ${execS3}
+> **Izvršni rezime:** ${execS1} ${execS2} ${execS3} ${execS4}
 
 ---
 
@@ -910,6 +986,8 @@ function buildQuantitativeReport(params: {
 **Šta govore indikatori (Tumačenje):**
 ${techInsights.join(' ')}
 
+${techSectionSummary}
+
 ## 2. Fundamentalni kontekst, Likvidnost i Benchmark
 ${rsLine}
 ${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${liquidityLine}
@@ -922,6 +1000,8 @@ ${contextInsights.length > 0 ? contextInsights.join(' ') : 'Tržišni tok je tre
 **Izdvojeni naslovi:**
 ${headsBlock}
 
+${fundSectionSummary}
+
 ## 3. Swing Prognoza (3–14 dana)
 - **Tip postavke:** ${setupType}
 - **Podrška / Otpor (20D):** ${fmtDollar(setup.support_level)} / ${fmtDollar(setup.resistance_level)}
@@ -933,10 +1013,15 @@ ${rrQualityNote ? `- **Ocena R:R kvaliteta:** ${rrQualityNote}\n` : ''}${floorCe
 - **Alternativni scenario:** ${altScenario}
 - **Invalidacija:** ${invalidationRule}
 
+${swingSectionSummary}
+
 ## 4. Preporuka i nivo rizika
 - **Kvantitativni signal:** **${recommendation}** (Stav: ${stance}) — ${recReason}
 - **Nivo rizika:** **${riskLevel}** (${riskReason})
-- **Pravilo upravljanja pozicijom:** ${sizingRule}`;
+- **Pravilo upravljanja pozicijom:** ${sizingRule}
+
+## 5. Konačni zaključak
+${conclusionS1} ${conclusionS2} ${conclusionS3} ${conclusionS4}`;
 }
 
 const BINANCE_COIN_MAP: Record<string, { symbol: string; name: string; ticker: string }> = {
@@ -3059,7 +3144,7 @@ Polymarket: ${polymarketOdds}`,
           try {
             const resp = await cand.client.chat.completions.create({
               model: activeModel,
-              max_tokens: 4096,
+              max_tokens: 6144,
               messages,
               temperature: 0.2,
             });
@@ -3361,6 +3446,7 @@ export const FinancialAgentService = {
         headlines: [] as RssHeadlineItem[],
         sentiment_category: 'NEUTRAL',
         earnings_alert: false,
+        earnings_headline: undefined as string | undefined,
       })),
       PolymarketProvider.getMarketOdds(instrumentName, resolved.asset_type, ticker).catch(() => 'Nema podataka.'),
       resolved.asset_type === 'crypto' ? AIServiceProvider.getOrderBookZones(ticker) : Promise.resolve(null),
@@ -3374,6 +3460,31 @@ export const FinancialAgentService = {
     const change = marketData.change_percent || 0;
     const series = marketData.price_series || [];
     const regime = deriveMarketRegimeContext(price, ind);
+    const quantAnchor = buildQuantitativeAnalysis({
+      assetName: instrumentName,
+      ticker,
+      assetType: normalized,
+      price,
+      change24h: change,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: {
+        overall_sentiment: newsResult.overall_sentiment ?? 0.5,
+        sentiment_category: newsResult.sentiment_category || 'NEUTRAL',
+        headlines: newsResult.headlines || [],
+        earnings_alert: newsResult.earnings_alert,
+        earnings_headline: newsResult.earnings_headline,
+      },
+      orderBookZones: l2Zones,
+      futures,
+      relativeStrength,
+      premiumNews: [],
+    });
+    const quantSetup = quantAnchor.trade_setup as SwingTradeSetup;
+    const quantForecast = quantAnchor.forecast as { expected: number; bull: number; bear: number; confidence: number };
+    const latestDollarVol = typeof ind.Latest_Dollar_Vol === 'number' ? ind.Latest_Dollar_Vol : null;
     const heads = (newsResult.headlines || []).slice(0, 4).map((h) => h.text || '');
     const now = new Date();
     const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
@@ -3393,7 +3504,7 @@ export const FinancialAgentService = {
 
     if (candidates.length > 0) {
       const systemMsg =
-        'Ti si ekspertski finansijski analitičar sa 20 godina iskustva. Piši izveštaje isključivo na srpskom jeziku. Pružaj konkretne, podacima potkrepljene analize sa jasnim zaključcima, okidačima za ulaz i uslovima invalidacije.';
+        'Ti si iskusan institucionalni swing analitičar sa 20 godina iskustva koji piše izveštaj kolegi traderu. Piši isključivo na srpskom jeziku. Tumači šta brojke znače u praksi i kako se uklapaju u širu sliku; izbegavaj sirova nabrajanja bez tumačenja, izbegavaj kontradikcije između režima i oscilatora, i uvek jasno upozori ako je odnos rizika i prinosa (R:R) sa trenutne cene marginalan (< 1:2.0).';
       const userMsg = `Napiši detaljan finansijski izveštaj za sledeći instrument:
 
 **Instrument:** ${instrumentName} (${ticker}) — ${typeLabel}
@@ -3406,27 +3517,46 @@ export const FinancialAgentService = {
 - Trend Režim: ${regime.trend_regime}
 - SMA_20 / SMA_50 / SMA_200: ${fmt(ind.SMA_20)} / ${fmt(ind.SMA_50)} / ${fmt(ind.SMA_200)}
 - 52W High / Low: ${fmt(ind.High_52W)} / ${fmt(ind.Low_52W)} (pozicija u opsegu: ${ind.Pos_52W_pct ?? 'N/A'}%)
-- RVOL: ${regime.rvol ?? 'N/A'}x | OBV (10D): ${regime.obv_trend}
+- Dnevni promet: ${latestDollarVol ? formatCompactUsd(latestDollarVol) : 'N/A'} | RVOL: ${regime.rvol ?? 'N/A'}x | OBV (10D): ${regime.obv_trend}
 - ATR_14: ${fmt(ind.ATR_14)} (${typeof ind.ATR_pct === 'number' ? ind.ATR_pct.toFixed(2) : 'N/A'}%) | RSI_14: ${typeof ind.RSI_14 === 'number' ? ind.RSI_14.toFixed(1) : 'N/A'}
 - MACD: ${fmt(ind.MACD)} | Signal: ${fmt(ind.MACD_signal)} | Histogram: ${fmt(ind.MACD_histogram)}
 - Bollinger: Gornja ${fmt(ind.BB_upper)} | Srednja ${fmt(ind.BB_middle)} | Donja ${fmt(ind.BB_lower)}
 - Stochastic K/D: ${typeof ind.Stochastic_K === 'number' ? ind.Stochastic_K.toFixed(1) : 'N/A'} / ${typeof ind.Stochastic_D === 'number' ? ind.Stochastic_D.toFixed(1) : 'N/A'} | Williams %R: ${typeof ind.Williams_R === 'number' ? ind.Williams_R.toFixed(1) : 'N/A'}
-${relativeStrength ? `- Relativna snaga (30D): ${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d}% (${relativeStrength.status})` : ''}
+${relativeStrength ? `- Relativna snaga (30D): ${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d}% (spread ${relativeStrength.spread_pct >= 0 ? '+' : ''}${relativeStrength.spread_pct}% — ${relativeStrength.status})` : ''}
 ${l2Zones ? `- L2 Dubina: ${l2Zones.summary}` : ''}
 ${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
 
-**Sentiment vesti:** ${newsResult.sentiment_category || 'NEUTRAL'}${newsResult.earnings_alert ? ' (EARNINGS PROZOR <72h DETEKTOVAN)' : ''}
+**Referentni kvantitativni oslonci (za matematičku konzistentnost nivoa):**
+- Kvantitativni signal: ${quantAnchor.recommendation} (Stav: ${quantAnchor.stance}, Rizik: ${quantAnchor.risk_level})
+- 20D Podrška / Otpor: $${fmt(quantSetup.support_level)} / $${fmt(quantSetup.resistance_level)}
+- Referentna zona ulaza: $${fmt(quantSetup.entry_low)} – $${fmt(quantSetup.entry_high)}
+- Stop-Loss (1.5×ATR): $${fmt(quantSetup.stop_loss)} | Target 1 / Target 2: $${fmt(quantSetup.target_1)} / $${fmt(quantSetup.target_2)} | R:R sa trenutne cene: 1:${quantSetup.risk_reward}
+- 7D ATR Statistički raspon: $${fmt(quantForecast.bear)} – $${fmt(quantForecast.bull)} (očekivano $${fmt(quantForecast.expected)}, konfluencija indikatora ${quantForecast.confidence}%)
+
+**Sentiment vesti:** ${newsResult.sentiment_category || 'NEUTRAL'}${newsResult.earnings_alert ? ` (EARNINGS / KATALIZATOR U VESTIMA: ${newsResult.earnings_headline || 'detektovan'})` : ''}
 **Relevantne vesti:** ${JSON.stringify(heads)}
 **Polymarket:** ${String(polyResult)}
 
-Struktura izveštaja (piši jasno i elaborativno — poveži brojke u konkretno tumačenje za tradera, ne ostavljaj sirove brojke bez objašnjenja):
-0. **Izvršni rezime** (2–3 rečenice na vrhu)
-1. **Tehnička analiza i Režim trenda (200D)** — prikaži ključne vrednosti i obavezno dodaj tumačenje odnosa SMA/MACD/Bollinger/RSI/ATR
-2. **Fundamentalni kontekst, Likvidnost i Benchmark** — uključi sažetak tema iz vesti, relativne snage i toka volumena (OBV/RVOL)
-3. **Swing Prognoza (3–14 dana)** — podrška/otpor, zona ulaza, Target 1/2 (uz napomenu ako 52W High/Low stoji na putu), Stop-Loss, okidač za ulaz, alternativni scenario i invalidacija
-4. **Preporuka i nivo rizika** — signal (BUY/SELL/HOLD), nivo rizika (LOW/MEDIUM/HIGH) i pravilo veličine pozicije prema ATR volatilnosti
+Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove):
+0. **Izvršni rezime** (3–4 rečenice na vrhu — šta se dešava, zašto, i šta trader treba da uradi)
+1. **Tehnička analiza i Režim trenda (200D)** — prikaži ključne vrednosti i obavezno dodaj tumačenje odnosa SMA/MACD/Bollinger/RSI/ATR. Na KRAJU ove sekcije obavezno dodaj **boldovani rezime sekcije** (1–2 rečenice) koji sažima šta svi tehnički indikatori zajedno govore.
+2. **Fundamentalni kontekst, Likvidnost i Benchmark** — uključi sažetak tema iz vesti, relativne snage i toka volumena (OBV/RVOL). Na KRAJU ove sekcije obavezno dodaj **boldovani rezime sekcije** (1–2 rečenice) koji sažima fundamentalnu sliku i da li potvrđuje ili protivreči tehničkoj analizi.
+3. **Swing Prognoza (3–14 dana)** — podrška/otpor, zona ulaza (kod HOLD jasno razdvojiti pullback zonu vs breakout ulaz), Target 1/2 (uz napomenu ako 52W High/Low stoji na putu), Stop-Loss, okidač za ulaz, alternativni scenario i invalidacija (ne mešaj Stop-Loss i zonu invalidacije nelogično). Na KRAJU ove sekcije obavezno dodaj **boldovani rezime sekcije** (1–2 rečenice) sa konkretnim nivoima i R:R odnosom.
+4. **Preporuka i nivo rizika** — signal (BUY/SELL/HOLD), nivo rizika (LOW/MEDIUM/HIGH) i pravilo veličine pozicije prema ATR volatilnosti (npr. 0.5%–1.0% rizika kapitala kod povišenog ATR / HIGH rizika).
+5. **Konačni zaključak** (obavezno na kraju) — 3–4 rečenice koje povezuju sve sekcije u jedinstvenu priču: tehnički + fundamentalni + predikcija → preporuka. Ovo mora biti najjasniji deo izveštaja koji trader čita ako nema vremena za sve ostalo.
+
+Stil: piši kao iskusan analitičar koji objašnjava kolegi traderu — ne samo brojke, već šta one znače u praksi i kako se uklapaju u širu sliku. Izbegavaj sirova nabrajanja bez tumačenja.
 
 Navedi konkretne cene, procente i nivoe podrške/otpora.`;
+
+      const isCompleteReport = (text: string): boolean => {
+        const t = text.trim();
+        if (t.length < 1200) return false;
+        const hasS3 = /(?:^|\n)\s*#{0,4}\s*3\.\s+/m.test(t);
+        const hasS4 = /(?:^|\n)\s*#{0,4}\s*4\.\s+/m.test(t);
+        const hasS5 = /(?:^|\n)\s*#{0,4}\s*5\.\s+|Konačni zaključak/im.test(t);
+        return hasS3 && hasS4 && hasS5;
+      };
 
       for (const cand of candidates) {
         for (const model of cand.models) {
@@ -3436,35 +3566,69 @@ Navedi konkretne cene, procente i nivoe podrške/otpora.`;
               { role: 'user', content: userMsg },
             ];
             let assembled = '';
-            const maxContinuations = 2;
+            let lastFinishReason: string | null | undefined = null;
+            let stepAborted = false;
+            const maxContinuations = 4;
 
             for (let step = 0; step <= maxContinuations; step++) {
-              const resp = await cand.client.chat.completions.create({
-                model,
-                messages: chatMessages,
-                max_tokens: 2048,
-                temperature: 0.4,
-              });
-              const choice = resp.choices?.[0];
-              const chunk = choice?.message?.content || '';
-              if (!chunk) break;
-              assembled += (assembled ? '\n' : '') + chunk;
+              try {
+                const payload: Record<string, unknown> = {
+                  model,
+                  messages: chatMessages,
+                  max_tokens: 8192,
+                  temperature: 0.4,
+                };
+                if (cand.provider === 'openrouter') {
+                  payload.reasoning = { effort: 'low' };
+                }
+                const resp = await cand.client.chat.completions.create(
+                  payload as unknown as Parameters<typeof cand.client.chat.completions.create>[0]
+                );
+                const choice = (resp as OpenAI.Chat.Completions.ChatCompletion).choices?.[0];
+                lastFinishReason = choice?.finish_reason;
+                const chunk = choice?.message?.content || '';
+                if (!chunk) {
+                  stepAborted = true;
+                  break;
+                }
+                assembled += (assembled ? '\n' : '') + chunk;
 
-              if (choice?.finish_reason !== 'length') break;
-              chatMessages.push({ role: 'assistant', content: chunk });
-              chatMessages.push({
-                role: 'user',
-                content: 'Nastavi izveštaj tačno tamo gde je stao, bez ponavljanja prethodnog teksta.',
-              });
+                if (lastFinishReason !== 'length') break;
+                chatMessages.push({ role: 'assistant', content: chunk });
+                chatMessages.push({
+                  role: 'user',
+                  content: 'Nastavi izveštaj tačno tamo gde je stao, bez ponavljanja prethodnog teksta.',
+                });
+              } catch (err) {
+                console.error(
+                  `[FinancialAgent] ${cand.provider}/${model} step ${step} failed:`,
+                  err instanceof Error ? err.message : err
+                );
+                stepAborted = true;
+                break;
+              }
             }
 
-            if (assembled) {
-              reportText = assembled;
-              usedProvider = cand.provider;
+            const candidateText = assembled.trim();
+            if (
+              candidateText &&
+              !(stepAborted && lastFinishReason === 'length') &&
+              isCompleteReport(candidateText)
+            ) {
+              reportText = candidateText;
+              usedProvider = `${cand.provider} (${model})`;
               break;
             }
-          } catch {
-            // try next candidate
+            if (candidateText) {
+              console.warn(
+                `[FinancialAgent] ${cand.provider}/${model} returned incomplete report (${candidateText.length} chars, finish=${lastFinishReason}, aborted=${stepAborted}); trying fallback.`
+              );
+            }
+          } catch (err) {
+            console.error(
+              `[FinancialAgent] ${cand.provider}/${model} failed:`,
+              err instanceof Error ? err.message : err
+            );
           }
         }
         if (reportText) break;
