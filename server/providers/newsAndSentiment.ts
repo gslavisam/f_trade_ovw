@@ -1,0 +1,554 @@
+import { marketCache } from '../cacheManager.ts';
+import {
+  extractRssItems,
+  formatCompactUsd,
+  type BinanceFuturesMetrics,
+  type OrderBookZones,
+  type RssHeadlineItem,
+} from '../types.ts';
+
+interface PolymarketRawMarket {
+  question?: string;
+  description?: string;
+  active?: boolean;
+  closed?: boolean;
+  end_date_iso?: string;
+  endDate?: string;
+  volume24hr?: number | string;
+  volume_24h?: number | string;
+  volumeNum?: number | string;
+  volume?: number | string;
+  tokens?: Array<{ outcome?: string; price?: number | string; winner?: boolean }>;
+  outcomes?: string[];
+  outcomePrices?: Array<number | string>;
+  outcome_prices?: Record<string, string | number>;
+}
+
+const POLY_MACRO_KEYWORDS = [
+  'economy', 'inflation', 'interest rate', 'fed ', 'fed\'s', 'federal reserve',
+  'rate cut', 'rate hike', 'fomc', 'recession', 'gdp', 'unemployment', 'cpi',
+  'treasury', 'bond', 'yield', 'tariff', 'stock market', 'sp500', 's&p 500',
+  'nasdaq', 'dow jones', 'russell', 'vix', 'gold', 'silver', 'crude oil', 'wti',
+];
+
+const POLY_CRYPTO_KEYWORDS = [
+  'crypto', 'bitcoin', 'btc', 'ethereum', 'eth', 'solana', 'sol ', 'xrp',
+  'dogecoin', 'memecoin', 'airdrop', 'defi', 'stablecoin', 'arbitrum', 'token', 'market cap',
+];
+
+const POLY_EXCLUDE_KEYWORDS = [
+  'ncaab', 'nba', 'nhl', 'nfl', 'mlb', 'ufc', 'vs.', 'eagles', 'devils', 'clippers', 'heat',
+  'cavs', 'bruins', 'jets', 'hawks', 'wizards', 'magic', 'globes', 'oscars',
+  'grammys', 'award', 'actress', 'actor', 'presidential', 'election', 'mayoral',
+  'nomination', 'mugshot', 'trump', 'biden', 'haley', 'youngkin', 'newsom',
+  'hunter biden', '[new market]', 'awefawefawef', 'test', 'demo', 'gta vi', 'eurovision',
+];
+
+export const PolymarketProvider = {
+  CLOB_API_URL: 'https://clob.polymarket.com/markets',
+
+  _scoreMarket(
+    m: PolymarketRawMarket,
+    assetLower: string,
+    tickerLower: string,
+    assetType: string
+  ): { score: number; question: string; oddsText: string } | null {
+    const question = String(m.question || m.description || '').trim();
+    if (!question) return null;
+    if (m.closed || !m.active) return null;
+    const qLower = question.toLowerCase();
+
+    if (POLY_EXCLUDE_KEYWORDS.some((ex) => qLower.includes(ex))) return null;
+
+    const parsedPcts: number[] = [];
+    let oddsText = '';
+    if (Array.isArray(m.tokens) && m.tokens.length > 0) {
+      const parts: string[] = [];
+      for (const t of m.tokens.slice(0, 2)) {
+        const num = Number(t.price);
+        if (Number.isFinite(num)) {
+          const pct = Math.round(num * 100);
+          parsedPcts.push(pct);
+          parts.push(`${t.outcome || 'Outcome'}: ${pct}%`);
+        }
+      }
+      oddsText = parts.join(' / ');
+    } else if (m.outcome_prices && typeof m.outcome_prices === 'object') {
+      const yes = Number(m.outcome_prices.Yes ?? m.outcome_prices.yes);
+      if (Number.isFinite(yes)) {
+        const pct = Math.round(yes <= 1 ? yes * 100 : yes);
+        parsedPcts.push(pct, 100 - pct);
+        oddsText = `Yes: ${pct}% / No: ${100 - pct}%`;
+      }
+    } else if (Array.isArray(m.outcomes) && Array.isArray(m.outcomePrices)) {
+      const parts: string[] = [];
+      m.outcomes.slice(0, 2).forEach((o, idx) => {
+        const raw = Number(m.outcomePrices?.[idx]);
+        if (Number.isFinite(raw)) {
+          const pct = Math.round(raw <= 1 ? raw * 100 : raw);
+          parsedPcts.push(pct);
+          parts.push(`${o}: ${pct}%`);
+        }
+      });
+      oddsText = parts.join(' / ');
+    }
+
+    if (!oddsText || parsedPcts.length === 0) return null;
+    if (parsedPcts.every((p) => p <= 1)) return null;
+    if (Math.max(...parsedPcts) >= 99) return null;
+
+    const assetClean = assetLower.replace(/\b(corporation|corp|inc\.?|ltd\.?|futures|index|spot)\b/g, '').trim();
+    const matchesAssetName = Boolean(assetClean.length >= 3 && qLower.includes(assetClean));
+    const matchesTicker =
+      Boolean(tickerLower.length >= 3 && !tickerLower.startsWith('^') && !tickerLower.includes('=')) &&
+      new RegExp(`\\b${tickerLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(question);
+    const matchesAsset = matchesAssetName || matchesTicker;
+
+    const matchesMacro = POLY_MACRO_KEYWORDS.some((kw) => qLower.includes(kw));
+    const matchesCrypto = POLY_CRYPTO_KEYWORDS.some((kw) => qLower.includes(kw));
+
+    const normType = (assetType || 'crypto').toLowerCase();
+    if (normType === 'crypto') {
+      if (!matchesAsset && !matchesCrypto && !matchesMacro) return null;
+    } else {
+      if (matchesCrypto && !matchesAsset) return null;
+      if (!matchesAsset && !matchesMacro) return null;
+    }
+
+    let score = 100;
+    if (matchesAsset) score += 120;
+    else if (matchesMacro) score += 30;
+
+    const vol24 = Number(m.volume24hr || m.volume_24h || 0) || 0;
+    const volTotal = Number(m.volumeNum || m.volume || 0) || 0;
+    score += Math.min(vol24 / 1000, 25) + Math.min(volTotal / 100000, 10);
+
+    const endRaw = m.end_date_iso || m.endDate;
+    if (endRaw) {
+      const endMs = Date.parse(endRaw);
+      if (!Number.isNaN(endMs)) {
+        if (endMs < Date.now() - 24 * 60 * 60 * 1000) return null;
+        const daysLeft = (endMs - Date.now()) / (1000 * 60 * 60 * 24);
+        if (daysLeft <= 60) score += 25;
+        else if (daysLeft <= 180) score += 15;
+      }
+    }
+
+    return { score, question, oddsText };
+  },
+
+  async getStructuredOdds(
+    assetName: string,
+    assetType = 'crypto',
+    ticker = ''
+  ): Promise<Array<{ question: string; odds: string }>> {
+    const normType = (assetType || 'crypto').toLowerCase();
+    const cacheKey = `poly_struct_v2_${normType}_${assetName.toLowerCase()}_${ticker.toLowerCase()}`;
+    const cached = marketCache.get<Array<{ question: string; odds: string }>>(cacheKey);
+    if (cached) return cached;
+
+    let out: Array<{ question: string; odds: string }> = [];
+    try {
+      const res = await fetch(`${PolymarketProvider.CLOB_API_URL}?active=true&closed=false&order=desc`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as PolymarketRawMarket[] | { data?: PolymarketRawMarket[] };
+        const markets = Array.isArray(json) ? json : json.data || [];
+        const assetLower = assetName.trim().toLowerCase();
+        const tickerLower = ticker.trim().toLowerCase();
+        out = markets
+          .map((m) => PolymarketProvider._scoreMarket(m, assetLower, tickerLower, normType))
+          .filter((x): x is { score: number; question: string; oddsText: string } => x !== null)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 3)
+          .map((t) => ({ question: t.question, odds: t.oddsText }));
+      }
+    } catch {
+      // ignore
+    }
+
+    marketCache.set(cacheKey, out, 10800);
+    return out;
+  },
+
+  async getMarketOdds(assetName: string, assetType = 'crypto', ticker = ''): Promise<string> {
+    const structured = await PolymarketProvider.getStructuredOdds(assetName, assetType, ticker);
+    if (structured.length === 0) return 'Nema aktivnih relevantnih Polymarket tržišta.';
+    return structured.slice(0, 2).map((t) => `'${t.question}' (${t.odds})`).join(' | ');
+  },
+};
+
+export const PremiumNewsProvider = {
+  SOURCES: {
+    CoinDesk: 'https://www.coindesk.com/arc/outboundfeeds/rss/',
+    TheBlock: 'https://www.theblock.co/rss.xml',
+    CoinTelegraph: 'https://cointelegraph.com/rss',
+  } as Record<string, string>,
+
+  async getPremiumNews(assetName: string): Promise<Array<{ source: string; text: string; sentiment: string; link?: string; age_label?: string; pub_ts?: number }>> {
+    const headlines: Array<{ source: string; text: string; sentiment: string; link?: string; age_label?: string; pub_ts?: number }> = [];
+    const target = assetName.toLowerCase();
+
+    await Promise.all(
+      Object.entries(PremiumNewsProvider.SOURCES).map(async ([sourceName, url]) => {
+        try {
+          const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+          if (!res.ok) return;
+          const xml = await res.text();
+          const items = extractRssItems(xml, 5);
+          for (const item of items) {
+            if (item.title.toLowerCase().includes(target)) {
+              headlines.push({
+                source: sourceName,
+                text: item.title,
+                sentiment: 'neutral',
+                link: item.link,
+                age_label: item.age_label,
+                pub_ts: item.pub_ts,
+              });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      })
+    );
+
+    return headlines;
+  },
+};
+
+export async function getOrderBookZones(ticker: string): Promise<OrderBookZones | null> {
+  const clean = ticker.toUpperCase();
+  const symbol = clean.endsWith('USDT') ? clean : `${clean}USDT`;
+  const cacheKey = `l2_zones_v1_${symbol}`;
+  const cached = marketCache.get<OrderBookZones>(cacheKey);
+  if (cached) return cached;
+
+  const url = `https://api.binance.com/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=200`;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      bids?: Array<[string, string]>;
+      asks?: Array<[string, string]>;
+    };
+    const bids = data.bids || [];
+    const asks = data.asks || [];
+    if (!bids.length || !asks.length) return null;
+
+    const topBid = Number(bids[0][0]);
+    const topAsk = Number(asks[0][0]);
+    const mid = (topBid + topAsk) / 2;
+    if (!mid || mid <= 0) return null;
+
+    let bidUsd2 = 0;
+    let bidUsd5 = 0;
+    let askUsd2 = 0;
+    let askUsd5 = 0;
+    const step = Math.max(mid * 0.005, 1e-8);
+    const bidBuckets = new Map<number, number>();
+    const askBuckets = new Map<number, number>();
+
+    for (const [pStr, qStr] of bids) {
+      const p = Number(pStr);
+      const q = Number(qStr);
+      const usd = p * q;
+      const dist = (mid - p) / mid;
+      if (dist <= 0.02) bidUsd2 += usd;
+      if (dist <= 0.05) bidUsd5 += usd;
+      const bucket = Math.round(p / step) * step;
+      bidBuckets.set(bucket, (bidBuckets.get(bucket) || 0) + usd);
+    }
+
+    for (const [pStr, qStr] of asks) {
+      const p = Number(pStr);
+      const q = Number(qStr);
+      const usd = p * q;
+      const dist = (p - mid) / mid;
+      if (dist <= 0.02) askUsd2 += usd;
+      if (dist <= 0.05) askUsd5 += usd;
+      const bucket = Math.round(p / step) * step;
+      askBuckets.set(bucket, (askBuckets.get(bucket) || 0) + usd);
+    }
+
+    let supPrice = topBid;
+    let supUsd = 0;
+    for (const [bp, busd] of bidBuckets.entries()) {
+      if (busd > supUsd) {
+        supUsd = busd;
+        supPrice = bp;
+      }
+    }
+
+    let resPrice = topAsk;
+    let resUsd = 0;
+    for (const [ap, ausd] of askBuckets.entries()) {
+      if (ausd > resUsd) {
+        resUsd = ausd;
+        resPrice = ap;
+      }
+    }
+
+    const denom = bidUsd2 + askUsd2;
+    const imbalance2 = denom > 0 ? Number((((bidUsd2 - askUsd2) / denom) * 100).toFixed(1)) : 0;
+    const dec = mid < 1 ? 4 : 2;
+    const summary = `L2 DUBINA (${clean}, ±2%): Bid ${formatCompactUsd(bidUsd2)} vs Ask ${formatCompactUsd(askUsd2)} (Imbalans ${imbalance2 >= 0 ? '+' : ''}${imbalance2}%). Support zid: $${supPrice.toFixed(dec)} (${formatCompactUsd(supUsd)}) · Resistance zid: $${resPrice.toFixed(dec)} (${formatCompactUsd(resUsd)}).`;
+
+    const zones: OrderBookZones = {
+      mid_price: Number(mid.toFixed(dec)),
+      bid_usd_2pct: Math.round(bidUsd2),
+      ask_usd_2pct: Math.round(askUsd2),
+      bid_usd_5pct: Math.round(bidUsd5),
+      ask_usd_5pct: Math.round(askUsd5),
+      imbalance_2pct: imbalance2,
+      support_wall_price: Number(supPrice.toFixed(dec)),
+      support_wall_usd: Math.round(supUsd),
+      resistance_wall_price: Number(resPrice.toFixed(dec)),
+      resistance_wall_usd: Math.round(resUsd),
+      summary,
+    };
+    marketCache.set(cacheKey, zones, 60);
+    return zones;
+  } catch {
+    return null;
+  }
+}
+
+export async function getOrderBookWalls(ticker: string): Promise<string> {
+  const zones = await getOrderBookZones(ticker);
+  return zones ? zones.summary : 'L2 Order Book trenutno nije dostupan.';
+}
+
+export async function getBinanceFuturesMetrics(ticker: string): Promise<BinanceFuturesMetrics | null> {
+  const clean = ticker.toUpperCase();
+  const symbol = clean.endsWith('USDT') ? clean : `${clean}USDT`;
+  const cacheKey = `futures_v1_${symbol}`;
+  const cached = marketCache.get<BinanceFuturesMetrics>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const [premRes, oiRes] = await Promise.all([
+      fetch(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`, {
+        signal: AbortSignal.timeout(3500),
+      }),
+      fetch(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${encodeURIComponent(symbol)}`, {
+        signal: AbortSignal.timeout(3500),
+      }),
+    ]);
+    if (!premRes.ok || !oiRes.ok) return null;
+    const prem = (await premRes.json()) as { markPrice?: string; lastFundingRate?: string };
+    const oi = (await oiRes.json()) as { openInterest?: string };
+    const markPrice = Number(prem.markPrice || 0);
+    const fundingPct = Number(prem.lastFundingRate || 0) * 100;
+    const openInterest = Number(oi.openInterest || 0);
+    if (!markPrice || !openInterest) return null;
+
+    const bias: BinanceFuturesMetrics['bias'] =
+      fundingPct >= 0.04 ? 'LONG_CROWDED' : fundingPct <= -0.02 ? 'SHORT_CROWDED' : 'NEUTRAL';
+
+    const metrics: BinanceFuturesMetrics = {
+      symbol,
+      funding_rate_pct: Number(fundingPct.toFixed(4)),
+      mark_price: Number(markPrice.toFixed(markPrice < 1 ? 4 : 2)),
+      open_interest: Number(openInterest.toFixed(2)),
+      open_interest_usd: Math.round(openInterest * markPrice),
+      bias,
+    };
+    marketCache.set(cacheKey, metrics, 120);
+    return metrics;
+  } catch {
+    return null;
+  }
+}
+
+export async function getNewsAndSentiment(assetName: string, assetType = 'crypto', ticker?: string) {
+  const normType = (assetType || 'crypto').toLowerCase();
+  const cleanTicker = (ticker || '').trim().toUpperCase();
+  const cacheKey = `news_v6_${normType}_${(cleanTicker || assetName).toLowerCase()}`;
+  const cached = marketCache.get<{
+    overall_sentiment: number;
+    sentiment_category: string;
+    headlines: RssHeadlineItem[];
+    earnings_alert: boolean;
+    earnings_headline?: string;
+  }>(cacheKey);
+  if (cached) return cached;
+
+  const suffixMap: Record<string, string> = {
+    crypto: 'cryptocurrency price',
+    stock: 'stock earnings market',
+    index: 'stock market index',
+    commodity: 'commodity futures price',
+  };
+  const suffix = suffixMap[normType] || 'market';
+  const query = encodeURIComponent(`${assetName} ${suffix}`);
+  const googleUrl = `https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`;
+  const yahooRssUrl =
+    normType !== 'crypto' && cleanTicker
+      ? `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${encodeURIComponent(cleanTicker)}&region=US&lang=en-US`
+      : null;
+
+  const positiveWords = [
+    'surge', 'surges', 'jump', 'jumps', 'bull', 'bullish', 'gain', 'gains', 'buy', 'soar', 'soars',
+    'adopt', 'adoption', 'rally', 'rallies', 'rise', 'rises', 'boost', 'boosts', 'record high', 'all-time high',
+    'growth', 'beats', 'beat expectations', 'upgrade', 'upgraded', 'outperform', 'rebound', 'rebounds',
+    'breakout', 'strong', 'profit', 'profits', 'tops', 'buyback', 'dividend hike', 'recovery',
+  ];
+  const negativeWords = [
+    'crash', 'crashes', 'crashed', 'drop', 'drops', 'dropped', 'bear', 'bearish',
+    'lose', 'loses', 'lost', 'loss', 'losses', 'sell', 'selloff', 'sell-off',
+    'hack', 'hacked', 'scam', 'sue', 'sued', 'lawsuit', 'antitrust', 'investigation',
+    'sec', 'fall', 'falls', 'fell', 'slump', 'slumps', 'slumped', 'miss', 'misses', 'missed',
+    'recession', 'inflation', 'fear', 'fears', 'concern', 'concerns', 'warning', 'warns',
+    'cut', 'cuts', 'layoff', 'layoffs', 'downgrade', 'downgraded', 'worst',
+    'plunge', 'plunges', 'plunged', 'plummet', 'plummets', 'tumble', 'tumbles', 'tumbled',
+    'sink', 'sinks', 'sank', 'rout', 'wipeout', 'weak', 'weakness', 'headwind', 'headwinds',
+    'panic', 'crisis', 'underperform', 'decline', 'declines', 'declined', 'tanks', 'tanked',
+    'slide', 'slides', 'slid', 'drawdown', 'trouble', 'pressure', 'pressured', 'threat',
+    'delay', 'delays', 'delayed', 'breaks support', 'break support', 'off high', 'off its all-time high',
+    'downturn', 'overvalued', 'ban', 'restriction', 'restrictions',
+  ];
+  const hasWord = (textLower: string, phrase: string): boolean => {
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b${escaped}\\b`, 'i').test(textLower);
+  };
+  const earningsRegex = /\b(quarterly results|10-q|10-k|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|reports?\s+(?:q[1-4]\s+)?earnings|upcoming earnings|ahead of earnings|earnings call|guidance|revenue beat)\b/i;
+  const retrospectiveEarningsRegex = /\b(since last earnings|since earnings|after its latest earnings)\b/i;
+
+  const rawItems: Array<{ title: string; link?: string; source?: string; pub_ts?: number; age_label?: string; defaultSource: string }> = [];
+  await Promise.all([
+    (async () => {
+      try {
+        const res = await fetch(googleUrl, { signal: AbortSignal.timeout(5000) });
+        if (res.ok) {
+          const xml = await res.text();
+          for (const it of extractRssItems(xml, 8)) {
+            rawItems.push({ ...it, defaultSource: 'Google News' });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })(),
+    yahooRssUrl
+      ? (async () => {
+          try {
+            const res = await fetch(yahooRssUrl, {
+              headers: { 'User-Agent': 'Mozilla/5.0' },
+              signal: AbortSignal.timeout(5000),
+            });
+            if (res.ok) {
+              const xml = await res.text();
+              for (const it of extractRssItems(xml, 8)) {
+                rawItems.push({ ...it, defaultSource: 'Yahoo Finance' });
+              }
+            }
+          } catch {
+            // ignore
+          }
+        })()
+      : Promise.resolve(),
+  ]);
+
+  const cleanNameTerms = assetName
+    .toLowerCase()
+    .replace(/\b(corporation|corp\.?|inc\.?|ltd\.?|plc|group|holdings|futures|index|spot|class\s+[a-z])\b/g, ' ')
+    .split(/[^a-z0-9&]+/)
+    .filter((w) => w.length >= 3 && !['the', 'and', 'for', 'with'].includes(w));
+  const aliasTerms: Record<string, string[]> = {
+    '^GSPC': ['s&p', 'sp500', 'wall street', 'stocks'],
+    '^DJI': ['dow', 'wall street', 'stocks'],
+    '^IXIC': ['nasdaq', 'tech stocks', 'wall street'],
+    'GC=F': ['gold', 'bullion'],
+    'CL=F': ['oil', 'crude', 'wti', 'opec'],
+    'SI=F': ['silver'],
+  };
+  const matchTerms = Array.from(
+    new Set([
+      ...cleanNameTerms,
+      ...(cleanTicker && !cleanTicker.startsWith('^') && !cleanTicker.includes('=') && cleanTicker.length >= 2
+        ? [cleanTicker.toLowerCase()]
+        : []),
+      ...(aliasTerms[cleanTicker] || []),
+    ])
+  );
+  const spamClickbaitRegex = /\b(get your cash out|change passwords quickly|rolling outages|millionaire-maker|retire rich|secret stock)\b/i;
+
+  const seenKeys = new Set<string>();
+  const deduped = rawItems
+    .sort((a, b) => (b.pub_ts || 0) - (a.pub_ts || 0))
+    .filter((it) => {
+      if (spamClickbaitRegex.test(it.title)) return false;
+      const norm = it.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 52);
+      if (!norm || seenKeys.has(norm)) return false;
+      seenKeys.add(norm);
+      return true;
+    });
+
+  const onTopic = deduped.filter((it) => {
+    const tl = it.title.toLowerCase();
+    return matchTerms.some((term) => hasWord(tl, term));
+  });
+  const selectedItems = (onTopic.length >= 2 ? onTopic : deduped).slice(0, 10);
+
+  const headlines: RssHeadlineItem[] = [];
+  let weightedPos = 0;
+  let weightedNeg = 0;
+  let totalWeight = 0;
+  let earningsAlert = false;
+  let earningsHeadline: string | undefined;
+
+  for (const item of selectedItems) {
+    const lower = item.title.toLowerCase();
+    const posHits = positiveWords.filter((w) => hasWord(lower, w)).length;
+    const negHits = negativeWords.filter((w) => hasWord(lower, w)).length;
+    let sentiment = 'neutral';
+    if (negHits > posHits) sentiment = 'negative';
+    else if (posHits > negHits) sentiment = 'positive';
+
+    const ageHours = item.pub_ts ? (Date.now() - item.pub_ts) / (1000 * 60 * 60) : 999;
+    const weight = ageHours <= 24 ? 2.0 : ageHours <= 72 ? 1.2 : 0.5;
+    totalWeight += weight;
+    if (sentiment === 'positive') weightedPos += weight;
+    else if (sentiment === 'negative') weightedNeg += weight;
+
+    if (
+      normType === 'stock' &&
+      ageHours <= 72 &&
+      earningsRegex.test(item.title) &&
+      !retrospectiveEarningsRegex.test(item.title)
+    ) {
+      earningsAlert = true;
+      if (!earningsHeadline) earningsHeadline = item.title;
+    }
+
+    headlines.push({
+      text: item.title,
+      sentiment,
+      link: item.link,
+      source: item.source || item.defaultSource,
+      age_label: item.age_label,
+      pub_ts: item.pub_ts,
+    });
+  }
+
+  if (!headlines.length) {
+    headlines.push({ text: `Nema pronađenih vesti za ${assetName}.`, sentiment: 'neutral' });
+  }
+
+  const netRatio = totalWeight > 0 ? (weightedPos - weightedNeg) / totalWeight : 0;
+  const score = Number(Math.max(0.1, Math.min(0.9, 0.5 + netRatio * 0.4)).toFixed(3));
+  const cat = score > 0.58 ? 'POSITIVE' : score < 0.42 ? 'NEGATIVE' : 'NEUTRAL';
+
+  const result = {
+    overall_sentiment: score,
+    sentiment_category: cat,
+    headlines,
+    earnings_alert: earningsAlert,
+    earnings_headline: earningsHeadline,
+  };
+  marketCache.set(cacheKey, result, 14400);
+  return result;
+}
