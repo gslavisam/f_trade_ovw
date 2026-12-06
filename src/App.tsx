@@ -308,6 +308,7 @@ export default function App() {
           <div className="max-w-5xl mx-auto">
             {activeTab === 'home' && selectedAsset && (
               <DetailsView
+                key={`${selectedAsset.asset_type || 'asset'}:${selectedAsset.id}`}
                 asset={selectedAsset}
                 onBack={() => setSelectedAsset(null)}
                 onShowToast={showToast}

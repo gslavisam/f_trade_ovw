@@ -356,6 +356,14 @@ export function DetailsView({
   async function handleTrack() {
     setTracking(true);
     try {
+      const isSaneLevel = (v: unknown) => {
+        const n = Number(v || 0);
+        if (n <= 0) return false;
+        if (currentPrice <= 0) return true;
+        return n >= currentPrice * 0.25 && n <= currentPrice * 4.0;
+      };
+      const safeStop = isSaneLevel(tradeSetup?.stop_loss) ? Number(tradeSetup?.stop_loss) : bearPrice;
+      const safeTarget = isSaneLevel(tradeSetup?.target_1) ? Number(tradeSetup?.target_1) : expPrice;
       const payload = {
         asset_id: assetId,
         asset_name: asset.name || 'Nepoznato',
@@ -365,8 +373,8 @@ export function DetailsView({
         expected_price_7d: expPrice,
         bull_case: bullPrice,
         bear_case: bearPrice,
-        stop_loss: tradeSetup?.stop_loss ?? bearPrice,
-        target_price: tradeSetup?.target_1 ?? expPrice,
+        stop_loss: safeStop,
+        target_price: safeTarget,
         risk_reward: tradeSetup?.risk_reward ?? 0,
         stance: tradeSetup?.direction || analysis?.stance || 'NEUTRAL',
         model_confidence: Number(forecast.confidence || 65),
@@ -587,7 +595,7 @@ export function DetailsView({
 
           <button
             type="button"
-            disabled={tracking}
+            disabled={tracking || loading || refreshing}
             onClick={handleTrack}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap transition-colors"
           >

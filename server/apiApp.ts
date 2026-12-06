@@ -495,17 +495,29 @@ apiRouter.post('/tracker', (req, res) => {
     model_confidence,
   } = req.body || {};
 
+  const numPrice = Number(current_price || 0);
+  const numStop = stop_loss !== undefined ? Number(stop_loss) : undefined;
+  const numTarget = target_price !== undefined ? Number(target_price) : undefined;
+  if (numPrice > 0) {
+    const offScale = (v?: number) => typeof v === 'number' && v > 0 && (v < numPrice * 0.1 || v > numPrice * 10);
+    if (offScale(numStop) || offScale(numTarget)) {
+      return res.status(400).json({
+        detail: 'Target ili Stop-Loss nivoi nisu usklađeni sa trenutnom cenom instrumenta. Osvežite podatke pre čuvanja.',
+      });
+    }
+  }
+
   const result = ForecastTrackerService.addTrackedAsset({
     asset_id,
     asset_name,
     ticker,
     asset_type,
-    current_price: Number(current_price || 0),
+    current_price: numPrice,
     expected_price_7d: Number(expected_price_7d || 0),
     bull_case: Number(bull_case || 0),
     bear_case: Number(bear_case || 0),
-    stop_loss: stop_loss !== undefined ? Number(stop_loss) : undefined,
-    target_price: target_price !== undefined ? Number(target_price) : undefined,
+    stop_loss: numStop,
+    target_price: numTarget,
     risk_reward: risk_reward !== undefined ? Number(risk_reward) : undefined,
     stance: stance ? String(stance) : undefined,
     model_confidence: Number(model_confidence || 0),
