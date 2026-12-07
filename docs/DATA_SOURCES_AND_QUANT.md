@@ -87,6 +87,7 @@ Funkcija `calcSwingTradeSetup` (`server/quant/calculator.ts`) izračunava plan t
 - **Deterministički R:R na svim tačkama ulaza**:
   - `risk_reward`: R:R sa trenutne cene (osnovno `1:1.6` pri baznom ATR-u).
   - `rr_entry_low` i `rr_entry_high`: Egzaktni R:R izračunat na donjoj i gornjoj ivici referentne zone ulaza i prosleđen direktno u AI promptove kako model ne bi odokativno procenjivao R:R aritmetiku.
+  - `structural_blocker` & `structural_rr`: Automatski detektuje ako `52W dno` (za `SHORT`) ili `52W maksimum` (za `LONG`) leži između trenutne cene i ATR `Target 1`, računajući stvarni R:R do prvog zida u UI-ju i u izveštajima (uz eksplicitno poređenje Stop-Loss-a sa `SMA_20/50/200` i razdvajanje rizika po trejdu od nominalne veličine pozicije).
 - **Kalkulator pozicije (u UI-ju)**: Za uneti kapital (`$`) i rizik (`0.5% / 1% / 2%`) izračunava tačan broj jedinica/akcija:
   $$\text{Veličina pozicije} = \frac{\text{Kapital} \times \text{Rizik\%}}{|\text{Ulaz} - \text{StopLoss}|}$$
 

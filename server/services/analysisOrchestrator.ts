@@ -10,8 +10,10 @@ import {
 } from '../ai/promptBuilder.ts';
 import {
   CryptoDataProvider,
+  evaluateDataQuality,
   MultiAssetDataProvider,
 } from '../providers/marketDataProvider.ts';
+import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
 import {
   getBinanceFuturesMetrics,
   getNewsAndSentiment,
@@ -22,8 +24,10 @@ import {
 } from '../providers/newsAndSentiment.ts';
 import {
   buildQuantitativeAnalysis,
+  buildStablecoinMetrics,
   calcSwingTradeSetup,
   computeFullIndicators,
+  computeMarketStructure,
   deriveMarketRegimeContext,
   reconcileForecastWithSetup,
 } from '../quant/calculator.ts';
@@ -36,11 +40,15 @@ import {
 } from '../store.ts';
 import {
   formatCompactUsd,
+  isStablecoinAsset,
   type MacroContextInfo,
   type MarketAssetItem,
+  type MarketOutlook,
   type RssHeadlineItem,
   type ScreenerItem,
+  type SetupStatus,
   type SwingTradeSetup,
+  type TradeAction,
 } from '../types.ts';
 
 export const AIServiceProvider = {
@@ -51,29 +59,84 @@ export const AIServiceProvider = {
 
   async getAssetTelemetry(assetId: string, assetType: string, assetName: string, ticker: string, force = false) {
     const resolved = MultiAssetDataProvider.resolveAsset(assetId || ticker, assetType);
-    const needsMacro = resolved.asset_type === 'index' || resolved.asset_type === 'commodity';
-    const [hist200, news, l2Zones, futures, polymarket, premiumNews, macroContext] = await Promise.all([
-      MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 200),
+    const needsMacro =
+      resolved.asset_type === 'index' ||
+      resolved.asset_type === 'commodity' ||
+      resolved.asset_type === 'stock';
+    const isStock = resolved.asset_type === 'stock';
+
+    const [histBundle, news, l2Zones, futures, polymarket, premiumNews, macroContext, secFund] = await Promise.all([
+      MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 260),
       getNewsAndSentiment(assetName || ticker, resolved.asset_type, ticker || resolved.asset_id, force),
       resolved.asset_type === 'crypto' ? getOrderBookZones(ticker, force) : Promise.resolve(null),
       resolved.asset_type === 'crypto' ? getBinanceFuturesMetrics(ticker, force) : Promise.resolve(null),
       PolymarketProvider.getStructuredOdds(assetName || ticker, resolved.asset_type, ticker),
       resolved.asset_type === 'crypto' ? PremiumNewsProvider.getPremiumNews(assetName || ticker) : Promise.resolve([]),
       needsMacro ? MultiAssetDataProvider.getMacroContext(force) : Promise.resolve(null),
+      isStock ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, 0, force).catch(() => null) : Promise.resolve(null),
     ]);
 
-    const indicators = computeFullIndicators(hist200);
-    const lastPrice = hist200.length > 0 ? hist200[hist200.length - 1].price : 0;
+    const hist260 = histBundle.history;
+    const lastPrice = hist260.length > 0 ? hist260[hist260.length - 1].price : 0;
+    const enrichedSec = secFund && lastPrice > 0 ? SecEdgarProvider._enrichWithPrice(secFund, lastPrice) : secFund;
+    const dataQuality = evaluateDataQuality({
+      assetType: resolved.asset_type,
+      price: lastPrice,
+      history: hist260,
+      meta: histBundle.meta,
+    });
+
+    const indicators = computeFullIndicators(hist260);
     const regime = deriveMarketRegimeContext(lastPrice, indicators);
     const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
       resolved.asset_type,
       resolved.asset_id,
-      hist200
+      hist260
     );
-    const tradeSetup = lastPrice > 0 ? calcSwingTradeSetup({ price: lastPrice, indicators }) : null;
+    const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const stableMetrics = isStable && lastPrice > 0 ? buildStablecoinMetrics(lastPrice, 0) : null;
+    const baseDir =
+      regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
+        ? 'SHORT'
+        : regime.trend_regime === 'UPTREND' || regime.trend_regime === 'STRONG_UPTREND'
+          ? 'LONG'
+          : 'NEUTRAL';
+    const marketStructure =
+      lastPrice > 0 && !isStable
+        ? computeMarketStructure({
+            history: hist260,
+            price: lastPrice,
+            indicators,
+            rvol: regime.rvol,
+            direction: baseDir,
+          })
+        : null;
+
+    const tradeSetup =
+      lastPrice > 0
+        ? calcSwingTradeSetup({
+            price: lastPrice,
+            indicators,
+            marketStructure,
+            slippageRoundTripPct: resolved.asset_type === 'crypto' ? 0.2 : 0.15,
+            isStablecoin: isStable,
+          })
+        : null;
+
+    const secHeadlines: RssHeadlineItem[] = (enrichedSec?.recent_filings || [])
+      .slice(0, 2)
+      .map((f) => ({
+        text: `SEC Filing ${f.form}: ${f.description || f.form} (${f.filing_date})`,
+        sentiment: 'neutral',
+        source: 'SEC EDGAR',
+        link: f.url,
+        age_label: f.filing_date,
+        event_type: 'SEC_FILING' as const,
+      }));
 
     const mergedNews: RssHeadlineItem[] = [
       ...news.headlines,
+      ...secHeadlines,
       ...premiumNews.map((p) => ({
         text: p.text,
         sentiment: p.sentiment,
@@ -87,7 +150,15 @@ export const AIServiceProvider = {
     return {
       indicators,
       trade_setup: tradeSetup,
-      trend_regime: regime.trend_regime,
+      market_structure: marketStructure,
+      data_quality: dataQuality,
+      sec_fundamentals: enrichedSec,
+      trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      is_stablecoin: isStable,
+      stablecoin_metrics: stableMetrics,
+      momentum_confirmation: regime.momentum_confirmation,
+      divergence: regime.divergence,
+      macd_hist_direction: regime.macd_hist_direction,
       rvol: regime.rvol,
       obv_trend: regime.obv_trend,
       obv_trend_pct: regime.obv_trend_pct,
@@ -104,7 +175,7 @@ export const AIServiceProvider = {
       earnings_headline: news.earnings_headline,
       sentiment_category: news.sentiment_category,
       overall_sentiment: news.overall_sentiment,
-      headlines: mergedNews.slice(0, 10),
+      headlines: mergedNews.slice(0, 12),
       polymarket,
     };
   },
@@ -121,40 +192,74 @@ export const AIServiceProvider = {
     const now = new Date();
     const trenutniDatum = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
     const resolved = MultiAssetDataProvider.resolveAsset(ticker || assetName, assetType);
+    const needsMacro =
+      resolved.asset_type === 'index' ||
+      resolved.asset_type === 'commodity' ||
+      resolved.asset_type === 'stock';
+    const isStock = resolved.asset_type === 'stock';
 
-    const needsMacro = resolved.asset_type === 'index' || resolved.asset_type === 'commodity';
-    const [hist200Fetched, l2Zones, futures, newsSentimentData, polymarketOdds, premiumNews, macroContext] = await Promise.all([
-      !force && historyData.length >= 160
-        ? Promise.resolve(historyData)
-        : MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 200),
+    const [histBundle, l2Zones, futures, newsSentimentData, polymarketOdds, premiumNews, macroContext, secFund] = await Promise.all([
+      !force && historyData.length >= 210
+        ? Promise.resolve({ history: historyData, meta: null })
+        : MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 260),
       resolved.asset_type === 'crypto' ? getOrderBookZones(ticker, force) : Promise.resolve(null),
       resolved.asset_type === 'crypto' ? getBinanceFuturesMetrics(ticker, force) : Promise.resolve(null),
       getNewsAndSentiment(assetName, resolved.asset_type, ticker || resolved.asset_id, force),
       PolymarketProvider.getMarketOdds(assetName, resolved.asset_type, ticker),
       resolved.asset_type === 'crypto' ? PremiumNewsProvider.getPremiumNews(assetName) : Promise.resolve([]),
       needsMacro ? MultiAssetDataProvider.getMacroContext(force) : Promise.resolve(null),
+      isStock ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, cena, force).catch(() => null) : Promise.resolve(null),
     ]);
 
-    const hist200 = hist200Fetched.length >= historyData.length ? hist200Fetched : historyData;
-    const allPrices = hist200.map((h) => Number(h.price.toFixed(4)));
+    const hist260 = histBundle.history.length >= historyData.length ? histBundle.history : historyData;
+    const allPrices = hist260.map((h) => Number(h.price.toFixed(4)));
     const priceTrend = allPrices.slice(-10);
-    const fullIndicators = computeFullIndicators(hist200);
     const effectivePrice = cena > 0 ? cena : allPrices[allPrices.length - 1] || 0;
+    const enrichedSec = secFund && effectivePrice > 0 ? SecEdgarProvider._enrichWithPrice(secFund, effectivePrice) : secFund;
+
+    const dataQuality = evaluateDataQuality({
+      assetType: resolved.asset_type,
+      price: effectivePrice,
+      history: hist260,
+      meta: histBundle.meta,
+    });
+
+    const fullIndicators = computeFullIndicators(hist260);
     const regime = deriveMarketRegimeContext(effectivePrice, fullIndicators);
     const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
       resolved.asset_type,
       resolved.asset_id,
-      hist200
+      hist260
     );
+
+    const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const prelimDir =
+      regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
+        ? 'SHORT'
+        : regime.trend_regime === 'UPTREND' || regime.trend_regime === 'STRONG_UPTREND'
+          ? 'LONG'
+          : 'NEUTRAL';
+    const marketStructure =
+      effectivePrice > 0 && !isStable
+        ? computeMarketStructure({
+            history: hist260,
+            price: effectivePrice,
+            indicators: fullIndicators,
+            rvol: regime.rvol,
+            direction: prelimDir,
+          })
+        : null;
 
     const quantBase = buildQuantitativeAnalysis({
       assetName,
       ticker,
       assetType: resolved.asset_type,
+      assetId: resolved.asset_id,
       price: effectivePrice,
       change24h: promena,
+      isStablecoin: isStable,
       fullIndicators,
-      trendRegime: regime.trend_regime,
+      trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
       rvol: regime.rvol,
       obvTrend: regime.obv_trend,
       newsSentimentData,
@@ -163,10 +268,13 @@ export const AIServiceProvider = {
       relativeStrength,
       premiumNews,
       macroContext,
+      marketStructure,
+      dataQuality,
+      secFundamentals: enrichedSec,
     });
     const baseSetup = quantBase.trade_setup as SwingTradeSetup;
 
-    if (getProviderCandidates().length > 0) {
+    if (!isStable && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
       const messages = buildMarketAnalysisMessages({
         trenutniDatum,
         assetName,
@@ -186,26 +294,40 @@ export const AIServiceProvider = {
         newsSentimentData,
         polymarketOdds,
         macroContext,
+        marketStructure,
+        dataQuality,
+        secFundamentals: enrichedSec,
       });
 
       const parsed = await callJsonCompletion(messages);
       if (parsed) {
-        const finalStance = String(parsed.stance || quantBase.stance || 'NEUTRAL');
-        const finalRec = String(parsed.recommendation || quantBase.recommendation || 'HOLD');
-        const finalSetup = calcSwingTradeSetup({
-          price: effectivePrice,
-          stance: finalStance,
-          recommendation: finalRec,
-          indicators: fullIndicators,
-        });
-        parsed.trade_setup = finalSetup;
+        // Lock deterministic decision & trade setup levels so LLM cannot invent numbers or bypass gates
+        parsed.stance = quantBase.stance;
+        parsed.recommendation = quantBase.recommendation;
+        parsed.market_outlook = quantBase.market_outlook;
+        parsed.trade_action = quantBase.trade_action;
+        parsed.setup_status = quantBase.setup_status;
+        parsed.setup_quality = quantBase.setup_quality;
+        parsed.risk_level = quantBase.risk_level;
+        parsed.is_stablecoin = false;
+        parsed.stablecoin_metrics = null;
+        parsed.horizon_label = baseSetup.horizon;
+        parsed.probability_status = baseSetup.probability_status;
+        parsed.probability_note = baseSetup.probability_note;
+        parsed.trade_setup = baseSetup;
+        parsed.market_structure = marketStructure;
+        parsed.data_quality = dataQuality;
+        parsed.sec_fundamentals = enrichedSec;
         parsed.forecast = reconcileForecastWithSetup(
           parsed.forecast as { expected?: unknown; bull?: unknown; bear?: unknown; confidence?: unknown },
           effectivePrice,
-          finalSetup,
-          finalStance
+          baseSetup,
+          String(quantBase.stance || 'NEUTRAL')
         );
         parsed.trend_regime = regime.trend_regime;
+        parsed.momentum_confirmation = regime.momentum_confirmation;
+        parsed.divergence = regime.divergence;
+        parsed.macd_hist_direction = regime.macd_hist_direction;
         parsed.rvol = regime.rvol;
         parsed.obv_trend = regime.obv_trend;
         parsed.relative_strength = relativeStrength;
@@ -220,13 +342,17 @@ export const AIServiceProvider = {
 
     return {
       ...quantBase,
-      trend_regime: regime.trend_regime,
+      trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      momentum_confirmation: regime.momentum_confirmation,
+      divergence: regime.divergence,
+      macd_hist_direction: regime.macd_hist_direction,
       rvol: regime.rvol,
       obv_trend: regime.obv_trend,
       relative_strength: relativeStrength,
       macro_context: macroContext,
       futures,
       l2_zones: l2Zones,
+      sec_fundamentals: enrichedSec,
       earnings_alert: newsSentimentData.earnings_alert,
       earnings_headline: newsSentimentData.earnings_headline,
     };
@@ -260,15 +386,22 @@ export const AIServiceProvider = {
         telemetrySummary = [
           `Instrument: ${aName} (${aTicker}, ${aType})`,
           `Cena: $${Number(assetContext.current_price || 0).toFixed(2)} (${Number(assetContext.change_24h || 0) >= 0 ? '+' : ''}${Number(assetContext.change_24h || 0).toFixed(2)}%)`,
-          `Trend režim (200D): ${telemetry.trend_regime || 'SIDEWAYS'}`,
+          telemetry.data_quality ? `Kvalitet podataka: ${telemetry.data_quality.status} (${telemetry.data_quality.as_of_label}, sesija: ${telemetry.data_quality.session})` : '',
+          `Trend režim (200D): ${telemetry.trend_regime || 'RANGE'} | ADX(14): ${ind.ADX_14 ?? 'N/A'}`,
           ind.SMA_50 !== null && ind.SMA_50 !== undefined ? `SMA(50): $${ind.SMA_50}` : '',
           ind.SMA_200 !== null && ind.SMA_200 !== undefined ? `SMA(200): $${ind.SMA_200}` : '',
           ind.RSI_14 !== undefined ? `RSI(14): ${ind.RSI_14}` : '',
           ind.SMA_20 !== undefined ? `SMA(20): $${ind.SMA_20}` : '',
           ind.MACD !== undefined ? `MACD: ${ind.MACD} (Signal: ${ind.MACD_signal ?? 'N/A'})` : '',
+          telemetry.market_structure
+            ? `Struktura: Podrška $${telemetry.market_structure.nearest_support} (${telemetry.market_structure.dist_to_support_atr}×ATR) · Otpor $${telemetry.market_structure.nearest_resistance} (${telemetry.market_structure.dist_to_resistance_atr}×ATR)`
+            : '',
           telemetry.rvol !== null && telemetry.rvol !== undefined ? `RVOL: ${telemetry.rvol}x · OBV: ${telemetry.obv_trend}` : '',
           telemetry.relative_strength
             ? `Relativna snaga (30D): ${telemetry.relative_strength.asset_return_30d}% vs ${telemetry.relative_strength.benchmark} ${telemetry.relative_strength.benchmark_return_30d}% (${telemetry.relative_strength.status})`
+            : '',
+          telemetry.sec_fundamentals
+            ? `SEC EDGAR (${telemetry.sec_fundamentals.latest_form || 'filing'}): Prihod ${telemetry.sec_fundamentals.revenue ? formatCompactUsd(telemetry.sec_fundamentals.revenue) : 'N/A'}, FCF ${telemetry.sec_fundamentals.free_cash_flow ? formatCompactUsd(telemetry.sec_fundamentals.free_cash_flow) : 'N/A'}`
             : '',
           telemetry.macro_context
             ? `Makro kontekst (DXY & 10Y prinos): ${telemetry.macro_context.summary}`
@@ -304,7 +437,6 @@ export const AIServiceProvider = {
       return { response: llmReply, sources };
     }
 
-    // Live-data quantitative answer when LLM keys are not configured or providers fail
     const lastUserQ = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
     const qLower = lastUserQ.toLowerCase();
     const portfolioCtx = messages.find((m) => m.role === 'system' && m.content.includes('portfoliju'));
@@ -345,7 +477,7 @@ export const AIServiceProvider = {
         }
       } else if (qLower.includes('podrš') || qLower.includes('otpor') || qLower.includes('indikator') || qLower.includes('tehni')) {
         lines.push(`**Tehnički presek (200D) za ${aName} (${aTicker}):**`);
-        lines.push(`- **Režim trenda:** ${telemetry.trend_regime}${sma50 !== null ? ` (SMA 50: $${sma50.toFixed(2)})` : ''}`);
+        lines.push(`- **Režim trenda:** ${telemetry.trend_regime}${sma50 !== null ? ` (SMA 50: $${sma50.toFixed(2)})` : ''}${typeof ind.ADX_14 === 'number' ? ` · ADX(14): ${ind.ADX_14}` : ''}`);
         if (rsi14 !== null) {
           const rsiDesc = rsi14 > 70 ? 'zona prekupljenosti (>70)' : rsi14 < 30 ? 'zona preprodanosti (<30)' : 'neutralan zamah';
           lines.push(`- **RSI (14):** ${rsi14} (${rsiDesc})`);
@@ -406,7 +538,7 @@ export const AIServiceProvider = {
     force = false
   ): Promise<ScreenerItem[]> {
     const normType = (assetType || 'crypto').toLowerCase();
-    const needsMacro = normType === 'index' || normType === 'commodity';
+    const needsMacro = normType === 'index' || normType === 'commodity' || normType === 'stock';
     const macroContext: MacroContextInfo | null = needsMacro
       ? await MultiAssetDataProvider.getMacroContext().catch(() => null)
       : null;
@@ -415,24 +547,46 @@ export const AIServiceProvider = {
       assets.map(async (asset): Promise<ScreenerItem> => {
         const resolved = MultiAssetDataProvider.resolveAsset(asset.id || asset.ticker, normType);
         const histKeyId = `${asset.id}_${normType}`;
-        let hist200 = force ? null : PriceHistoryCacheService.getHistory(histKeyId, '200');
-        if (!hist200 || hist200.length < 20) {
-          hist200 = await MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 200).catch(
+        let hist260 = force ? null : PriceHistoryCacheService.getHistory(histKeyId, '260');
+        if (!hist260 || hist260.length < 20) {
+          hist260 = await MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 260).catch(
             () => [] as PriceHistoryPoint[]
           );
-          if (hist200.length > 0) {
-            PriceHistoryCacheService.saveHistory(histKeyId, '200', hist200);
+          if (hist260.length > 0) {
+            PriceHistoryCacheService.saveHistory(histKeyId, '260', hist260);
           }
         }
 
         const effectivePrice =
           asset.current_price > 0
             ? asset.current_price
-            : hist200.length > 0
-              ? hist200[hist200.length - 1].price
+            : hist260.length > 0
+              ? hist260[hist260.length - 1].price
               : 0;
-        const fullIndicators = computeFullIndicators(hist200);
+        const dataQuality = evaluateDataQuality({
+          assetType: resolved.asset_type,
+          price: effectivePrice,
+          history: hist260,
+        });
+        const fullIndicators = computeFullIndicators(hist260);
         const regime = deriveMarketRegimeContext(effectivePrice, fullIndicators);
+        const prelimDir =
+          regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
+            ? 'SHORT'
+            : regime.trend_regime === 'UPTREND' || regime.trend_regime === 'STRONG_UPTREND'
+              ? 'LONG'
+              : 'NEUTRAL';
+        const isStable = isStablecoinAsset(resolved.asset_id || asset.id, asset.ticker, asset.name, normType);
+        const marketStructure =
+          effectivePrice > 0 && !isStable
+            ? computeMarketStructure({
+                history: hist260,
+                price: effectivePrice,
+                indicators: fullIndicators,
+                rvol: regime.rvol,
+                direction: prelimDir,
+              })
+            : null;
 
         const cachedNews = marketCache.get<{
           overall_sentiment: number;
@@ -446,10 +600,13 @@ export const AIServiceProvider = {
           assetName: asset.name,
           ticker: asset.ticker,
           assetType: normType,
+          assetId: resolved.asset_id || asset.id,
           price: effectivePrice,
           change24h: asset.change_24h || 0,
+          volume24h: asset.volume_24h || 0,
+          isStablecoin: isStable,
           fullIndicators,
-          trendRegime: regime.trend_regime,
+          trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
           rvol: regime.rvol,
           obvTrend: regime.obv_trend,
           newsSentimentData: cachedNews || {
@@ -462,6 +619,8 @@ export const AIServiceProvider = {
           relativeStrength: null,
           premiumNews: [],
           macroContext,
+          marketStructure,
+          dataQuality,
         });
 
         const metrics = deriveScreenerMetrics(effectivePrice, fullIndicators, quant);
@@ -469,7 +628,9 @@ export const AIServiceProvider = {
         return {
           ...asset,
           current_price: effectivePrice,
-          trend_regime: regime.trend_regime,
+          trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+          adx14: regime.adx14,
+          data_quality_status: dataQuality.status,
           ...metrics,
           rvol: regime.rvol,
           obv_trend: regime.obv_trend,
@@ -487,6 +648,42 @@ export function deriveScreenerMetrics(
 ) {
   const setup = quant.trade_setup as SwingTradeSetup;
   const forecast = (quant.forecast || {}) as { confidence?: number };
+  const isStablecoin = Boolean(quant.is_stablecoin);
+  const stablecoinMetrics = (quant.stablecoin_metrics as ScreenerItem['stablecoin_metrics']) ?? null;
+
+  if (isStablecoin) {
+    return {
+      recommendation: 'HOLD',
+      market_outlook: 'NEUTRAL' as MarketOutlook,
+      trade_action: 'HOLD' as TradeAction,
+      setup_status: 'CONDITIONAL' as SetupStatus,
+      setup_quality: undefined,
+      entry_caution: false,
+      entry_caution_reason: undefined,
+      stance: 'NEUTRAL',
+      risk_level: String(quant.risk_level || 'LOW'),
+      rsi14: typeof fullIndicators.RSI_14 === 'number' ? Number(fullIndicators.RSI_14.toFixed(1)) : null,
+      rsi_caution: null,
+      atr_pct: setup.atr_pct,
+      direction: 'NEUTRAL' as const,
+      entry_low: setup.entry_low,
+      entry_high: setup.entry_high,
+      stop_loss: setup.stop_loss,
+      target_1: setup.target_1,
+      target_2: setup.target_2,
+      model_confidence: 0,
+      risk_reward: 0,
+      net_risk_reward: 0,
+      best_rr: 0,
+      rr_meets_2: false,
+      dist_to_entry_pct: 0,
+      target_pct: 0,
+      in_entry_zone: false,
+      is_stablecoin: true,
+      stablecoin_metrics: stablecoinMetrics,
+    };
+  }
+
   const bestRr =
     setup.direction === 'SHORT'
       ? Math.max(setup.risk_reward, setup.rr_entry_high ?? setup.risk_reward)
@@ -511,6 +708,12 @@ export function deriveScreenerMetrics(
 
   return {
     recommendation: rec,
+    market_outlook: (quant.market_outlook as MarketOutlook) || undefined,
+    trade_action: (quant.trade_action as TradeAction) || undefined,
+    setup_status: (quant.setup_status as SetupStatus) || undefined,
+    setup_quality: setup.setup_quality,
+    entry_caution: setup.entry_caution,
+    entry_caution_reason: setup.entry_caution_reason,
     stance: String(quant.stance || 'NEUTRAL'),
     risk_level: String(quant.risk_level || 'MEDIUM'),
     rsi14: rsiVal,
@@ -524,24 +727,28 @@ export function deriveScreenerMetrics(
     target_2: setup.target_2,
     model_confidence: Number(forecast.confidence || 65),
     risk_reward: setup.risk_reward,
+    net_risk_reward: setup.net_risk_reward,
     best_rr: Number(bestRr.toFixed(2)),
     rr_meets_2: bestRr >= 2.0,
     dist_to_entry_pct: distToEntryPct,
     target_pct: targetPct,
     in_entry_zone: inEntryZone,
+    is_stablecoin: false,
+    stablecoin_metrics: null,
   };
 }
 
 export const FinancialAgentService = {
   async _collectCryptoData(coinId: string) {
-    const [details, hist200] = await Promise.all([
+    const [details, histBundle] = await Promise.all([
       CryptoDataProvider.getAssetDetails(coinId),
-      CryptoDataProvider.getPriceHistory(coinId, 200),
+      MultiAssetDataProvider.getHistoryWithMeta(coinId, 'crypto', 260),
     ]);
 
-    const allPrices = hist200.map((h) => Number(h.price.toFixed(4)));
+    const hist260 = histBundle.history;
+    const allPrices = hist260.map((h) => Number(h.price.toFixed(4)));
     const series = allPrices.slice(-10);
-    const indicators = computeFullIndicators(hist200);
+    const indicators = computeFullIndicators(hist260);
     const currentPrice = details?.current_price || allPrices[allPrices.length - 1] || 0;
     const changePercent = details?.change_24h || 0;
 
@@ -551,27 +758,29 @@ export const FinancialAgentService = {
       current_price: currentPrice,
       change_percent: changePercent,
       price_series: series,
-      history: hist200,
+      history: hist260,
+      meta: histBundle.meta,
       name: details?.name || coinId,
       indicators,
     };
   },
 
   async _collectStockData(ticker: string, resolvedAssetType = 'stock') {
-    const [details, hist200] = await Promise.all([
+    const [details, histBundle] = await Promise.all([
       MultiAssetDataProvider._getYahooAssetDetails(ticker, resolvedAssetType),
-      MultiAssetDataProvider._getYahooHistory(ticker, 200),
+      MultiAssetDataProvider._getYahooHistoryWithMeta(ticker, 260),
     ]);
 
-    if (!hist200.length) {
+    const hist260 = histBundle.history;
+    if (!hist260.length) {
       return { error: `Nema podataka za ${ticker}` };
     }
 
-    const current = details.current_price > 0 ? details.current_price : hist200[hist200.length - 1].price;
-    const prev = hist200.length > 1 ? hist200[hist200.length - 2].price : current;
+    const current = details.current_price > 0 ? details.current_price : hist260[hist260.length - 1].price;
+    const prev = hist260.length > 1 ? hist260[hist260.length - 2].price : current;
     const change = details.change_24h || (prev ? ((current - prev) / prev) * 100 : 0);
-    const series = hist200.slice(-10).map((h) => Number(h.price.toFixed(4)));
-    const indicators = computeFullIndicators(hist200);
+    const series = hist260.slice(-10).map((h) => Number(h.price.toFixed(4)));
+    const indicators = computeFullIndicators(hist260);
 
     AssetIndicatorCacheService.save(ticker, resolvedAssetType, current, change, series, indicators);
 
@@ -579,7 +788,8 @@ export const FinancialAgentService = {
       current_price: current,
       change_percent: change,
       price_series: series,
-      history: hist200,
+      history: hist260,
+      meta: histBundle.meta,
       name: details.name || ticker,
       indicators,
     };
@@ -598,8 +808,14 @@ export const FinancialAgentService = {
       return { error: marketData.error };
     }
 
-    const needsMacro = resolved.asset_type === 'index' || resolved.asset_type === 'commodity';
-    const [newsResult, polyResult, l2Zones, futures, relativeStrength, macroContext] = await Promise.all([
+    const price = marketData.current_price || 0;
+    const needsMacro =
+      resolved.asset_type === 'index' ||
+      resolved.asset_type === 'commodity' ||
+      resolved.asset_type === 'stock';
+    const isStock = resolved.asset_type === 'stock';
+
+    const [newsResult, polyResult, l2Zones, futures, relativeStrength, macroContext, secFund] = await Promise.all([
       getNewsAndSentiment(instrumentName, normalized, ticker || resolved.asset_id, force).catch(() => ({
         overall_sentiment: 0.5,
         headlines: [] as RssHeadlineItem[],
@@ -612,21 +828,47 @@ export const FinancialAgentService = {
       resolved.asset_type === 'crypto' ? getBinanceFuturesMetrics(ticker, force) : Promise.resolve(null),
       MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, marketData.history || []),
       needsMacro ? MultiAssetDataProvider.getMacroContext(force) : Promise.resolve(null),
+      isStock ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, price, force).catch(() => null) : Promise.resolve(null),
     ]);
 
     const ind = marketData.indicators || {};
-    const price = marketData.current_price || 0;
     const change = marketData.change_percent || 0;
     const series = marketData.price_series || [];
+    const dataQuality = evaluateDataQuality({
+      assetType: resolved.asset_type,
+      price,
+      history: marketData.history || [],
+      meta: marketData.meta,
+    });
     const regime = deriveMarketRegimeContext(price, ind);
+    const prelimDir =
+      regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
+        ? 'SHORT'
+        : regime.trend_regime === 'UPTREND' || regime.trend_regime === 'STRONG_UPTREND'
+          ? 'LONG'
+          : 'NEUTRAL';
+    const isStable = isStablecoinAsset(resolved.asset_id, ticker, instrumentName, resolved.asset_type);
+    const marketStructure =
+      price > 0 && !isStable
+        ? computeMarketStructure({
+            history: marketData.history || [],
+            price,
+            indicators: ind,
+            rvol: regime.rvol,
+            direction: prelimDir,
+          })
+        : null;
+
     const quantAnchor = buildQuantitativeAnalysis({
       assetName: instrumentName,
       ticker,
       assetType: normalized,
+      assetId: resolved.asset_id,
       price,
       change24h: change,
+      isStablecoin: isStable,
       fullIndicators: ind,
-      trendRegime: regime.trend_regime,
+      trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
       rvol: regime.rvol,
       obvTrend: regime.obv_trend,
       newsSentimentData: {
@@ -641,20 +883,27 @@ export const FinancialAgentService = {
       relativeStrength,
       premiumNews: [],
       macroContext,
+      marketStructure,
+      dataQuality,
+      secFundamentals: secFund,
     });
     const quantSetup = quantAnchor.trade_setup as SwingTradeSetup;
     const quantForecast = quantAnchor.forecast as { expected: number; bull: number; bear: number; confidence: number };
+    const stableMetrics = (quantAnchor.stablecoin_metrics as ReturnType<typeof buildStablecoinMetrics> | null) ?? null;
     const latestDollarVol = typeof ind.Latest_Dollar_Vol === 'number' ? ind.Latest_Dollar_Vol : null;
     const heads = (newsResult.headlines || [])
       .slice(0, 8)
-      .map((h) => `${h.age_label ? `[${h.age_label}${h.source ? ` · ${h.source}` : ''}] ` : ''}${h.text || ''}`);
+      .map(
+        (h) =>
+          `${h.event_type ? `[${h.event_type}] ` : ''}${h.age_label ? `[${h.age_label}${h.source ? ` · ${h.source}` : ''}] ` : ''}${h.text || ''}`
+      );
     const now = new Date();
     const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
 
     let usedProvider = 'quantitative-engine';
     let reportText = '';
 
-    if (getProviderCandidates().length > 0) {
+    if (getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
       const { systemMsg, userMsg } = buildFinancialReportPrompts({
         instrumentName,
         ticker,
@@ -666,7 +915,10 @@ export const FinancialAgentService = {
         change,
         series,
         ind,
-        regime,
+        regime: {
+          ...regime,
+          trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+        },
         relativeStrength,
         l2Zones,
         futures,
@@ -678,6 +930,11 @@ export const FinancialAgentService = {
         heads,
         polyResult: String(polyResult),
         macroContext,
+        marketStructure,
+        dataQuality,
+        secFundamentals: secFund,
+        isStablecoin: isStable,
+        stablecoinMetrics: stableMetrics,
       });
 
       const llmReport = await callReportWithContinuations(systemMsg, userMsg);
@@ -696,7 +953,7 @@ export const FinancialAgentService = {
         change,
         series,
         ind,
-        trendRegime: regime.trend_regime,
+        trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
         rvol: regime.rvol,
         obvTrend: regime.obv_trend,
         relativeStrength,
@@ -706,6 +963,12 @@ export const FinancialAgentService = {
         news: newsResult,
         poly: String(polyResult),
         macroContext,
+        marketStructure,
+        dataQuality,
+        secFundamentals: secFund,
+        regimeDetail: regime,
+        isStablecoin: isStable,
+        stablecoinMetrics: stableMetrics,
       });
     }
 

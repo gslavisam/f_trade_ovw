@@ -3,9 +3,30 @@ import {
   extractRssItems,
   formatCompactUsd,
   type BinanceFuturesMetrics,
+  type NewsEventType,
   type OrderBookZones,
   type RssHeadlineItem,
 } from '../types.ts';
+
+export function classifyNewsEventType(title: string): NewsEventType {
+  const t = (title || '').toLowerCase();
+  if (/\b(10-q|10-k|8-k|sec filing|form 4)\b/i.test(t)) return 'SEC_FILING';
+  if (/\b(earnings|quarterly results|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|eps|revenue beat)\b/i.test(t)) return 'EARNINGS';
+  if (/\b(guidance|outlook|forecast|raises forecast|cuts forecast|warns on)\b/i.test(t)) return 'GUIDANCE';
+  if (/\b(lawsuit|sue|sued|litigation|antitrust|settlement|court|investigation|probe)\b/i.test(t)) return 'LITIGATION';
+  if (/\b(sec|fda|usda|ftc|doj|regulatory|regulation|tariff|tariffs|ban|restriction|sanction)\b/i.test(t)) return 'REGULATORY';
+  if (/\b(acquire|acquisition|merger|buyout|deal|partnership|joint venture)\b/i.test(t)) return 'MA_DEAL';
+  if (/\b(upgrade|upgraded|downgrade|downgraded|price target|analyst|overweight|underweight|buyback|dividend)\b/i.test(t)) return 'ANALYST';
+  if (/\b(fed|fomc|cpi|inflation|interest rate|yield|treasury|gdp|jobs report|opec)\b/i.test(t)) return 'MACRO';
+  if (/\b(surge|plunge|rally|selloff|sell-off|breakout|drop|tumble|all-time high|52-week)\b/i.test(t)) return 'MARKET_MOVE';
+  return 'GENERAL';
+}
+
+export function isQuotePageHeadline(title: string): boolean {
+  return /\b(stock price today|share price today|stock quote|live chart|historical data|stock price, news & analysis|quote & news)\b/i.test(
+    title || ''
+  );
+}
 
 interface PolymarketRawMarket {
   question?: string;
@@ -482,7 +503,7 @@ export async function getNewsAndSentiment(assetName: string, assetType = 'crypto
   const deduped = rawItems
     .sort((a, b) => (b.pub_ts || 0) - (a.pub_ts || 0))
     .filter((it) => {
-      if (spamClickbaitRegex.test(it.title)) return false;
+      if (spamClickbaitRegex.test(it.title) || isQuotePageHeadline(it.title)) return false;
       const norm = it.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 52);
       if (!norm || seenKeys.has(norm)) return false;
       seenKeys.add(norm);
@@ -533,6 +554,7 @@ export async function getNewsAndSentiment(assetName: string, assetType = 'crypto
       source: item.source || item.defaultSource,
       age_label: item.age_label,
       pub_ts: item.pub_ts,
+      event_type: classifyNewsEventType(item.title),
     });
   }
 

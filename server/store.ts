@@ -33,6 +33,7 @@ export interface StoredAnalysisReport {
 
 export interface PriceHistoryPoint {
   date: string;
+  ts?: number;
   price: number;
   open?: number;
   high?: number;

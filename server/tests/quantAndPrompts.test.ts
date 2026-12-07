@@ -9,11 +9,16 @@ import {
   buildQuantitativeAnalysis,
   calcSwingTradeSetup,
   computeFullIndicators,
+  computeMarketStructure,
   deriveMarketRegimeContext,
   reconcileForecastWithSetup,
 } from '../quant/calculator.ts';
+import { evaluateDataQuality, inferUsMarketSession } from '../providers/marketDataProvider.ts';
+import { classifyNewsEventType, isQuotePageHeadline } from '../providers/newsAndSentiment.ts';
+import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
 import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
+import { isStablecoinAsset } from '../types.ts';
 import type { PriceHistoryPoint } from '../store.ts';
 
 function makeHistory(count: number, startPrice: number, dailyDrift: number, volumeTrend: 'up' | 'down' | 'flat'): PriceHistoryPoint[] {
@@ -125,7 +130,7 @@ describe('computeFullIndicators, deriveMarketRegimeContext & buildQuantitativeAn
     const ind = computeFullIndicators(hist);
     const regime = deriveMarketRegimeContext(lastPx, ind);
 
-    assert.equal(regime.trend_regime, 'UPTREND');
+    assert.equal(regime.trend_regime, 'STRONG_UPTREND');
     assert.equal(regime.obv_trend, 'AKUMULACIJA');
 
     const quant = buildQuantitativeAnalysis({
@@ -167,7 +172,7 @@ describe('computeFullIndicators, deriveMarketRegimeContext & buildQuantitativeAn
     const ind = computeFullIndicators(hist);
     const regime = deriveMarketRegimeContext(lastPx, ind);
 
-    assert.equal(regime.trend_regime, 'DOWNTREND');
+    assert.equal(regime.trend_regime, 'STRONG_DOWNTREND');
     assert.equal(regime.obv_trend, 'DISTRIBUCIJA');
 
     const quant = buildQuantitativeAnalysis({
@@ -323,9 +328,11 @@ describe('Asset-class prompt guidelines & report completeness validation', () =>
     });
 
     assert.equal(isCompleteReport(report), true);
-    assert.match(report, /\*\*Rezime tehničke slike:\*\*/);
-    assert.match(report, /\*\*Rezime fundamentalnog konteksta:\*\*/);
-    assert.match(report, /\*\*Rezime swing plana:\*\*/);
+    assert.doesNotMatch(report, /Boldovani rezime sekcije|Rezime tehničke slike:|Rezime fundamentalnog konteksta:|Rezime swing plana:/i);
+    assert.doesNotMatch(report, /konfluencija:\s*\d+%/i);
+    assert.match(report, /Verovatnoća:\s*\*\*Nije procenjena\*\*/i);
+    assert.match(report, /Strategija A: Pullback/);
+    assert.match(report, /Strategija B: Breakout/);
     assert.match(report, /## 5\. Konačni zaključak/);
   });
 
@@ -392,7 +399,7 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
 
     const catalysts = (quant.catalysts || []) as string[];
     assert.ok(
-      catalysts.some((c) => c.includes('Makro okruženje') && c.includes('DXY 105.40')),
+      catalysts.some((c) => c.includes('Makro kontekst') && c.includes('DXY 105.40')),
       'Expected macro catalyst line in commodity quant output'
     );
 
@@ -428,7 +435,7 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
       macroContext: sampleMacro,
     });
 
-    assert.match(userMsg, /Makro kontekst \(DXY & US 10Y Prinos, živo\):/);
+    assert.match(userMsg, /Makro kontekst \(DXY & US 10Y Prinos — korelacija/);
     assert.match(userMsg, /DXY 105\.40/);
     assert.match(userMsg, /Specifične smernice za ROBE \/ FUTURES/i);
 
@@ -453,7 +460,7 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
     });
 
     assert.equal(isCompleteReport(report), true);
-    assert.match(report, /\*\*Makro kontekst \(DXY & US 10Y Prinos\):\*\*/);
+    assert.match(report, /\*\*Makro kontekst \(DXY & US 10Y Prinos — korelacija\):\*\*/);
   });
 
   it('evaluates Screener best_rr and rr_meets_2 deterministically across LONG and SHORT setups', () => {
@@ -536,5 +543,626 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
     assert.equal(inZoneMetrics.in_entry_zone, true);
     assert.equal(inZoneMetrics.rsi_caution, null);
   });
+
+  it('flags 52W structural_blocker and embeds Stop-vs-SMA, RSI 30-40, and risk-vs-exposure into prompts and fallback', () => {
+    const ind: Record<string, number | null> = {
+      ATR_14: 13.02,
+      ATR_pct: 9.38,
+      RSI_14: 34.6,
+      SMA_20: 157.08,
+      SMA_50: 194.71,
+      SMA_200: 201.77,
+      Swing_Low_20: 124.5,
+      Swing_High_20: 185,
+      BB_lower: 129.44,
+      BB_upper: 184.72,
+      Low_52W: 124.5,
+      High_52W: 243.37,
+    };
+    const setup = calcSwingTradeSetup({
+      price: 138.81,
+      stance: 'BEARISH',
+      recommendation: 'SELL',
+      indicators: ind,
+    });
+
+    assert.equal(setup.structural_blocker, 124.5);
+    assert.equal(setup.structural_blocker_label, '52W dno');
+    assert.ok(typeof setup.structural_rr === 'number' && setup.structural_rr < 1.0, `Expected structural_rr < 1.0, got ${setup.structural_rr}`);
+
+    const { userMsg } = buildFinancialReportPrompts({
+      instrumentName: 'NVIDIA Corporation',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      resolvedAssetType: 'stock',
+      resolvedAssetId: 'NVDA',
+      today: '07.12.2026.',
+      price: 138.81,
+      change: -7.81,
+      series: [152.55, 156.67, 151.72, 150.57, 138.81],
+      ind,
+      regime: { trend_regime: 'DOWNTREND', rvol: 0.9, obv_trend: 'DISTRIBUCIJA' },
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: { recommendation: 'SELL', stance: 'BEARISH', risk_level: 'HIGH' },
+      quantSetup: setup,
+      quantForecast: { expected: 112, bull: 158.34, bear: 89.33, confidence: 64 },
+      latestDollarVol: 47_455_057_151,
+      newsResult: { sentiment_category: 'NEUTRAL', earnings_alert: true, earnings_headline: '10-Q delay' },
+      heads: ['[pre 23h · CNBC] Nvidia 10-Q delay adds to investor anxiety'],
+      polyResult: 'Nema aktivnih relevantnih Polymarket tržišta.',
+    });
+
+    assert.match(userMsg, /NIJE još oversold jer je >= 30/);
+    assert.match(userMsg, /ISPOD SMA_200 \(\$201\.77/);
+    assert.match(userMsg, /STRUKTURNA PREPREKA PRE TARGET 1: 52W dno \(\$124\.50\)/);
+    assert.match(userMsg, /nominalna veličina pozicije iznosi/);
+
+    const fallback = buildQuantitativeReport({
+      instrumentName: 'NVIDIA Corporation',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      price: 138.81,
+      change: -7.81,
+      series: [152.55, 156.67, 151.72, 150.57, 138.81],
+      ind,
+      trendRegime: 'DOWNTREND',
+      rvol: 0.9,
+      obvTrend: 'DISTRIBUCIJA',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih relevantnih Polymarket tržišta.',
+    });
+
+    assert.equal(isCompleteReport(fallback), true);
+    assert.match(fallback, /RVOL \(20D\)/);
+    assert.match(fallback, /Realni R:R do prvog zida iznosi samo \*\*1:0\.73\*\*/);
+  });
 });
+
+describe('Phase 1 & Phase 2: Data Quality, Technical Engine v2, Structure Caution, SEC EDGAR & News', () => {
+  it('enforces Data Quality INSUFFICIENT_DATA gate and STALE session note', () => {
+    const shortHist = makeHistory(25, 100, 0.002, 'flat');
+    const dqInsufficient = evaluateDataQuality({
+      assetType: 'stock',
+      price: 105,
+      history: shortHist,
+      minBarsRequired: 200,
+    });
+    assert.equal(dqInsufficient.status, 'INSUFFICIENT_DATA');
+    assert.ok(dqInsufficient.missing_fields.includes('ohlcv_minimum_50d'));
+
+    const fullHist = makeHistory(220, 100, 0.001, 'flat');
+    const dqStale = evaluateDataQuality({
+      assetType: 'stock',
+      price: 120,
+      history: fullHist,
+      meta: {
+        as_of_ts: Date.now() - 36 * 3600 * 1000,
+        session: 'CLOSED',
+        currency: 'USD',
+        source: 'Yahoo Finance',
+        adjustment: 'SPLIT_ADJUSTED',
+      },
+      minBarsRequired: 200,
+    });
+    assert.equal(dqStale.status, 'STALE');
+    assert.ok(dqStale.stale_market_note && dqStale.stale_market_note.includes('CLOSED'));
+
+    const quantInsufficient = buildQuantitativeAnalysis({
+      assetName: 'Test Corp',
+      ticker: 'TEST',
+      assetType: 'stock',
+      price: 105,
+      change24h: 0.5,
+      fullIndicators: computeFullIndicators(shortHist),
+      trendRegime: 'RANGE',
+      rvol: null,
+      obvTrend: 'NEUTRALNO',
+      newsSentimentData: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+      dataQuality: dqInsufficient,
+    });
+    assert.equal(quantInsufficient.trade_action, 'WAIT');
+    assert.equal(quantInsufficient.setup_status, 'INSUFFICIENT_DATA');
+  });
+
+  it('classifies TRANSITION when price > SMA_200 but SMA_200 slope is negative, and RANGE when ADX < 18', () => {
+    const transRegime = deriveMarketRegimeContext(105, {
+      SMA_50: 102,
+      SMA_200: 100,
+      SMA_200_slope_pct: -0.6,
+      SMA_50_slope_pct: 0.8,
+      SMA_alignment: 0,
+      ADX_14: 26,
+      Plus_DI_14: 24,
+      Minus_DI_14: 18,
+      RSI_14: 55,
+      MACD_histogram: 0.3,
+      MACD_hist_dir_code: 1,
+    });
+    assert.equal(transRegime.trend_regime, 'TRANSITION');
+
+    const rangeRegime = deriveMarketRegimeContext(101, {
+      SMA_50: 100,
+      SMA_200: 99,
+      SMA_200_slope_pct: 0.1,
+      SMA_50_slope_pct: 0.2,
+      SMA_alignment: 0,
+      ADX_14: 14.5,
+      Plus_DI_14: 17,
+      Minus_DI_14: 16,
+      RSI_14: 51,
+      MACD_histogram: 0.02,
+      MACD_hist_dir_code: 0,
+    });
+    assert.equal(rangeRegime.trend_regime, 'RANGE');
+  });
+
+  it('does not auto-flip STRONG_UPTREND to SELL when RSI is overbought (>70)', () => {
+    const hist = makeHistory(210, 100, 0.004, 'up');
+    const lastPx = hist[hist.length - 1].price;
+    const ind = computeFullIndicators(hist);
+    ind.RSI_14 = 74.5;
+    ind.Stochastic_K = 88;
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Strong Trend Asset',
+      ticker: 'STR',
+      assetType: 'stock',
+      price: lastPx,
+      change24h: 1.4,
+      fullIndicators: ind,
+      trendRegime: 'STRONG_UPTREND',
+      rvol: 1.3,
+      obvTrend: 'AKUMULACIJA',
+      newsSentimentData: { overall_sentiment: 0.65, sentiment_category: 'POSITIVE', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+    });
+    assert.equal(quant.market_outlook, 'BULLISH');
+    assert.notEqual(quant.recommendation, 'SELL');
+    assert.notEqual(quant.trade_action, 'SELL');
+  });
+
+  it('triggers ENTRY_CAUTION and WAIT trade_action when overhead resistance is < 0.5xATR without breakout', () => {
+    const hist = makeHistory(60, 100, 0.001, 'flat');
+    // Inject a clear prior swing pivot resistance just 0.3*ATR above current price
+    const lastIdx = hist.length - 1;
+    const px = hist[lastIdx].price;
+    const pivotIdx = lastIdx - 10;
+    const resistanceWall = Number((px + 1.0).toFixed(2));
+    hist[pivotIdx - 2].high = px - 1;
+    hist[pivotIdx - 1].high = px - 0.5;
+    hist[pivotIdx].high = resistanceWall;
+    hist[pivotIdx + 1].high = px - 0.5;
+    hist[pivotIdx + 2].high = px - 1;
+
+    const ind: Record<string, number | null> = {
+      ATR_14: 4.0,
+      ATR_pct: Number(((4.0 / px) * 100).toFixed(2)),
+      SMA_20: Number((px - 1.5).toFixed(2)),
+      SMA_50: Number((px - 4.0).toFixed(2)),
+      SMA_200: Number((px - 8.0).toFixed(2)),
+      Swing_Low_20: Number((px - 6.0).toFixed(2)),
+      Swing_High_20: Number((resistanceWall + 5.0).toFixed(2)),
+      RSI_14: 58,
+      ADX_14: 26,
+      Plus_DI_14: 25,
+      Minus_DI_14: 15,
+    };
+
+    const ms = computeMarketStructure({
+      history: hist,
+      price: px,
+      indicators: ind,
+      rvol: 0.9,
+      direction: 'LONG',
+    });
+    assert.equal(ms.entry_caution, true);
+    assert.ok(ms.dist_to_resistance_atr < 0.5);
+
+    const setup = calcSwingTradeSetup({
+      price: px,
+      stance: 'BULLISH',
+      recommendation: 'BUY',
+      indicators: ind,
+      marketStructure: ms,
+    });
+    assert.equal(setup.entry_caution, true);
+    assert.equal(setup.setup_quality, 'ENTRY_CAUTION');
+    assert.ok(typeof setup.net_risk_reward === 'number' && setup.net_risk_reward < setup.risk_reward);
+
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Wall Test',
+      ticker: 'WALL',
+      assetType: 'stock',
+      price: px,
+      change24h: 0.5,
+      fullIndicators: ind,
+      trendRegime: 'UPTREND',
+      rvol: 0.9,
+      obvTrend: 'AKUMULACIJA',
+      newsSentimentData: { overall_sentiment: 0.72, sentiment_category: 'POSITIVE', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+      marketStructure: ms,
+    });
+    assert.equal(quant.market_outlook, 'BULLISH');
+    assert.equal(quant.trade_action, 'WAIT');
+    assert.equal(quant.setup_quality, 'ENTRY_CAUTION');
+  });
+
+  it('classifies news event types and enriches SEC EDGAR valuation ratios accurately', () => {
+    assert.equal(classifyNewsEventType('NVIDIA Q3 earnings beat EPS estimates'), 'EARNINGS');
+    assert.equal(classifyNewsEventType('Microsoft files Form 10-Q with SEC'), 'SEC_FILING');
+    assert.equal(classifyNewsEventType('FTC launches antitrust lawsuit probe'), 'LITIGATION');
+    assert.equal(classifyNewsEventType('Company raises full-year revenue guidance'), 'GUIDANCE');
+    assert.equal(classifyNewsEventType('Analyst upgrades stock and hikes price target'), 'ANALYST');
+    assert.equal(classifyNewsEventType('Fed FOMC signals slower interest rate cuts'), 'MACRO');
+
+    const enriched = SecEdgarProvider._enrichWithPrice(
+      {
+        ticker: 'TEST',
+        cik: '0000123456',
+        entity_name: 'Test Inc.',
+        revenue: 10_000_000_000,
+        operating_income: 2_500_000_000,
+        operating_margin_pct: 25,
+        net_debt: 2_000_000_000,
+        free_cash_flow: 2_000_000_000,
+        shares_outstanding: 500_000_000,
+        recent_filings: [{ form: '10-K', filing_date: '2026-02-20' }],
+        source: 'SEC EDGAR',
+      },
+      100
+    );
+    assert.equal(enriched.computed_market_cap, 50_000_000_000);
+    assert.equal(enriched.price_to_sales, 5);
+    assert.equal(enriched.fcf_yield_pct, 4);
+    assert.equal(enriched.ev_to_ebit, 20.8);
+  });
+
+  it('includes Data Quality, Technical Engine v2, and SEC EDGAR context in prompts and fallback report', () => {
+    const hist = makeHistory(210, 150, 0.002, 'up');
+    const price = hist[hist.length - 1].price;
+    const ind = computeFullIndicators(hist);
+    const regime = deriveMarketRegimeContext(price, ind);
+    const ms = computeMarketStructure({ history: hist, price, indicators: ind, rvol: 1.2, direction: 'LONG' });
+    const dq = evaluateDataQuality({
+      assetType: 'stock',
+      price,
+      history: hist,
+      meta: {
+        as_of_ts: Date.now(),
+        session: 'REGULAR',
+        currency: 'USD',
+        source: 'Yahoo Finance',
+        adjustment: 'SPLIT_ADJUSTED',
+      },
+    });
+    const sec = SecEdgarProvider._enrichWithPrice(
+      {
+        ticker: 'MSFT',
+        cik: '0000789019',
+        entity_name: 'Microsoft Corporation',
+        latest_form: '10-K',
+        fiscal_period_end: '2026-06-30',
+        revenue: 245_000_000_000,
+        operating_income: 109_000_000_000,
+        operating_margin_pct: 44.5,
+        net_debt: -20_000_000_000,
+        free_cash_flow: 74_000_000_000,
+        shares_outstanding: 7_430_000_000,
+        recent_filings: [{ form: '10-Q', filing_date: '2026-10-30', description: 'Quarterly Report' }],
+        source: 'SEC EDGAR',
+      },
+      price
+    );
+
+    const setup = calcSwingTradeSetup({
+      price,
+      stance: 'BULLISH',
+      recommendation: 'BUY',
+      indicators: ind,
+      marketStructure: ms,
+    });
+
+    const { userMsg } = buildFinancialReportPrompts({
+      instrumentName: 'Microsoft Corporation',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      resolvedAssetType: 'stock',
+      resolvedAssetId: 'MSFT',
+      today: '07.12.2026.',
+      price,
+      change: 1.2,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      regime,
+      relativeStrength: {
+        benchmark: 'S&P 500',
+        asset_return_30d: 7.4,
+        benchmark_return_30d: 2.1,
+        spread_pct: 5.3,
+        status: 'OUTPERFORM',
+        beta_1y: 1.12,
+        realized_vol_1y_pct: 22.5,
+        max_drawdown_1y_pct: -14.2,
+      },
+      l2Zones: null,
+      futures: null,
+      quantAnchor: {
+        recommendation: 'BUY',
+        stance: 'BULLISH',
+        market_outlook: 'BULLISH',
+        trade_action: 'BUY',
+        setup_status: 'CONFIRMED',
+        risk_level: 'LOW',
+      },
+      quantSetup: setup,
+      quantForecast: { expected: Number((price * 1.04).toFixed(2)), bull: Number((price * 1.09).toFixed(2)), bear: Number((price * 0.96).toFixed(2)), confidence: 76 },
+      latestDollarVol: 6_500_000_000,
+      newsResult: { sentiment_category: 'POSITIVE', earnings_alert: false },
+      heads: ['[ANALYST · pre 2h · Reuters] Microsoft cloud demand expands'],
+      polyResult: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      dataQuality: dq,
+      marketStructure: ms,
+      secFundamentals: sec,
+    });
+
+    assert.match(userMsg, /Validacija podataka \(Data Quality Gate\):/);
+    assert.match(userMsg, /Zvanični SEC EDGAR Fundamenti/);
+    assert.match(userMsg, /ADX_14:/);
+
+    const fallback = buildQuantitativeReport({
+      instrumentName: 'Microsoft Corporation',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      price,
+      change: 1.2,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: {
+        benchmark: 'S&P 500',
+        asset_return_30d: 7.4,
+        benchmark_return_30d: 2.1,
+        spread_pct: 5.3,
+        status: 'OUTPERFORM',
+        beta_1y: 1.12,
+        realized_vol_1y_pct: 22.5,
+        max_drawdown_1y_pct: -14.2,
+      },
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { overall_sentiment: 0.7, sentiment_category: 'POSITIVE', headlines: [] },
+      poly: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      dataQuality: dq,
+      marketStructure: ms,
+      secFundamentals: sec,
+      regimeDetail: regime,
+    });
+
+    assert.equal(isCompleteReport(fallback), true);
+    assert.match(fallback, /SEC EDGAR Fundamenti/);
+    assert.match(fallback, /ADX \(14\)/);
+  });
+});
+
+describe('Sprint 1 Reliability: Stablecoins, Pullback vs Breakout, P0.2/P0.4/P0.5 & P1/P2 Polish', () => {
+  it('suppresses swing BUY/SELL/R:R signals on stablecoins (USDT/USDC) and emits Peg report & prompt', () => {
+    assert.equal(isStablecoinAsset('tether', 'USDT', 'Tether', 'crypto'), true);
+    assert.equal(isStablecoinAsset('usd-coin', 'USDC', 'USD Coin', 'crypto'), true);
+    assert.equal(isStablecoinAsset('bitcoin', 'BTC', 'Bitcoin', 'crypto'), false);
+
+    const stableHist = makeHistory(200, 1.0, 0.0, 'flat').map((h) => ({
+      ...h,
+      price: 1.0002,
+      open: 1.0,
+      high: 1.0005,
+      low: 0.9998,
+    }));
+    const ind = computeFullIndicators(stableHist);
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Tether',
+      ticker: 'USDT',
+      assetType: 'crypto',
+      assetId: 'tether',
+      price: 1.0002,
+      change24h: 0.01,
+      volume24h: 45_000_000_000,
+      isStablecoin: true,
+      fullIndicators: ind,
+      trendRegime: 'STABLECOIN',
+      rvol: 1.0,
+      obvTrend: 'NEUTRALNO',
+      newsSentimentData: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+    });
+
+    assert.equal(quant.is_stablecoin, true);
+    assert.equal(quant.trend_regime, 'STABLECOIN');
+    assert.equal(quant.trade_action, 'HOLD');
+    assert.equal(quant.recommendation, 'HOLD');
+    const setup = quant.trade_setup as ReturnType<typeof calcSwingTradeSetup>;
+    assert.equal(setup.risk_reward, 0);
+    assert.equal(setup.direction, 'NEUTRAL');
+    const metrics = quant.stablecoin_metrics as { peg_status: string; peg_deviation_pct: number };
+    assert.equal(metrics.peg_status, 'PEGGED');
+    assert.ok(Math.abs(metrics.peg_deviation_pct) < 0.3);
+
+    const screenerStable = deriveScreenerMetrics(1.0002, ind, quant);
+    assert.equal(screenerStable.is_stablecoin, true);
+    assert.equal(screenerStable.risk_reward, 0);
+    assert.equal(screenerStable.best_rr, 0);
+    assert.equal(screenerStable.rr_meets_2, false);
+
+    const { userMsg } = buildFinancialReportPrompts({
+      instrumentName: 'Tether',
+      ticker: 'USDT',
+      assetType: 'crypto',
+      resolvedAssetType: 'crypto',
+      resolvedAssetId: 'tether',
+      today: '07.12.2026.',
+      price: 1.0002,
+      change: 0.01,
+      series: [1.0, 1.0001, 1.0002],
+      ind,
+      regime: { trend_regime: 'STABLECOIN', rvol: 1.0, obv_trend: 'NEUTRALNO' },
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: quant,
+      quantSetup: setup,
+      latestDollarVol: 45_000_000_000,
+      newsResult: { sentiment_category: 'NEUTRAL', earnings_alert: false },
+      heads: [],
+      polyResult: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      isStablecoin: true,
+      stablecoinMetrics: quant.stablecoin_metrics as NonNullable<typeof quant.stablecoin_metrics> & never,
+    });
+    assert.match(userMsg, /STABLECOIN \(USD-pegged\)/);
+    assert.match(userMsg, /bez Target 1\/2 ili R:R/i);
+
+    const pegReport = buildQuantitativeReport({
+      instrumentName: 'Tether',
+      ticker: 'USDT',
+      assetType: 'crypto',
+      price: 1.0002,
+      change: 0.01,
+      series: [1.0, 1.0001, 1.0002],
+      ind,
+      trendRegime: 'STABLECOIN',
+      rvol: 1.0,
+      obvTrend: 'NEUTRALNO',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      isStablecoin: true,
+      stablecoinMetrics: quant.stablecoin_metrics as never,
+    });
+    assert.equal(isCompleteReport(pegReport), true);
+    assert.match(pegReport, /Stablecoin Peg/);
+    assert.doesNotMatch(pegReport, /Target 1/);
+  });
+
+  it('separates Pullback vs Breakout strategies (P0.3), enforces pure invalidation (P0.4) & NOT_ESTIMATED probability (P0.2)', () => {
+    const setup = calcSwingTradeSetup({
+      price: 64.41,
+      stance: 'BULLISH',
+      recommendation: 'HOLD',
+      indicators: {
+        ATR_14: 2.0,
+        SMA_20: 63.66,
+        SMA_50: 61.5,
+        Swing_Low_20: 60.8,
+        Swing_High_20: 64.89,
+        BB_lower: 61.2,
+        BB_upper: 65.5,
+      },
+    });
+
+    assert.equal(setup.horizon, '3–14 trgovačkih dana');
+    assert.equal(setup.probability_status, 'NOT_ESTIMATED');
+    assert.ok(setup.pullback_strategy && setup.breakout_strategy);
+    assert.ok(
+      setup.pullback_strategy.entry_high <= setup.breakout_strategy.entry_low,
+      `Pullback high (${setup.pullback_strategy.entry_high}) should not exceed Breakout low (${setup.breakout_strategy.entry_low})`
+    );
+    assert.notEqual(setup.pullback_strategy.risk_reward, 0);
+    assert.notEqual(setup.breakout_strategy.risk_reward, 0);
+    assert.doesNotMatch(setup.pullback_strategy.invalidation, /\bSHORT\b/i);
+    assert.doesNotMatch(setup.breakout_strategy.invalidation, /\bSHORT\b/i);
+
+    const shortSetup = calcSwingTradeSetup({
+      price: 138.81,
+      stance: 'BEARISH',
+      recommendation: 'SELL',
+      indicators: {
+        ATR_14: 6.5,
+        SMA_20: 145,
+        SMA_50: 160,
+        Swing_Low_20: 132,
+        Swing_High_20: 155,
+      },
+    });
+    assert.ok(shortSetup.pullback_strategy && shortSetup.breakout_strategy);
+    assert.doesNotMatch(shortSetup.pullback_strategy.invalidation, /\bLONG\b/i);
+    assert.doesNotMatch(shortSetup.breakout_strategy.invalidation, /\bLONG\b/i);
+  });
+
+  it('infers US market session without UNKNOWN and filters generic quote-page headlines', () => {
+    // 2026-12-07 15:00 UTC (Monday regular hours) -> REGULAR
+    const monRegular = Date.UTC(2026, 11, 7, 15, 0, 0);
+    assert.equal(inferUsMarketSession(monRegular, monRegular - 60_000), 'REGULAR');
+    // Saturday -> CLOSED
+    const sat = Date.UTC(2026, 11, 5, 15, 0, 0);
+    assert.equal(inferUsMarketSession(sat, sat - 60_000), 'CLOSED');
+
+    assert.equal(isQuotePageHeadline('MGA Stock Price Today | Magna International Live Chart'), true);
+    assert.equal(isQuotePageHeadline('Magna International Reports Q3 Margin Expansion'), false);
+  });
+
+  it('enriches SEC EDGAR with TTM + standalone quarter + explicit FCF Yield formula (P0.5)', () => {
+    const enriched = SecEdgarProvider._enrichWithPrice(
+      {
+        ticker: 'MGA',
+        cik: '0000749098',
+        entity_name: 'MAGNA INTERNATIONAL INC',
+        latest_form: '40-F',
+        fiscal_period_end: '2025-12-31',
+        valuation_basis: 'TTM',
+        valuation_period_label: 'TTM (2025-10 – 2026-09)',
+        revenue: 42_000_000_000,
+        operating_income: 2_100_000_000,
+        operating_margin_pct: 5.0,
+        net_debt: 3_500_000_000,
+        free_cash_flow: 1_200_000_000,
+        ttm_revenue: 43_000_000_000,
+        ttm_operating_income: 2_300_000_000,
+        ttm_free_cash_flow: 1_500_000_000,
+        ttm_period_label: 'TTM (2025-10 – 2026-09)',
+        latest_quarter: {
+          form: '6-K',
+          fiscal_period_end: '2026-09-30',
+          filed_date: '2026-11-01',
+          revenue: 10_900_000_000,
+          operating_income: 610_000_000,
+          operating_margin_pct: 5.6,
+          free_cash_flow: 420_000_000,
+        },
+        shares_outstanding: 286_000_000,
+        recent_filings: [{ form: '40-F', filing_date: '2026-03-27' }],
+        source: 'SEC EDGAR',
+      },
+      64.41
+    );
+
+    assert.ok(enriched.fcf_yield_formula && enriched.fcf_yield_formula.includes('MCap'));
+    assert.ok(enriched.fcf_yield_formula && enriched.fcf_yield_formula.includes('TTM'));
+    assert.equal(enriched.latest_quarter?.form, '6-K');
+  });
+});
+
+
 

@@ -57,10 +57,13 @@ function fmtPrice(v: number): string {
 }
 
 function fmtCompactUsd(v: number): string {
-  if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
-  if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
-  if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
-  return `$${v.toFixed(0)}`;
+  const sign = v < 0 ? '-' : '';
+  const abs = Math.abs(v);
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
 }
 
 export function DetailsView({
@@ -354,6 +357,10 @@ export function DetailsView({
   const tradeSetup = analysis?.trade_setup || telemetry?.trade_setup || null;
 
   async function handleTrack() {
+    if (isStablecoin) {
+      onShowToast('Stablecoin parovi nisu namenjeni swing praćenju u Trackeru.', true);
+      return;
+    }
     setTracking(true);
     try {
       const isSaneLevel = (v: unknown) => {
@@ -411,14 +418,14 @@ export function DetailsView({
     }
   }
 
-  const stanceVal = (analysis?.stance || 'NEUTRAL').toUpperCase();
+  const stanceVal = (analysis?.market_outlook || analysis?.stance || 'NEUTRAL').toUpperCase();
   const stanceColor = stanceVal.includes('BULL')
     ? 'text-green-400'
     : stanceVal.includes('BEAR')
       ? 'text-red-400'
       : 'text-slate-300';
 
-  const recVal = (analysis?.recommendation || 'HOLD').toUpperCase();
+  const recVal = (analysis?.trade_action || analysis?.recommendation || 'HOLD').toUpperCase();
   const recColor = recVal.includes('BUY')
     ? 'text-green-400 bg-green-400/10 border-green-400/20'
     : recVal.includes('SELL')
@@ -427,9 +434,16 @@ export function DetailsView({
 
   const ind = telemetry?.indicators || {};
   const rsi = typeof ind.RSI_14 === 'number' ? ind.RSI_14 : null;
+  const rsi5d = typeof ind.RSI_5d_change === 'number' ? ind.RSI_5d_change : null;
   const sma20 = typeof ind.SMA_20 === 'number' ? ind.SMA_20 : null;
   const sma50 = typeof ind.SMA_50 === 'number' ? ind.SMA_50 : null;
   const sma200 = typeof ind.SMA_200 === 'number' ? ind.SMA_200 : null;
+  const sma50Slope = typeof ind.SMA_50_slope_pct === 'number' ? ind.SMA_50_slope_pct : null;
+  const sma200Slope = typeof ind.SMA_200_slope_pct === 'number' ? ind.SMA_200_slope_pct : null;
+  const distSma200 = typeof ind.Dist_SMA200_pct === 'number' ? ind.Dist_SMA200_pct : null;
+  const adx14 = typeof ind.ADX_14 === 'number' ? ind.ADX_14 : null;
+  const plusDi = typeof ind.Plus_DI_14 === 'number' ? ind.Plus_DI_14 : null;
+  const minusDi = typeof ind.Minus_DI_14 === 'number' ? ind.Minus_DI_14 : null;
   const ema20 = typeof ind.EMA_20 === 'number' ? ind.EMA_20 : null;
   const macd = typeof ind.MACD === 'number' ? ind.MACD : null;
   const macdSig = typeof ind.MACD_signal === 'number' ? ind.MACD_signal : null;
@@ -443,6 +457,20 @@ export function DetailsView({
   const willR = typeof ind.Williams_R === 'number' ? ind.Williams_R : null;
 
   const trendRegime = analysis?.trend_regime || telemetry?.trend_regime;
+  const isStablecoin = Boolean(
+    analysis?.is_stablecoin || telemetry?.is_stablecoin || trendRegime === 'STABLECOIN'
+  );
+  const stableMetrics = analysis?.stablecoin_metrics || telemetry?.stablecoin_metrics || null;
+  const macdHistDir = analysis?.macd_hist_direction || telemetry?.macd_hist_direction;
+  const divergence = analysis?.divergence || telemetry?.divergence;
+  const momentumConf = analysis?.momentum_confirmation || telemetry?.momentum_confirmation;
+  const dataQuality = analysis?.data_quality || telemetry?.data_quality || null;
+  const marketStructure = analysis?.market_structure || telemetry?.market_structure || null;
+  const secFundamentals = analysis?.sec_fundamentals || telemetry?.sec_fundamentals || null;
+  const setupStatus =
+    analysis?.setup_status ||
+    (dataQuality?.status === 'INSUFFICIENT_DATA' ? 'INSUFFICIENT_DATA' : undefined);
+  const setupQuality = analysis?.setup_quality || tradeSetup?.setup_quality;
   const rvol = analysis?.rvol ?? telemetry?.rvol ?? null;
   const obvTrend = analysis?.obv_trend || telemetry?.obv_trend;
   const relStrength = analysis?.relative_strength || telemetry?.relative_strength || null;
@@ -457,7 +485,8 @@ export function DetailsView({
   const riskUsd = capital * (riskPct / 100);
   const stopDist = tradeSetup ? Math.abs(tradeSetup.entry_ref - tradeSetup.stop_loss) : 0;
   const rewardDist = tradeSetup ? Math.abs(tradeSetup.target_1 - tradeSetup.entry_ref) : 0;
-  const posUnits = stopDist > 0 ? riskUsd / stopDist : 0;
+  const rawPosUnits = stopDist > 0 ? riskUsd / stopDist : 0;
+  const posUnits = assetType === 'stock' ? Math.floor(rawPosUnits) : rawPosUnits;
   const posNotional = tradeSetup ? posUnits * tradeSetup.entry_ref : 0;
   const potentialProfitUsd = posUnits * rewardDist;
 
@@ -503,6 +532,34 @@ export function DetailsView({
             {earningsHeadline && (
               <div className="text-slate-300 truncate">{earningsHeadline}</div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Data Quality / Freshness Warning Banner */}
+      {dataQuality && (dataQuality.status !== 'VERIFIED' || dataQuality.stale_market_note) && (
+        <div
+          className={`flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs ${
+            dataQuality.status === 'INSUFFICIENT_DATA'
+              ? 'bg-red-500/10 border-red-500/25 text-red-200'
+              : 'bg-amber-400/5 border-amber-400/25 text-amber-200'
+          }`}
+        >
+          <AlertTriangle
+            className={`w-4 h-4 shrink-0 mt-0.5 ${
+              dataQuality.status === 'INSUFFICIENT_DATA' ? 'text-red-400' : 'text-amber-400'
+            }`}
+          />
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold">
+              {dataQuality.status === 'INSUFFICIENT_DATA'
+                ? `INSUFFICIENT_DATA — Nedostaju podaci (${dataQuality.bars_count}/${dataQuality.min_bars_required} barova)`
+                : 'Napomena o svežini tržišne sesije'}
+            </div>
+            <div className="text-slate-300">
+              {dataQuality.stale_market_note ||
+                `Nedostajuća polja: ${dataQuality.missing_fields.join(', ') || 'OHLCV istorija'}`}
+            </div>
           </div>
         </div>
       )}
@@ -553,15 +610,20 @@ export function DetailsView({
                 Režim (200D):{' '}
                 <strong
                   className={
-                    trendRegime === 'UPTREND'
+                    trendRegime === 'STRONG_UPTREND' || trendRegime === 'UPTREND'
                       ? 'text-green-400'
-                      : trendRegime === 'DOWNTREND'
+                      : trendRegime === 'STRONG_DOWNTREND' || trendRegime === 'DOWNTREND'
                         ? 'text-red-400'
                         : 'text-amber-400'
                   }
                 >
                   {trendRegime}
                 </strong>
+                {adx14 !== null && (
+                  <>
+                    {' · '}ADX <strong className="text-slate-200">{adx14.toFixed(1)}</strong>
+                  </>
+                )}
                 {rvol !== null && (
                   <>
                     {' · '}RVOL <strong className="text-slate-200">{rvol.toFixed(2)}x</strong>
@@ -579,6 +641,29 @@ export function DetailsView({
               </span>
             )}
           </div>
+          {dataQuality && (
+            <div className="text-[11px] font-mono text-slate-400 flex flex-wrap items-center gap-2">
+              <span
+                className={
+                  dataQuality.status === 'VERIFIED'
+                    ? 'text-emerald-400 font-semibold'
+                    : dataQuality.status === 'STALE'
+                      ? 'text-amber-400 font-semibold'
+                      : 'text-red-400 font-semibold'
+                }
+              >
+                {dataQuality.status}
+              </span>
+              <span>·</span>
+              <span>As-of: {dataQuality.as_of_label}</span>
+              <span>·</span>
+              <span>Sesija: {dataQuality.session}</span>
+              <span>·</span>
+              <span>
+                {dataQuality.bars_count}D ({dataQuality.source})
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -595,12 +680,17 @@ export function DetailsView({
 
           <button
             type="button"
-            disabled={tracking || loading || refreshing}
+            disabled={tracking || loading || refreshing || isStablecoin}
             onClick={handleTrack}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+            title={
+              isStablecoin
+                ? 'Stablecoin parovi nisu namenjeni swing praćenju u Trackeru'
+                : 'Sačuvaj trenutni swing setup u Trackeru'
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <Plus className="w-4 h-4" />
-            <span>Zaprati u Trackeru</span>
+            <span>{isStablecoin ? 'Stablecoin (Bez trackera)' : 'Zaprati u Trackeru'}</span>
           </button>
         </div>
       </div>
@@ -659,140 +749,283 @@ export function DetailsView({
 
           {!loading && !error && analysis && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {/* Swing Trade Setup + Position Size Calculator */}
-              {tradeSetup && (
-                <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+              {/* Stablecoin Peg Card OR Swing Trade Setup + Strategies + Position Size Calculator */}
+              {isStablecoin ? (
+                <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-cyan-500/20 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                      <Crosshair className="w-4 h-4 text-blue-400" />
-                      <span>Swing Trade Plan ({tradeSetup.horizon})</span>
+                      <Crosshair className="w-4 h-4 text-cyan-400" />
+                      <span>Stablecoin Peg &amp; Depeg Analiza ($1.00)</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                      <span className="text-slate-400">
-                        ATR(14): <strong className="text-slate-200 font-mono">{tradeSetup.atr_pct}%</strong>
-                      </span>
-                      {obvTrend && (
-                        <>
-                          <span className="text-slate-600">·</span>
-                          <span className="text-slate-400">
-                            OBV: <strong className="text-slate-200">{obvTrend}</strong>
-                          </span>
-                        </>
-                      )}
-                      <span className="text-slate-600">·</span>
-                      <span
-                        className={`font-bold text-xs font-mono ${
-                          tradeSetup.direction === 'LONG'
-                            ? 'text-green-400'
-                            : tradeSetup.direction === 'SHORT'
-                              ? 'text-red-400'
-                              : 'text-amber-400'
-                        }`}
-                      >
-                        {tradeSetup.direction} · R:R 1:{tradeSetup.risk_reward}
-                      </span>
-                      {rsi !== null &&
-                        ((recVal.includes('SELL') && rsi < 30) || (recVal.includes('BUY') && rsi > 70)) && (
-                          <span className="text-[11px] font-semibold text-amber-400">
-                            · {rsi < 30 ? 'Oversold oprez (RSI < 30)' : 'Overbought oprez (RSI > 70)'}
-                          </span>
-                        )}
-                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                        stableMetrics?.peg_status === 'PEGGED'
+                          ? 'bg-cyan-400/10 text-cyan-300'
+                          : 'bg-amber-400/10 text-amber-300'
+                      }`}
+                    >
+                      {stableMetrics?.peg_status || 'PEGGED'}
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
                     <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
-                      <div className="text-[11px] text-slate-400">Zona ulaza</div>
-                      <div className="text-xs font-mono font-bold text-white mt-0.5">
-                        {fmtPrice(tradeSetup.entry_low)} – {fmtPrice(tradeSetup.entry_high)}
+                      <div className="text-[11px] text-slate-400">Ciljni Peg</div>
+                      <div className="text-xs font-mono font-bold text-white mt-0.5">$1.0000</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400">Odstupanje od $1.00</div>
+                      <div className="text-xs font-mono font-bold text-cyan-300 mt-0.5">
+                        {stableMetrics
+                          ? `${stableMetrics.peg_deviation_pct >= 0 ? '+' : ''}${stableMetrics.peg_deviation_pct}%`
+                          : '0.000%'}
                       </div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
-                      <div className="text-[11px] text-red-400 font-semibold">Stop-Loss (1.5×ATR)</div>
-                      <div className="text-xs font-mono font-bold text-white mt-0.5">
-                        {fmtPrice(tradeSetup.stop_loss)}
-                      </div>
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400">Normalna Peg Zona</div>
+                      <div className="text-xs font-mono font-bold text-white mt-0.5">$0.9970 – $1.0030</div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
-                      <div className="text-[11px] text-green-400 font-semibold">Target 1</div>
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400">24h Likvidnost</div>
                       <div className="text-xs font-mono font-bold text-white mt-0.5">
-                        {fmtPrice(tradeSetup.target_1)}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-emerald-400/5 border border-emerald-400/20">
-                      <div className="text-[11px] text-emerald-300 font-semibold">Target 2</div>
-                      <div className="text-xs font-mono font-bold text-white mt-0.5">
-                        {fmtPrice(tradeSetup.target_2)}
+                        {stableMetrics && stableMetrics.volume_24h_usd > 0
+                          ? fmtCompactUsd(stableMetrics.volume_24h_usd)
+                          : typeof asset.volume_24h === 'number' && asset.volume_24h > 0
+                            ? fmtCompactUsd(asset.volume_24h)
+                            : 'N/A'}
                       </div>
                     </div>
                   </div>
 
-                  {/* Interactive Position Size Calculator */}
-                  <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
-                        <Calculator className="w-3.5 h-3.5 text-slate-400" />
-                        <span>Kapital ($):</span>
-                      </span>
-                      <input
-                        type="number"
-                        min={100}
-                        step={500}
-                        value={capitalInput}
-                        onChange={(e) => setCapitalInput(e.target.value)}
-                        className="w-24 bg-[#0d1016] border border-white/[0.12] rounded-md px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-blue-400"
-                      />
-                      <span className="text-slate-400 ml-1">Rizik:</span>
-                      {[0.5, 1, 2].map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          onClick={() => setRiskPct(r)}
-                          className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
-                            riskPct === r
-                              ? 'bg-blue-500/25 text-blue-300'
-                              : 'bg-white/[0.04] text-slate-400 hover:text-white'
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {stableMetrics?.issuer_risk_note ||
+                      'Stablecoin vezan za $1.00 — directional swing BUY/SELL signali i R:R odnosi nisu primenljivi. Pratiti odstupanje ispod $0.9950 kao rani depeg signal.'}
+                  </p>
+                </div>
+              ) : (
+                tradeSetup && (
+                  <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                        <Crosshair className="w-4 h-4 text-blue-400" />
+                        <span>Swing Trade Plan ({tradeSetup.horizon || '3–14 trgovačkih dana'})</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                        <span className="text-slate-400">
+                          ATR(14): <strong className="text-slate-200 font-mono">{tradeSetup.atr_pct}%</strong>
+                        </span>
+                        {obvTrend && (
+                          <>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-slate-400">
+                              OBV: <strong className="text-slate-200">{obvTrend}</strong>
+                            </span>
+                          </>
+                        )}
+                        <span className="text-slate-600">·</span>
+                        <span
+                          className={`font-bold text-xs font-mono ${
+                            tradeSetup.direction === 'LONG'
+                              ? 'text-green-400'
+                              : tradeSetup.direction === 'SHORT'
+                                ? 'text-red-400'
+                                : 'text-amber-400'
                           }`}
                         >
-                          {r}%
-                        </button>
-                      ))}
+                          {tradeSetup.direction} · Ind. R:R 1:{tradeSetup.risk_reward}
+                          {typeof tradeSetup.net_risk_reward === 'number' && (
+                            <span className="text-slate-400 font-normal">
+                              {' '}
+                              (Neto 1:{tradeSetup.net_risk_reward})
+                            </span>
+                          )}
+                        </span>
+                        {setupQuality && (
+                          <span className="text-[11px] font-mono text-slate-400">
+                            · {setupQuality}
+                          </span>
+                        )}
+                        {rsi !== null &&
+                          ((recVal.includes('SELL') && rsi < 30) || (recVal.includes('BUY') && rsi > 70)) && (
+                            <span className="text-[11px] font-semibold text-amber-400">
+                              · {rsi < 30 ? 'Oversold oprez (RSI < 30)' : 'Overbought oprez (RSI > 70)'}
+                            </span>
+                          )}
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
-                      <div>
-                        <span className="text-slate-400">Maks. rizik: </span>
-                        <strong className="font-mono text-red-400">${riskUsd.toFixed(0)}</strong>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
+                      <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                        <div className="text-[11px] text-slate-400">Referentna zona</div>
+                        <div className="text-xs font-mono font-bold text-white mt-0.5">
+                          {fmtPrice(tradeSetup.entry_low)} – {fmtPrice(tradeSetup.entry_high)}
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-slate-400">Pozicija: </span>
-                        <strong className="font-mono text-white">
-                          {posUnits < 1 ? posUnits.toFixed(4) : posUnits.toFixed(2)} {ticker}
-                        </strong>{' '}
-                        <span className="text-slate-500 font-mono">
-                          (${Math.round(posNotional).toLocaleString('en-US')})
+                      <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
+                        <div className="text-[11px] text-red-400 font-semibold">Stop-Loss (1.5×ATR)</div>
+                        <div className="text-xs font-mono font-bold text-white mt-0.5">
+                          {fmtPrice(tradeSetup.stop_loss)}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
+                        <div className="text-[11px] text-green-400 font-semibold">Target 1</div>
+                        <div className="text-xs font-mono font-bold text-white mt-0.5">
+                          {fmtPrice(tradeSetup.target_1)}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-emerald-400/5 border border-emerald-400/20">
+                        <div className="text-[11px] text-emerald-300 font-semibold">Target 2</div>
+                        <div className="text-xs font-mono font-bold text-white mt-0.5">
+                          {fmtPrice(tradeSetup.target_2)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Separated Pullback vs Breakout Strategies (P0.3 & P0.4) */}
+                    {(tradeSetup.pullback_strategy || tradeSetup.breakout_strategy) && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {[tradeSetup.pullback_strategy, tradeSetup.breakout_strategy]
+                          .filter((s): s is NonNullable<typeof s> => Boolean(s))
+                          .map((strat) => (
+                            <div
+                              key={strat.name}
+                              className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.07] space-y-1.5 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-white">{strat.label}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                    strat.status === 'ACTIVE'
+                                      ? 'bg-green-400/15 text-green-300'
+                                      : strat.status === 'CONDITIONAL'
+                                        ? 'bg-blue-400/15 text-blue-300'
+                                        : 'bg-amber-400/10 text-amber-300'
+                                  }`}
+                                >
+                                  {strat.status} · R:R 1:{strat.risk_reward}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-300">{strat.condition}</div>
+                              <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 pt-1 text-[11px] font-mono tabular-nums text-slate-300">
+                                <span>
+                                  Ulaz: <strong className="text-white">{fmtPrice(strat.entry_low)}–{fmtPrice(strat.entry_high)}</strong>
+                                </span>
+                                <span>
+                                  Stop: <strong className="text-red-300">{fmtPrice(strat.stop_loss)}</strong>
+                                </span>
+                                <span>
+                                  TP1 / TP2: <strong className="text-green-300">{fmtPrice(strat.target_1)} / {fmtPrice(strat.target_2)}</strong>
+                                </span>
+                                <span>
+                                  Neto R:R: <strong className="text-slate-200">1:{strat.net_risk_reward}</strong>
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 pt-0.5">
+                                <span className="text-slate-500">Invalidacija:</span> {strat.invalidation}
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
+                    {tradeSetup.entry_caution && (
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-400/5 border border-amber-400/25 text-[11px] text-amber-300">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          <strong>ENTRY_CAUTION:</strong>{' '}
+                          {tradeSetup.entry_caution_reason ||
+                            'Cena je preblizu nepotvrđenom strukturnom nivou (< 0.5×ATR). Preporučuje se WAIT.'}
                         </span>
                       </div>
-                      <div>
-                        <span className="text-slate-400">Potencijal (TP1): </span>
-                        <strong className="font-mono text-green-400">+${potentialProfitUsd.toFixed(0)}</strong>
+                    )}
+
+                    {tradeSetup.structural_blocker && (
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-400/5 border border-amber-400/20 text-[11px] text-amber-300 tabular-nums">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Strukturna prepreka pre Target 1:{' '}
+                          <strong className="font-mono">{tradeSetup.structural_blocker_label || '52W nivo'} ({fmtPrice(tradeSetup.structural_blocker)})</strong>
+                          {typeof tradeSetup.structural_rr === 'number' && (
+                            <> · R:R do prvog zida je <strong className="font-mono">1:{tradeSetup.structural_rr}</strong></>
+                          )}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Interactive Position Size Calculator */}
+                    <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
+                          <Calculator className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Kapital ($):</span>
+                        </span>
+                        <input
+                          type="number"
+                          min={100}
+                          step={500}
+                          value={capitalInput}
+                          onChange={(e) => setCapitalInput(e.target.value)}
+                          className="w-24 bg-[#0d1016] border border-white/[0.12] rounded-md px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-blue-400"
+                        />
+                        <span className="text-slate-400 ml-1">Rizik:</span>
+                        {[0.5, 1, 2].map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => setRiskPct(r)}
+                            className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
+                              riskPct === r
+                                ? 'bg-blue-500/25 text-blue-300'
+                                : 'bg-white/[0.04] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {r}%
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+                        <div>
+                          <span className="text-slate-400">Maks. rizik: </span>
+                          <strong className="font-mono text-red-400">${riskUsd.toFixed(0)}</strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Pozicija: </span>
+                          <strong className="font-mono text-white">
+                            {assetType === 'stock'
+                              ? `${posUnits} akc.`
+                              : `${posUnits < 1 ? posUnits.toFixed(4) : posUnits.toFixed(2)} ${ticker}`}
+                          </strong>{' '}
+                          <span className="text-slate-500 font-mono">
+                            (${Math.round(posNotional).toLocaleString('en-US')})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Potencijal (TP1): </span>
+                          <strong className="font-mono text-green-400">+${potentialProfitUsd.toFixed(0)}</strong>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
+                )
               )}
 
               {/* Stance & Summary */}
               <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400 font-medium">Tržišni stav (Stance)</span>
-                  <span className={`font-bold ${stanceColor}`}>{stanceVal}</span>
+                  <span className="text-slate-400 font-medium">Tržišni stav (Outlook)</span>
+                  <div className="flex items-center gap-2">
+                    <span className={`font-bold ${stanceColor}`}>{stanceVal}</span>
+                    {setupStatus && (
+                      <span className="text-[11px] font-mono text-slate-400">· {setupStatus}</span>
+                    )}
+                  </div>
                 </div>
                 <div className="h-px bg-white/[0.07]" />
                 <p className="text-xs text-slate-300 leading-relaxed">{analysis.summary || ''}</p>
                 <div className="pt-1 flex items-center justify-between text-xs border-t border-white/[0.06]">
                   <div>
-                    <span className="text-slate-400 mr-2">Preporuka:</span>
+                    <span className="text-slate-400 mr-2">Akcija:</span>
                     <span className={`inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${recColor}`}>
                       {recVal}
                     </span>
@@ -806,39 +1039,70 @@ export function DetailsView({
                 </div>
               </div>
 
-              {/* 7D Forecast */}
-              <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                    <TrendingUp className="w-4 h-4 text-blue-400" />
-                    <span>7D Projekcija cene</span>
+              {/* Swing Targets & Horizon (replaces uncalibrated 7D Price Projection / Confidence %) */}
+              {isStablecoin ? (
+                <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <TrendingUp className="w-4 h-4 text-cyan-400" />
+                      <span>Pragovi Depeg Zaštite</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400">Paritet $1.00</span>
                   </div>
-                  <span className="text-[11px] text-slate-400 tabular-nums">
-                    Pouzdanost {Number(forecast.confidence || 65)}%
-                  </span>
-                </div>
-                <div className="h-px bg-white/[0.07]" />
-                <div className="flex items-baseline justify-between">
-                  <span className="text-xs text-slate-400">Očekivana cena (7D)</span>
-                  <span className="text-2xl font-bold text-white font-mono tabular-nums">
-                    {fmtPrice(expPrice)}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
-                    <div className="text-[11px] font-semibold text-green-400">Bull scenario</div>
-                    <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
-                      {fmtPrice(bullPrice)}
+                  <div className="h-px bg-white/[0.07]" />
+                  <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-cyan-400/5 border border-cyan-400/20">
+                      <div className="text-[11px] font-semibold text-cyan-300">Rano upozorenje</div>
+                      <div className="text-sm font-bold text-white font-mono mt-0.5">&lt;$0.9950 / &gt;$1.0050</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
+                      <div className="text-[11px] font-semibold text-red-400">Depeg rizik prag</div>
+                      <div className="text-sm font-bold text-white font-mono mt-0.5">&lt;$0.9900</div>
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
-                    <div className="text-[11px] font-semibold text-red-400">Bear scenario</div>
-                    <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
-                      {fmtPrice(bearPrice)}
+                  <p className="text-[11px] text-slate-400">
+                    Stablecoin služi za likvidnost; ne generišu se directional swing ciljevi ni procene verovatnoće.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <TrendingUp className="w-4 h-4 text-blue-400" />
+                      <span>Swing Ciljevi &amp; Horizont</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      Verovatnoća: Nije procenjena
+                    </span>
+                  </div>
+                  <div className="h-px bg-white/[0.07]" />
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs text-slate-400">
+                      Horizont: {tradeSetup?.horizon || analysis?.horizon_label || '3–14 trgovačkih dana'}
+                    </span>
+                    <span className="text-sm font-bold text-white font-mono tabular-nums">
+                      Ind. Spot R:R 1:{tradeSetup?.risk_reward ?? 'N/A'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
+                      <div className="text-[11px] font-semibold text-green-400">Target 1 / Target 2</div>
+                      <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
+                        {fmtPrice(tradeSetup?.target_1 ?? expPrice)} / {fmtPrice(tradeSetup?.target_2 ?? bullPrice)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
+                      <div className="text-[11px] font-semibold text-red-400">Stop-Loss (Invalidacija)</div>
+                      <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
+                        {fmtPrice(tradeSetup?.stop_loss ?? bearPrice)}
+                      </div>
                     </div>
                   </div>
+                  <p className="text-[11px] text-slate-500">
+                    Bez nekalibrisane 7D prognoze cene — nivoi su izvedeni deterministički iz ATR(14) i tržišne strukture.
+                  </p>
                 </div>
-              </div>
+              )}
 
               {/* Catalysts */}
               <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
@@ -868,11 +1132,28 @@ export function DetailsView({
             {[
               {
                 label: 'Trend Režim (200D)',
-                val: trendRegime || 'SIDEWAYS',
+                val: trendRegime || 'RANGE',
                 hint:
-                  sma50 !== null && sma200 !== null
-                    ? `SMA50 ${sma50 >= sma200 ? '≥' : '<'} SMA200`
-                    : 'Strukturni pravac',
+                  distSma200 !== null
+                    ? `Cena vs SMA200: ${distSma200 >= 0 ? '+' : ''}${distSma200.toFixed(1)}%`
+                    : sma50 !== null && sma200 !== null
+                      ? `SMA50 ${sma50 >= sma200 ? '≥' : '<'} SMA200`
+                      : 'Strukturni pravac',
+              },
+              {
+                label: 'ADX (14) & ±DI',
+                val:
+                  adx14 !== null
+                    ? `${adx14.toFixed(1)} (${plusDi !== null ? `+${plusDi.toFixed(0)}` : 'N/A'} / ${minusDi !== null ? `-${minusDi.toFixed(0)}` : 'N/A'})`
+                    : 'N/A',
+                hint:
+                  adx14 === null
+                    ? 'Nedovoljno podataka'
+                    : adx14 >= 25
+                      ? 'Snažan usmereni trend'
+                      : adx14 < 18
+                        ? 'Konsolidacija / range'
+                        : 'Umerena snaga trenda',
               },
               {
                 label: 'SMA (50) / SMA (200)',
@@ -880,7 +1161,24 @@ export function DetailsView({
                   sma50 !== null || sma200 !== null
                     ? `${sma50 !== null ? fmtPrice(sma50) : 'N/A'} / ${sma200 !== null ? fmtPrice(sma200) : 'N/A'}`
                     : 'N/A',
-                hint: 'Srednjoročni i dugoročni prosek',
+                hint:
+                  sma50Slope !== null || sma200Slope !== null
+                    ? `Nagib 50D: ${sma50Slope !== null ? `${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'N/A'} · 200D: ${sma200Slope !== null ? `${sma200Slope >= 0 ? '+' : ''}${sma200Slope.toFixed(1)}%` : 'N/A'}`
+                    : 'Srednjoročni i dugoročni prosek',
+              },
+              {
+                label: 'Momentum & Divergencija (25D)',
+                val: momentumConf || 'PARTIAL',
+                hint: `RSI 5DΔ: ${rsi5d !== null ? `${rsi5d >= 0 ? '+' : ''}${rsi5d.toFixed(1)}` : 'N/A'} · Hist: ${macdHistDir || 'UNKNOWN'}${divergence && divergence !== 'NONE' ? ` · 25D DIV ${divergence}` : ' · 25D bez div.'}`,
+              },
+              {
+                label: 'Struktura (Podrška / Otpor)',
+                val: marketStructure
+                  ? `${fmtPrice(marketStructure.nearest_support)} / ${fmtPrice(marketStructure.nearest_resistance)}`
+                  : 'N/A',
+                hint: marketStructure
+                  ? `Sup -${marketStructure.dist_to_support_atr}×ATR · Res +${marketStructure.dist_to_resistance_atr}×ATR${marketStructure.breakout_confirmed ? ' · Proboj potvrđen' : ''}`
+                  : 'Pivot nivoi cene',
               },
               {
                 label: 'Relativni Volumen (RVOL)',
@@ -895,7 +1193,7 @@ export function DetailsView({
                         : 'Normalan / tih volumen',
               },
               {
-                label: 'OBV Tok (10D)',
+                label: 'OBV Tok (10D, ±12%)',
                 val: obvTrend || 'NEUTRALNO',
                 hint:
                   telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined
@@ -908,12 +1206,12 @@ export function DetailsView({
                 hint: 'Godišnji raspon cene',
               },
               {
-                label: relStrength ? `RS vs ${relStrength.benchmark} (30D)` : 'Relativna snaga (30D)',
+                label: relStrength ? `RS vs ${relStrength.benchmark} (5D/20D/60D)` : 'Relativna snaga (20D/30D)',
                 val: relStrength
                   ? `${relStrength.spread_pct >= 0 ? '+' : ''}${relStrength.spread_pct}% (${relStrength.status})`
                   : 'Benchmark indeks',
                 hint: relStrength
-                  ? `${ticker} ${relStrength.asset_return_30d}% vs ${relStrength.benchmark} ${relStrength.benchmark_return_30d}%`
+                  ? `5D: ${typeof relStrength.spread_5d === 'number' ? `${relStrength.spread_5d >= 0 ? '+' : ''}${relStrength.spread_5d}%` : 'N/A'} · 30D: ${relStrength.asset_return_30d}% vs ${relStrength.benchmark_return_30d}% · 60D: ${typeof relStrength.spread_60d === 'number' ? `${relStrength.spread_60d >= 0 ? '+' : ''}${relStrength.spread_60d}%` : 'N/A'}`
                   : 'Poređenje sa tržištem',
               },
               {
@@ -1134,7 +1432,7 @@ export function DetailsView({
                   </div>
                 </div>
               ) : relStrength ? (
-                <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs font-mono tabular-nums">
                   <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
                     <div className="text-[11px] text-slate-400 font-sans">Prinos {ticker} (30D)</div>
                     <div className={`font-bold mt-0.5 ${relStrength.asset_return_30d >= 0 ? 'text-green-400' : 'text-red-400'}`}>
@@ -1149,6 +1447,40 @@ export function DetailsView({
                       {relStrength.benchmark_return_30d}%
                     </div>
                   </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Spread (5D / 60D)</div>
+                    <div className="text-white font-bold mt-0.5">
+                      {typeof relStrength.spread_5d === 'number'
+                        ? `${relStrength.spread_5d >= 0 ? '+' : ''}${relStrength.spread_5d}%`
+                        : 'N/A'}{' '}
+                      /{' '}
+                      {typeof relStrength.spread_60d === 'number'
+                        ? `${relStrength.spread_60d >= 0 ? '+' : ''}${relStrength.spread_60d}%`
+                        : 'N/A'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Beta (1Y)</div>
+                    <div className="text-white font-bold mt-0.5">
+                      {typeof relStrength.beta_1y === 'number' ? relStrength.beta_1y.toFixed(2) : 'N/A'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Realizovana Vol. (1Y)</div>
+                    <div className="text-white font-bold mt-0.5">
+                      {typeof relStrength.realized_vol_1y_pct === 'number'
+                        ? `${relStrength.realized_vol_1y_pct}%`
+                        : 'N/A'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Max Drawdown (1Y)</div>
+                    <div className="text-red-400 font-bold mt-0.5">
+                      {typeof relStrength.max_drawdown_1y_pct === 'number'
+                        ? `${relStrength.max_drawdown_1y_pct}%`
+                        : 'N/A'}
+                    </div>
+                  </div>
                 </div>
               ) : (
                 <p className="text-xs text-slate-400">
@@ -1157,6 +1489,154 @@ export function DetailsView({
               )}
             </div>
           </div>
+
+          {/* SEC EDGAR Fundamentals & Filings (US Equities) */}
+          {secFundamentals && (
+            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <Globe className="w-4 h-4 text-blue-400" />
+                  <span>SEC EDGAR Fundamenti &amp; Prijave ({secFundamentals.entity_name})</span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-400">
+                  CIK {secFundamentals.cik}
+                  {secFundamentals.valuation_period_label
+                    ? ` · ${secFundamentals.valuation_period_label}`
+                    : `${secFundamentals.latest_form ? ` · ${secFundamentals.latest_form}` : ''}${secFundamentals.fiscal_period_end ? ` (${secFundamentals.fiscal_period_end})` : ''}`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">
+                    Prihodi {secFundamentals.valuation_basis === 'TTM' ? '(TTM)' : '(Annual)'}
+                  </div>
+                  <div className="text-white font-bold mt-0.5">
+                    {typeof (secFundamentals.ttm_revenue ?? secFundamentals.revenue) === 'number'
+                      ? fmtCompactUsd((secFundamentals.ttm_revenue ?? secFundamentals.revenue)!)
+                      : 'N/A'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">
+                    EBIT {secFundamentals.valuation_basis === 'TTM' ? '(TTM)' : ''} &amp; Op. Marža
+                  </div>
+                  <div className="text-white font-bold mt-0.5">
+                    {typeof (secFundamentals.ttm_operating_income ?? secFundamentals.operating_income) === 'number'
+                      ? fmtCompactUsd((secFundamentals.ttm_operating_income ?? secFundamentals.operating_income)!)
+                      : 'N/A'}
+                    {typeof secFundamentals.operating_margin_pct === 'number'
+                      ? ` (${secFundamentals.operating_margin_pct}%)`
+                      : ''}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">
+                    Free Cash Flow {secFundamentals.valuation_basis === 'TTM' ? '(TTM)' : ''}
+                  </div>
+                  <div
+                    className={`font-bold mt-0.5 ${
+                      typeof (secFundamentals.ttm_free_cash_flow ?? secFundamentals.free_cash_flow) === 'number' &&
+                      (secFundamentals.ttm_free_cash_flow ?? secFundamentals.free_cash_flow)! < 0
+                        ? 'text-red-400'
+                        : 'text-emerald-400'
+                    }`}
+                  >
+                    {typeof (secFundamentals.ttm_free_cash_flow ?? secFundamentals.free_cash_flow) === 'number'
+                      ? fmtCompactUsd((secFundamentals.ttm_free_cash_flow ?? secFundamentals.free_cash_flow)!)
+                      : 'N/A'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">Neto Dug / EPS</div>
+                  <div className="text-white font-bold mt-0.5">
+                    {typeof secFundamentals.net_debt === 'number'
+                      ? fmtCompactUsd(secFundamentals.net_debt)
+                      : 'N/A'}
+                    {typeof secFundamentals.eps_diluted === 'number'
+                      ? ` · $${secFundamentals.eps_diluted.toFixed(2)}`
+                      : ''}
+                  </div>
+                </div>
+              </div>
+
+              {secFundamentals.latest_quarter && (
+                <div className="px-2.5 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-300">
+                  <span className="text-slate-400 font-sans">
+                    Poslednji kvartal ({secFundamentals.latest_quarter.form} kraj{' '}
+                    {secFundamentals.latest_quarter.fiscal_period_end}):
+                  </span>
+                  <span>
+                    Prihod{' '}
+                    <strong className="text-white">
+                      {typeof secFundamentals.latest_quarter.revenue === 'number'
+                        ? fmtCompactUsd(secFundamentals.latest_quarter.revenue)
+                        : 'N/A'}
+                    </strong>
+                    {' · '}EBIT{' '}
+                    <strong className="text-white">
+                      {typeof secFundamentals.latest_quarter.operating_income === 'number'
+                        ? fmtCompactUsd(secFundamentals.latest_quarter.operating_income)
+                        : 'N/A'}
+                    </strong>
+                    {' · '}FCF{' '}
+                    <strong className="text-white">
+                      {typeof secFundamentals.latest_quarter.free_cash_flow === 'number'
+                        ? fmtCompactUsd(secFundamentals.latest_quarter.free_cash_flow)
+                        : 'N/A'}
+                    </strong>
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono text-slate-300 tabular-nums">
+                <span>
+                  P/S: <strong className="text-white">{secFundamentals.price_to_sales ?? 'N/A'}x</strong>
+                </span>
+                <span>
+                  EV/EBIT: <strong className="text-white">{secFundamentals.ev_to_ebit ?? 'N/A'}x</strong>
+                </span>
+                <span>
+                  FCF Yield:{' '}
+                  <strong className="text-white">
+                    {typeof secFundamentals.fcf_yield_pct === 'number'
+                      ? `${secFundamentals.fcf_yield_pct}%`
+                      : 'N/A'}
+                  </strong>
+                  {secFundamentals.fcf_yield_formula && (
+                    <span className="text-slate-500"> ({secFundamentals.fcf_yield_formula})</span>
+                  )}
+                </span>
+              </div>
+
+              {secFundamentals.recent_filings.length > 0 && (
+                <div className="pt-2 border-t border-white/[0.06] space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-400">Poslednje SEC prijave:</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {secFundamentals.recent_filings.slice(0, 4).map((f, idx) => (
+                      <div key={idx} className="text-[11px] text-slate-300 flex items-center gap-1.5 truncate">
+                        <span className="font-mono font-semibold text-blue-300 shrink-0">{f.form}</span>
+                        <span className="font-mono text-slate-500 shrink-0">{f.filing_date}</span>
+                        {f.url ? (
+                          <a
+                            href={f.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="truncate hover:text-blue-300 inline-flex items-center gap-1"
+                          >
+                            <span className="truncate">{f.description || f.form}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0 text-slate-500" />
+                          </a>
+                        ) : (
+                          <span className="truncate">{f.description || f.form}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Indicator Interpretation Guide */}
           <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
@@ -1264,6 +1744,7 @@ export function DetailsView({
                       <div className="text-xs text-slate-300">{h.text}</div>
                     )}
                     <div className="text-[11px] text-slate-500">
+                      {h.event_type ? `${h.event_type} · ` : ''}
                       {h.source || 'RSS'}
                       {h.age_label ? ` · ${h.age_label}` : ''}
                       {' · '}

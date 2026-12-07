@@ -262,7 +262,15 @@ export function DashboardTab({
   async function handleQuickTrack(e: React.MouseEvent, asset: MarketAsset, sc: ScreenerAsset | null) {
     e.stopPropagation();
     const idLower = asset.id.toLowerCase();
-    if (trackedIds.has(idLower) || !sc || trackingId === asset.id) return;
+    if (
+      trackedIds.has(idLower) ||
+      !sc ||
+      trackingId === asset.id ||
+      sc.is_stablecoin ||
+      sc.trend_regime === 'STABLECOIN'
+    ) {
+      return;
+    }
     setTrackingId(asset.id);
     const price = sc.current_price || asset.current_price || 0;
     const isShort = sc.direction === 'SHORT';
@@ -334,11 +342,18 @@ export function DashboardTab({
       if (screenerFilter === 'ALL') return true;
       if (!sc) return false;
       if (screenerFilter === 'ACTIONABLE') {
-        return sc.recommendation === 'BUY' || sc.recommendation === 'SELL';
+        const action = sc.trade_action || sc.recommendation;
+        return action === 'BUY' || action === 'SELL';
       }
-      if (screenerFilter === 'UPTREND') return sc.trend_regime === 'UPTREND';
-      if (screenerFilter === 'DOWNTREND') return sc.trend_regime === 'DOWNTREND';
-      if (screenerFilter === 'RR2') return sc.rr_meets_2;
+      if (screenerFilter === 'UPTREND') {
+        return sc.trend_regime === 'UPTREND' || sc.trend_regime === 'STRONG_UPTREND';
+      }
+      if (screenerFilter === 'DOWNTREND') {
+        return sc.trend_regime === 'DOWNTREND' || sc.trend_regime === 'STRONG_DOWNTREND';
+      }
+      if (screenerFilter === 'RR2') {
+        return !sc.is_stablecoin && sc.trend_regime !== 'STABLECOIN' && sc.risk_reward >= 2.0;
+      }
       return true;
     });
 
@@ -346,13 +361,13 @@ export function DashboardTab({
 
     return [...filtered].sort((x, y) => {
       if (screenerSort === 'BEST_RR') {
-        const rrX = x.sc?.best_rr ?? -1;
-        const rrY = y.sc?.best_rr ?? -1;
+        const rrX = x.sc && !x.sc.is_stablecoin ? x.sc.risk_reward : -1;
+        const rrY = y.sc && !y.sc.is_stablecoin ? y.sc.risk_reward : -1;
         return rrY - rrX;
       }
       if (screenerSort === 'DIST_ASC') {
-        const dX = x.sc ? (x.sc.in_entry_zone ? 0 : Math.abs(x.sc.dist_to_entry_pct)) : 9999;
-        const dY = y.sc ? (y.sc.in_entry_zone ? 0 : Math.abs(y.sc.dist_to_entry_pct)) : 9999;
+        const dX = x.sc && !x.sc.is_stablecoin ? (x.sc.in_entry_zone ? 0 : Math.abs(x.sc.dist_to_entry_pct)) : 9999;
+        const dY = y.sc && !y.sc.is_stablecoin ? (y.sc.in_entry_zone ? 0 : Math.abs(y.sc.dist_to_entry_pct)) : 9999;
         return dX - dY;
       }
       if (screenerSort === 'CHANGE_DESC') {
@@ -368,7 +383,10 @@ export function DashboardTab({
   }, [enrichedAssets, filterQuery, screenerFilter, screenerSort]);
 
   const rr2Count = useMemo(
-    () => Object.values(screenerMap).filter((s) => s.rr_meets_2).length,
+    () =>
+      Object.values(screenerMap).filter(
+        (s) => !s.is_stablecoin && s.trend_regime !== 'STABLECOIN' && s.risk_reward >= 2.0
+      ).length,
     [screenerMap]
   );
 
@@ -564,19 +582,26 @@ export function DashboardTab({
                 const isPositive = change >= 0;
                 const hasHttpImage = Boolean(a.icon && a.icon.startsWith('http'));
 
-                const recClass =
-                  sc?.recommendation === 'BUY'
+                const isStable = Boolean(sc?.is_stablecoin || sc?.trend_regime === 'STABLECOIN');
+                const displayAction = isStable ? 'HOLD' : sc?.trade_action || sc?.recommendation || 'WAIT';
+                const recClass = isStable
+                  ? 'text-cyan-300 bg-cyan-400/10'
+                  : displayAction === 'BUY'
                     ? 'text-green-400 bg-green-400/10'
-                    : sc?.recommendation === 'SELL'
+                    : displayAction === 'SELL'
                       ? 'text-red-400 bg-red-400/10'
                       : 'text-amber-300 bg-amber-400/10';
 
                 const regimeClass =
-                  sc?.trend_regime === 'UPTREND'
-                    ? 'text-green-400'
-                    : sc?.trend_regime === 'DOWNTREND'
-                      ? 'text-red-400'
-                      : 'text-slate-300';
+                  sc?.trend_regime === 'STABLECOIN'
+                    ? 'text-cyan-300'
+                    : sc?.trend_regime === 'STRONG_UPTREND' || sc?.trend_regime === 'UPTREND'
+                      ? 'text-green-400'
+                      : sc?.trend_regime === 'STRONG_DOWNTREND' || sc?.trend_regime === 'DOWNTREND'
+                        ? 'text-red-400'
+                        : sc?.trend_regime === 'TRANSITION'
+                          ? 'text-amber-400'
+                          : 'text-slate-300';
 
                 return (
                   <tr
@@ -620,7 +645,13 @@ export function DashboardTab({
                             </span>
                             {sc && (
                               <span className="sm:hidden text-slate-300">
-                                · {sc.recommendation} 1:{sc.best_rr.toFixed(2)}
+                                {isStable
+                                  ? `· HOLD · Peg ${
+                                      sc.stablecoin_metrics
+                                        ? `${sc.stablecoin_metrics.peg_deviation_pct >= 0 ? '+' : ''}${sc.stablecoin_metrics.peg_deviation_pct}%`
+                                        : '$1.00'
+                                    }`
+                                  : `· ${displayAction} Ind. 1:${sc.risk_reward.toFixed(2)}`}
                               </span>
                             )}
                           </div>
@@ -650,6 +681,9 @@ export function DashboardTab({
                                   : ''}
                             </span>
                             <span>· ATR {sc.atr_pct.toFixed(1)}%</span>
+                            {typeof sc.adx14 === 'number' && (
+                              <span>· ADX {sc.adx14.toFixed(0)}</span>
+                            )}
                           </div>
                         </div>
                       ) : (
@@ -661,45 +695,109 @@ export function DashboardTab({
 
                     <td className="py-2.5 px-3 hidden sm:table-cell">
                       {sc ? (
-                        <div className="space-y-0.5 font-mono tabular-nums">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${recClass}`}>
-                              {sc.recommendation}
-                            </span>
-                            <span
-                              className={`text-xs font-semibold ${
-                                sc.rr_meets_2 ? 'text-emerald-400' : 'text-slate-300'
-                              }`}
-                              title={`R:R sa trenutne cene 1:${sc.risk_reward.toFixed(2)} · Najbolja ivica zone 1:${sc.best_rr.toFixed(2)}`}
-                            >
-                              1:{sc.best_rr.toFixed(2)}
-                            </span>
-                            {sc.rsi_caution && (
+                        isStable ? (
+                          <div className="space-y-0.5 font-mono tabular-nums">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <span
-                                title={
-                                  sc.rsi_caution === 'OVERSOLD_SELL'
-                                    ? 'RSI < 30: Visok rizik kratkoročnog tehničkog odbitka uprkos SELL signalu'
-                                    : 'RSI > 70: Prekupljeno stanje — visok rizik povlačenja uprkos BUY signalu'
-                                }
-                                className="text-[10px] font-sans font-semibold text-amber-400"
+                                className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${recClass}`}
+                                title="Stablecoin vezan za $1.00 — ne daje se swing BUY/SELL signal"
                               >
-                                {sc.rsi_caution === 'OVERSOLD_SELL' ? 'Oversold oprez' : 'Overbought oprez'}
+                                HOLD
                               </span>
-                            )}
+                              <span
+                                className={`text-xs font-semibold ${
+                                  sc.stablecoin_metrics?.peg_status === 'PEGGED'
+                                    ? 'text-cyan-300'
+                                    : 'text-amber-400'
+                                }`}
+                              >
+                                Peg{' '}
+                                {sc.stablecoin_metrics
+                                  ? `${sc.stablecoin_metrics.peg_deviation_pct >= 0 ? '+' : ''}${sc.stablecoin_metrics.peg_deviation_pct}%`
+                                  : '0.00%'}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Stablecoin · {sc.stablecoin_metrics?.peg_status || 'PEGGED'} · Bez swing signala
+                            </div>
                           </div>
-                          <div className="text-[10px] text-slate-400">
-                            <span className={sc.in_entry_zone ? 'text-blue-300 font-semibold' : ''}>
-                              {sc.in_entry_zone
-                                ? 'U zoni ulaza'
-                                : `${sc.dist_to_entry_pct >= 0 ? '+' : ''}${sc.dist_to_entry_pct.toFixed(1)}% do ulaza`}
-                            </span>
-                            {' · '}
-                            <span>
-                              T1 {sc.target_pct >= 0 ? '+' : ''}
-                              {sc.target_pct.toFixed(1)}%
-                            </span>
+                        ) : (
+                          <div className="space-y-0.5 font-mono tabular-nums">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${recClass}`}
+                                title={
+                                  sc.market_outlook
+                                    ? `Outlook: ${sc.market_outlook} · Akcija: ${displayAction} · Status: ${sc.setup_status || 'CONDITIONAL'}`
+                                    : undefined
+                                }
+                              >
+                                {displayAction}
+                              </span>
+                              <span
+                                className={`text-xs font-semibold ${
+                                  sc.risk_reward >= 2.0 ? 'text-emerald-400' : 'text-slate-300'
+                                }`}
+                                title={`Indikativni Spot R:R sa trenutne cene 1:${sc.risk_reward.toFixed(2)}${typeof sc.net_risk_reward === 'number' ? ` · Neto 1:${sc.net_risk_reward.toFixed(2)}` : ''}${sc.best_rr > sc.risk_reward + 0.05 ? ` · Uslovni R:R na ivici pullback zone 1:${sc.best_rr.toFixed(2)}` : ''}`}
+                              >
+                                Ind. 1:{sc.risk_reward.toFixed(2)}
+                              </span>
+                              {sc.best_rr > sc.risk_reward + 0.05 && (
+                                <span
+                                  className={`text-[11px] ${
+                                    sc.best_rr >= 2.0 ? 'text-emerald-400/80' : 'text-slate-400'
+                                  }`}
+                                  title="Uslovni R:R ako cena uđe u pullback zonu ulaza"
+                                >
+                                  · Uslovni 1:{sc.best_rr.toFixed(2)}
+                                </span>
+                              )}
+                              {sc.data_quality_status === 'INSUFFICIENT_DATA' && (
+                                <span
+                                  title="Nedovoljno istorijskih podataka za pouzdan swing signal"
+                                  className="text-[10px] font-sans font-semibold text-red-400"
+                                >
+                                  Nedovoljno podataka
+                                </span>
+                              )}
+                              {sc.entry_caution && (
+                                <span
+                                  title={
+                                    sc.entry_caution_reason ||
+                                    'Najbliži strukturni zid je bliže od 0.5×ATR — sačekati povlačenje ili potvrđen proboj'
+                                  }
+                                  className="text-[10px] font-sans font-semibold text-amber-400"
+                                >
+                                  Oprez zid
+                                </span>
+                              )}
+                              {sc.rsi_caution && (
+                                <span
+                                  title={
+                                    sc.rsi_caution === 'OVERSOLD_SELL'
+                                      ? 'RSI < 30: Visok rizik kratkoročnog tehničkog odbitka uprkos SELL signalu'
+                                      : 'RSI > 70: Prekupljeno stanje — visok rizik povlačenja uprkos BUY signalu'
+                                  }
+                                  className="text-[10px] font-sans font-semibold text-amber-400"
+                                >
+                                  {sc.rsi_caution === 'OVERSOLD_SELL' ? 'Oversold oprez' : 'Overbought oprez'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              <span className={sc.in_entry_zone ? 'text-blue-300 font-semibold' : ''}>
+                                {sc.in_entry_zone
+                                  ? 'U zoni ulaza'
+                                  : `${sc.dist_to_entry_pct >= 0 ? '+' : ''}${sc.dist_to_entry_pct.toFixed(1)}% do ulaza`}
+                              </span>
+                              {' · '}
+                              <span>
+                                T1 {sc.target_pct >= 0 ? '+' : ''}
+                                {sc.target_pct.toFixed(1)}%
+                              </span>
+                            </div>
                           </div>
-                        </div>
+                        )
                       ) : (
                         <span className="text-[11px] font-mono text-slate-500">
                           {screenerLoading ? '...' : '—'}
@@ -730,7 +828,7 @@ export function DashboardTab({
                           {isPositive ? '+' : ''}
                           {change.toFixed(2)}%
                         </span>
-                        {sc && (
+                        {sc && !isStable && (
                           <button
                             type="button"
                             disabled={trackedIds.has(a.id.toLowerCase()) || trackingId === a.id}

@@ -1,9 +1,13 @@
 export {
   BINANCE_COIN_MAP,
   CryptoDataProvider,
+  evaluateDataQuality,
+  inferUsMarketSession,
   MultiAssetDataProvider,
 } from './providers/marketDataProvider.ts';
+export { SecEdgarProvider } from './providers/secEdgarProvider.ts';
 export {
+  classifyNewsEventType,
   getBinanceFuturesMetrics,
   getNewsAndSentiment,
   getOrderBookWalls,
@@ -13,9 +17,11 @@ export {
 } from './providers/newsAndSentiment.ts';
 export {
   buildQuantitativeAnalysis,
+  buildStablecoinMetrics,
   calcIndicators,
   calcSwingTradeSetup,
   computeFullIndicators,
+  computeMarketStructure,
   deriveMarketRegimeContext,
   reconcileForecastWithSetup,
 } from './quant/calculator.ts';
@@ -36,14 +42,26 @@ export {
   AIServiceProvider,
   FinancialAgentService,
 } from './services/analysisOrchestrator.ts';
+export { isStablecoinAsset } from './types.ts';
 export type {
   BinanceFuturesMetrics,
+  DataQualityInfo,
   MacroContextInfo,
   MacroMetricPoint,
   MarketAssetItem,
+  MarketOutlook,
+  MarketStructureInfo,
   OrderBookZones,
   RelativeStrengthInfo,
   RssHeadlineItem,
   ScreenerItem,
+  SecEdgarFundamentals,
+  SecQuarterMetrics,
+  SetupQuality,
+  SetupStatus,
+  StablecoinMetrics,
   SwingTradeSetup,
+  TradeAction,
+  TradeStrategyBranch,
+  TrendRegime,
 } from './types.ts';

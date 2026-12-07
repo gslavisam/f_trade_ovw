@@ -127,7 +127,7 @@ apiRouter.get('/market/screener', async (req, res) => {
     const limit = Number.parseInt(String(req.query.limit || '10'), 10) || 10;
     const force = req.query.force === '1' || req.query.force === 'true';
     const rev = WatchlistService.getRevision();
-    const cacheKey = `screener_v1_${assetType}_${limit}_v${rev}`;
+    const cacheKey = `screener_v3_${assetType}_${limit}_v${rev}`;
 
     if (!force) {
       const cached = marketCache.get(cacheKey);
@@ -271,7 +271,7 @@ apiRouter.get('/asset/:assetId/telemetry', async (req, res) => {
     const name = String(req.query.name || assetId);
     const ticker = String(req.query.ticker || assetId);
     const force = req.query.force === '1' || req.query.force === 'true';
-    const cacheKey = `telemetry_${assetType}_${assetId.toLowerCase()}`;
+    const cacheKey = `telemetry_v3_${assetType}_${assetId.toLowerCase()}`;
     const cached = force ? null : marketCache.get(cacheKey);
     if (cached) {
       return res.json(cached);

@@ -1,12 +1,23 @@
 import type { PriceHistoryPoint } from '../store.ts';
 import {
   formatCompactUsd,
+  isStablecoinAsset,
   type BinanceFuturesMetrics,
+  type DataQualityInfo,
   type MacroContextInfo,
+  type MarketOutlook,
+  type MarketStructureInfo,
   type OrderBookZones,
   type RelativeStrengthInfo,
   type RssHeadlineItem,
+  type SecEdgarFundamentals,
+  type SetupQuality,
+  type SetupStatus,
+  type StablecoinMetrics,
   type SwingTradeSetup,
+  type TradeAction,
+  type TradeStrategyBranch,
+  type TrendRegime,
 } from '../types.ts';
 
 export function calcIndicators(prices: number[]): Record<string, number> {
@@ -72,6 +83,102 @@ function emaSeries(values: number[], span: number): number[] {
   return out;
 }
 
+function rsiSeries(prices: number[], period = 14): Array<number | null> {
+  const n = prices.length;
+  const out: Array<number | null> = new Array(n).fill(null);
+  if (n <= period) return out;
+
+  let avgGain = 0;
+  let avgLoss = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = prices[i] - prices[i - 1];
+    avgGain += Math.max(diff, 0);
+    avgLoss += Math.max(-diff, 0);
+  }
+  avgGain /= period;
+  avgLoss /= period;
+  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+
+  for (let i = period + 1; i < n; i++) {
+    const diff = prices[i] - prices[i - 1];
+    const g = Math.max(diff, 0);
+    const l = Math.max(-diff, 0);
+    avgGain = (avgGain * (period - 1) + g) / period;
+    avgLoss = (avgLoss * (period - 1) + l) / period;
+    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return out;
+}
+
+function computeWilderAdx(
+  highs: number[],
+  lows: number[],
+  closes: number[],
+  period = 14
+): { adx: number | null; plusDi: number | null; minusDi: number | null } {
+  const n = closes.length;
+  if (n < period * 2 + 1) {
+    return { adx: null, plusDi: null, minusDi: null };
+  }
+
+  const tr: number[] = [];
+  const plusDm: number[] = [];
+  const minusDm: number[] = [];
+
+  for (let i = 1; i < n; i++) {
+    const upMove = highs[i] - highs[i - 1];
+    const downMove = lows[i - 1] - lows[i];
+    const trVal = Math.max(
+      highs[i] - lows[i],
+      Math.abs(highs[i] - closes[i - 1]),
+      Math.abs(lows[i] - closes[i - 1])
+    );
+    tr.push(trVal);
+    plusDm.push(upMove > downMove && upMove > 0 ? upMove : 0);
+    minusDm.push(downMove > upMove && downMove > 0 ? downMove : 0);
+  }
+
+  let smoothTr = tr.slice(0, period).reduce((a, b) => a + b, 0);
+  let smoothPlus = plusDm.slice(0, period).reduce((a, b) => a + b, 0);
+  let smoothMinus = minusDm.slice(0, period).reduce((a, b) => a + b, 0);
+
+  const dxValues: number[] = [];
+  let lastPlusDi = 0;
+  let lastMinusDi = 0;
+
+  const pushDx = () => {
+    const pdi = smoothTr > 0 ? (smoothPlus / smoothTr) * 100 : 0;
+    const mdi = smoothTr > 0 ? (smoothMinus / smoothTr) * 100 : 0;
+    lastPlusDi = pdi;
+    lastMinusDi = mdi;
+    const sum = pdi + mdi;
+    dxValues.push(sum > 0 ? (Math.abs(pdi - mdi) / sum) * 100 : 0);
+  };
+
+  pushDx();
+  for (let i = period; i < tr.length; i++) {
+    smoothTr = smoothTr - smoothTr / period + tr[i];
+    smoothPlus = smoothPlus - smoothPlus / period + plusDm[i];
+    smoothMinus = smoothMinus - smoothMinus / period + minusDm[i];
+    pushDx();
+  }
+
+  if (dxValues.length < period) {
+    return { adx: null, plusDi: null, minusDi: null };
+  }
+
+  let adx = dxValues.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (let i = period; i < dxValues.length; i++) {
+    adx = (adx * (period - 1) + dxValues[i]) / period;
+  }
+
+  return {
+    adx: Number(adx.toFixed(1)),
+    plusDi: Number(lastPlusDi.toFixed(1)),
+    minusDi: Number(lastMinusDi.toFixed(1)),
+  };
+}
+
 export function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, number | null> {
   if (history.length < 5) return {};
   const closes = history.map((h) => h.price);
@@ -90,17 +197,112 @@ export function computeFullIndicators(history: PriceHistoryPoint[]): Record<stri
   const variance20 = last20.reduce((a, p) => a + Math.pow(p - sma20, 2), 0) / Math.max(1, n20 - 1);
   const std20 = Math.sqrt(variance20);
 
-  const sma50 = n >= 50 ? closes.slice(-50).reduce((a, b) => a + b, 0) / 50 : null;
-  const sma200Len = Math.min(200, n);
-  const sma200 = n >= 160 ? closes.slice(-sma200Len).reduce((a, b) => a + b, 0) / sma200Len : null;
+  const smaAt = (endIdx: number, win: number): number | null => {
+    if (endIdx + 1 < win) return null;
+    const sl = closes.slice(endIdx + 1 - win, endIdx + 1);
+    return sl.reduce((a, b) => a + b, 0) / win;
+  };
+
+  const sma50 = n >= 50 ? smaAt(n - 1, 50) : null;
+  const sma50Prev10 = n >= 60 ? smaAt(n - 11, 50) : null;
+  const sma50SlopePct =
+    sma50 !== null && sma50Prev10 !== null && sma50Prev10 > 0
+      ? Number((((sma50 / sma50Prev10) - 1) * 100).toFixed(2))
+      : null;
+
+  const sma200 = n >= 200 ? smaAt(n - 1, 200) : null;
+  const sma200Prev20 = n >= 220 ? smaAt(n - 21, 200) : null;
+  const sma200SlopePct =
+    sma200 !== null && sma200Prev20 !== null && sma200Prev20 > 0
+      ? Number((((sma200 / sma200Prev20) - 1) * 100).toFixed(2))
+      : null;
+
+  const lastPrice = closes[n - 1] || 1;
+  const distSma200Pct =
+    sma200 !== null && sma200 > 0 ? Number((((lastPrice / sma200) - 1) * 100).toFixed(2)) : null;
+
+  let smaAlignment: number | null = null;
+  if (sma50 !== null && sma200 !== null) {
+    if (sma20 > sma50 && sma50 > sma200) smaAlignment = 1;
+    else if (sma20 < sma50 && sma50 < sma200) smaAlignment = -1;
+    else smaAlignment = 0;
+  }
 
   const ema20Arr = emaSeries(closes, n20);
   const ema12Arr = emaSeries(closes, 12);
   const ema26Arr = emaSeries(closes, 26);
   const macdArr = ema12Arr.map((v, i) => v - ema26Arr[i]);
   const sigArr = emaSeries(macdArr, 9);
+  const histArr = macdArr.map((v, i) => v - sigArr[i]);
+
+  let macdHistDirCode: number | null = null;
+  if (histArr.length >= 3) {
+    const h2 = histArr[histArr.length - 1];
+    const h1 = histArr[histArr.length - 2];
+    const h0 = histArr[histArr.length - 3];
+    if (h2 > h1 && h1 >= h0) macdHistDirCode = 1;
+    else if (h2 < h1 && h1 <= h0) macdHistDirCode = -1;
+    else macdHistDirCode = 0;
+  }
 
   const basic = calcIndicators(closes);
+  const rsiArr = rsiSeries(closes, 14);
+  const rsiCurr = rsiArr[n - 1];
+  const rsiPrev5 = n >= 6 ? rsiArr[n - 6] : null;
+  const rsiChange5d =
+    typeof rsiCurr === 'number' && typeof rsiPrev5 === 'number'
+      ? Number((rsiCurr - rsiPrev5).toFixed(2))
+      : null;
+
+  // Deterministic RSI divergence check across recent 25 bars
+  let divergenceCode = 0;
+  if (n >= 28 && typeof rsiCurr === 'number') {
+    const recentStart = n - 7;
+    const priorStart = Math.max(15, n - 25);
+    const priorEnd = n - 8;
+    if (priorEnd > priorStart + 2) {
+      let recentLow = Number.POSITIVE_INFINITY;
+      let recentLowRsi = 50;
+      let recentHigh = Number.NEGATIVE_INFINITY;
+      let recentHighRsi = 50;
+      for (let i = recentStart; i < n; i++) {
+        const r = rsiArr[i];
+        if (typeof r !== 'number') continue;
+        if (lows[i] < recentLow) {
+          recentLow = lows[i];
+          recentLowRsi = r;
+        }
+        if (highs[i] > recentHigh) {
+          recentHigh = highs[i];
+          recentHighRsi = r;
+        }
+      }
+
+      let priorLow = Number.POSITIVE_INFINITY;
+      let priorLowRsi = 50;
+      let priorHigh = Number.NEGATIVE_INFINITY;
+      let priorHighRsi = 50;
+      for (let i = priorStart; i <= priorEnd; i++) {
+        const r = rsiArr[i];
+        if (typeof r !== 'number') continue;
+        if (lows[i] < priorLow) {
+          priorLow = lows[i];
+          priorLowRsi = r;
+        }
+        if (highs[i] > priorHigh) {
+          priorHigh = highs[i];
+          priorHighRsi = r;
+        }
+      }
+
+      if (recentLow < priorLow * 0.992 && recentLowRsi > priorLowRsi + 3.0 && recentLowRsi < 48) {
+        divergenceCode = 1;
+      } else if (recentHigh > priorHigh * 1.008 && recentHighRsi < priorHighRsi - 3.0 && recentHighRsi > 52) {
+        divergenceCode = -1;
+      }
+    }
+  }
+
   const last14High = Math.max(...highs.slice(-n14));
   const last14Low = Math.min(...lows.slice(-n14));
   const rng = last14High - last14Low;
@@ -116,8 +318,9 @@ export function computeFullIndicators(history: PriceHistoryPoint[]): Record<stri
   }
   const atrSlice = trs.slice(-n14);
   const atr14 = atrSlice.length > 0 ? atrSlice.reduce((a, b) => a + b, 0) / atrSlice.length : std20;
-  const lastPrice = closes[n - 1] || 1;
   const atrPct = (atr14 / lastPrice) * 100;
+
+  const { adx, plusDi, minusDi } = computeWilderAdx(highs, lows, closes, 14);
 
   const swingHigh20 = Math.max(...highs.slice(-n20));
   const swingLow20 = Math.min(...lows.slice(-n20));
@@ -156,11 +359,21 @@ export function computeFullIndicators(history: PriceHistoryPoint[]): Record<stri
     SMA_20: round4(sma20),
     SMA_50: round4(sma50),
     SMA_200: round4(sma200),
+    SMA_50_slope_pct: sma50SlopePct,
+    SMA_200_slope_pct: sma200SlopePct,
+    Dist_SMA200_pct: distSma200Pct,
+    SMA_alignment: smaAlignment,
     EMA_20: round4(ema20Arr[n - 1]),
     RSI_14: basic.rsi14 ?? 50.0,
+    RSI_5d_change: rsiChange5d,
     MACD: round4(macdArr[n - 1]),
     MACD_signal: round4(sigArr[n - 1]),
-    MACD_histogram: round4(macdArr[n - 1] - sigArr[n - 1]),
+    MACD_histogram: round4(histArr[n - 1]),
+    MACD_hist_dir_code: macdHistDirCode,
+    Divergence_code: divergenceCode,
+    ADX_14: adx,
+    Plus_DI_14: plusDi,
+    Minus_DI_14: minusDi,
     BB_upper: round4(sma20 + 2 * std20),
     BB_middle: round4(sma20),
     BB_lower: round4(sma20 - 2 * std20),
@@ -180,29 +393,125 @@ export function computeFullIndicators(history: PriceHistoryPoint[]): Record<stri
   };
 }
 
+export function isBullishRegime(regime: string): boolean {
+  return regime === 'STRONG_UPTREND' || regime === 'UPTREND';
+}
+
+export function isBearishRegime(regime: string): boolean {
+  return regime === 'STRONG_DOWNTREND' || regime === 'DOWNTREND';
+}
+
 export function deriveMarketRegimeContext(
   price: number,
   indicators: Record<string, number | null>
 ): {
-  trend_regime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  trend_regime: TrendRegime;
+  adx14: number | null;
+  plus_di: number | null;
+  minus_di: number | null;
+  sma200_slope_pct: number | null;
+  sma50_slope_pct: number | null;
+  dist_sma200_pct: number | null;
+  rsi_change_5d: number | null;
+  macd_hist_direction: 'RISING' | 'FALLING' | 'FLAT' | 'UNKNOWN';
+  divergence: 'BULLISH' | 'BEARISH' | 'NONE';
+  momentum_confirmation: 'CONFIRMED_BULL' | 'CONFIRMED_BEAR' | 'PARTIAL' | 'DIVERGENT' | 'WEAK';
   rvol: number | null;
   obv_trend: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
   obv_trend_pct: number | null;
 } {
-  const sma50 = indicators.SMA_50;
-  const sma200 = indicators.SMA_200;
-  const sma20 = indicators.SMA_20;
+  const sma50 = indicators.SMA_50 ?? null;
+  const sma200 = indicators.SMA_200 ?? null;
+  const sma20 = indicators.SMA_20 ?? null;
+  const adx14 = typeof indicators.ADX_14 === 'number' ? indicators.ADX_14 : null;
+  const plusDi = typeof indicators.Plus_DI_14 === 'number' ? indicators.Plus_DI_14 : null;
+  const minusDi = typeof indicators.Minus_DI_14 === 'number' ? indicators.Minus_DI_14 : null;
+  const sma200Slope = typeof indicators.SMA_200_slope_pct === 'number' ? indicators.SMA_200_slope_pct : null;
+  const sma50Slope = typeof indicators.SMA_50_slope_pct === 'number' ? indicators.SMA_50_slope_pct : null;
+  const distSma200 = typeof indicators.Dist_SMA200_pct === 'number' ? indicators.Dist_SMA200_pct : null;
+  const smaAlignment = typeof indicators.SMA_alignment === 'number' ? indicators.SMA_alignment : null;
+  const rsiChange5d = typeof indicators.RSI_5d_change === 'number' ? indicators.RSI_5d_change : null;
 
-  let trend_regime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS' = 'SIDEWAYS';
+  const dirCode = indicators.MACD_hist_dir_code;
+  const macdHistDir: 'RISING' | 'FALLING' | 'FLAT' | 'UNKNOWN' =
+    dirCode === 1 ? 'RISING' : dirCode === -1 ? 'FALLING' : dirCode === 0 ? 'FLAT' : 'UNKNOWN';
+
+  const divCode = indicators.Divergence_code;
+  const divergence: 'BULLISH' | 'BEARISH' | 'NONE' =
+    divCode === 1 ? 'BULLISH' : divCode === -1 ? 'BEARISH' : 'NONE';
+
+  let trend_regime: TrendRegime = 'RANGE';
+
   if (typeof sma50 === 'number' && price > 0) {
-    if (price > sma50 && (typeof sma200 !== 'number' || sma50 >= sma200 * 0.99)) {
-      trend_regime = 'UPTREND';
-    } else if (price < sma50 && (typeof sma200 !== 'number' || sma50 <= sma200 * 1.01)) {
-      trend_regime = 'DOWNTREND';
+    const above200 = sma200 === null || price > sma200;
+    const below200 = sma200 === null || price < sma200;
+
+    if (adx14 !== null && adx14 < 18 && smaAlignment === 0) {
+      trend_regime = 'RANGE';
+    } else if (price > sma50 && above200) {
+      if (sma200Slope !== null && sma200Slope < -0.25) {
+        // Cena iznad SMA-200 ali dugorocni prosek i dalje opada -> prelazna faza
+        trend_regime = 'TRANSITION';
+      } else if (adx14 !== null && adx14 < 18 && (sma50Slope === null || Math.abs(sma50Slope) < 0.8)) {
+        trend_regime = 'RANGE';
+      } else if (
+        (smaAlignment === 1 || (sma200 !== null && sma50 >= sma200 * 0.995)) &&
+        (adx14 === null || adx14 >= 24) &&
+        (plusDi === null || minusDi === null || plusDi >= minusDi) &&
+        (sma50Slope === null || sma50Slope > 0)
+      ) {
+        trend_regime = 'STRONG_UPTREND';
+      } else {
+        trend_regime = 'UPTREND';
+      }
+    } else if (price < sma50 && below200) {
+      if (sma200Slope !== null && sma200Slope > 0.25 && sma200 !== null && price > sma200 * 0.97) {
+        trend_regime = 'TRANSITION';
+      } else if (adx14 !== null && adx14 < 18 && (sma50Slope === null || Math.abs(sma50Slope) < 0.8)) {
+        trend_regime = 'RANGE';
+      } else if (
+        (smaAlignment === -1 || (sma200 !== null && sma50 <= sma200 * 1.005)) &&
+        (adx14 === null || adx14 >= 24) &&
+        (plusDi === null || minusDi === null || minusDi >= plusDi) &&
+        (sma50Slope === null || sma50Slope < 0)
+      ) {
+        trend_regime = 'STRONG_DOWNTREND';
+      } else {
+        trend_regime = 'DOWNTREND';
+      }
+    } else {
+      // Između SMA50 i SMA200
+      trend_regime = adx14 !== null && adx14 < 18 ? 'RANGE' : 'TRANSITION';
     }
   } else if (typeof sma20 === 'number' && price > 0) {
     if (price > sma20 * 1.015) trend_regime = 'UPTREND';
     else if (price < sma20 * 0.985) trend_regime = 'DOWNTREND';
+    else trend_regime = 'RANGE';
+  }
+
+  const rsi = typeof indicators.RSI_14 === 'number' ? indicators.RSI_14 : 50;
+  const macdHist = typeof indicators.MACD_histogram === 'number' ? indicators.MACD_histogram : 0;
+
+  let momentum_confirmation: 'CONFIRMED_BULL' | 'CONFIRMED_BEAR' | 'PARTIAL' | 'DIVERGENT' | 'WEAK' = 'PARTIAL';
+  if (
+    (divergence === 'BEARISH' && isBullishRegime(trend_regime)) ||
+    (divergence === 'BULLISH' && isBearishRegime(trend_regime))
+  ) {
+    momentum_confirmation = 'DIVERGENT';
+  } else if (
+    rsi >= 52 &&
+    macdHist > 0 &&
+    (macdHistDir === 'RISING' || (rsiChange5d !== null && rsiChange5d > 0))
+  ) {
+    momentum_confirmation = 'CONFIRMED_BULL';
+  } else if (
+    rsi <= 48 &&
+    macdHist < 0 &&
+    (macdHistDir === 'FALLING' || (rsiChange5d !== null && rsiChange5d < 0))
+  ) {
+    momentum_confirmation = 'CONFIRMED_BEAR';
+  } else if (Math.abs(rsi - 50) < 6 && Math.abs(macdHist) < 0.05) {
+    momentum_confirmation = 'WEAK';
   }
 
   const obvPct = typeof indicators.OBV_trend_pct === 'number' ? indicators.OBV_trend_pct : null;
@@ -215,9 +524,168 @@ export function deriveMarketRegimeContext(
 
   return {
     trend_regime,
+    adx14,
+    plus_di: plusDi,
+    minus_di: minusDi,
+    sma200_slope_pct: sma200Slope,
+    sma50_slope_pct: sma50Slope,
+    dist_sma200_pct: distSma200,
+    rsi_change_5d: rsiChange5d,
+    macd_hist_direction: macdHistDir,
+    divergence,
+    momentum_confirmation,
     rvol: typeof indicators.RVOL === 'number' ? indicators.RVOL : null,
     obv_trend,
     obv_trend_pct: obvPct,
+  };
+}
+
+export function computeMarketStructure(params: {
+  history: PriceHistoryPoint[];
+  price: number;
+  indicators: Record<string, number | null>;
+  rvol?: number | null;
+  direction?: 'LONG' | 'SHORT' | 'NEUTRAL';
+}): MarketStructureInfo {
+  const { history, price, indicators, rvol = null, direction = 'NEUTRAL' } = params;
+  const p = price > 0 ? price : 1;
+  const dec = p < 1 ? 4 : 2;
+  const rnd = (v: number) => Number(v.toFixed(dec));
+
+  const atr =
+    typeof indicators.ATR_14 === 'number' && indicators.ATR_14 > 0
+      ? indicators.ATR_14
+      : p * 0.025;
+  const safeAtr = Math.max(p * 0.008, atr);
+
+  const swingLow20 = typeof indicators.Swing_Low_20 === 'number' ? indicators.Swing_Low_20 : p * 0.94;
+  const swingHigh20 = typeof indicators.Swing_High_20 === 'number' ? indicators.Swing_High_20 : p * 1.06;
+  const bbLow = typeof indicators.BB_lower === 'number' ? indicators.BB_lower : swingLow20;
+  const bbUp = typeof indicators.BB_upper === 'number' ? indicators.BB_upper : swingHigh20;
+  const fallbackSupport = rnd(Math.max(p * 0.7, Math.min(p * 0.99, (swingLow20 + bbLow) / 2)));
+  const fallbackResistance = rnd(Math.min(p * 1.35, Math.max(p * 1.01, (swingHigh20 + bbUp) / 2)));
+
+  // Scan recent 90 bars excluding the most recent 2 bars for true prior swing pivots
+  const supCandidates: number[] = [fallbackSupport];
+  const resCandidates: number[] = [fallbackResistance];
+
+  const windowBars = history.slice(-90);
+  if (windowBars.length >= 9) {
+    const endIdx = windowBars.length - 3;
+    for (let i = 2; i < endIdx; i++) {
+      const hi = windowBars[i].high ?? windowBars[i].price;
+      const hiPrev1 = windowBars[i - 1].high ?? windowBars[i - 1].price;
+      const hiPrev2 = windowBars[i - 2].high ?? windowBars[i - 2].price;
+      const hiNext1 = windowBars[i + 1].high ?? windowBars[i + 1].price;
+      const hiNext2 = windowBars[i + 2].high ?? windowBars[i + 2].price;
+      if (hi > hiPrev1 && hi >= hiPrev2 && hi > hiNext1 && hi >= hiNext2) {
+        if (hi > p * 1.002) resCandidates.push(hi);
+        else if (hi < p * 0.992) supCandidates.push(hi); // flipped prior high as support
+      }
+
+      const lo = windowBars[i].low ?? windowBars[i].price;
+      const loPrev1 = windowBars[i - 1].low ?? windowBars[i - 1].price;
+      const loPrev2 = windowBars[i - 2].low ?? windowBars[i - 2].price;
+      const loNext1 = windowBars[i + 1].low ?? windowBars[i + 1].price;
+      const loNext2 = windowBars[i + 2].low ?? windowBars[i + 2].price;
+      if (lo < loPrev1 && lo <= loPrev2 && lo < loNext1 && lo <= loNext2) {
+        if (lo < p * 0.998) supCandidates.push(lo);
+        else if (lo > p * 1.008) resCandidates.push(lo); // flipped prior low as resistance
+      }
+    }
+  }
+
+  for (const maKey of ['SMA_50', 'SMA_200', 'High_52W', 'Low_52W'] as const) {
+    const val = indicators[maKey];
+    if (typeof val === 'number' && val > 0) {
+      if (val < p * 0.996 && val >= p * 0.72) supCandidates.push(val);
+      if (val > p * 1.004 && val <= p * 1.38) resCandidates.push(val);
+    }
+  }
+
+  const dedupeSorted = (vals: number[], asc: boolean): number[] => {
+    const sorted = [...vals]
+      .filter((v) => Number.isFinite(v) && v > 0)
+      .sort((a, b) => (asc ? a - b : b - a));
+    const clustered: number[] = [];
+    for (const v of sorted) {
+      if (clustered.length === 0 || Math.abs(v - clustered[clustered.length - 1]) / p >= 0.008) {
+        clustered.push(rnd(v));
+      }
+    }
+    return clustered.slice(0, 3);
+  };
+
+  const supports = dedupeSorted(
+    supCandidates.filter((v) => v < p * 0.998),
+    false
+  );
+  const resistances = dedupeSorted(
+    resCandidates.filter((v) => v > p * 1.002),
+    true
+  );
+
+  const nearestSupport = supports[0] ?? fallbackSupport;
+  const nearestResistance = resistances[0] ?? fallbackResistance;
+
+  const distSupPct = Number((((p - nearestSupport) / p) * 100).toFixed(2));
+  const distSupAtr = Number(((p - nearestSupport) / safeAtr).toFixed(2));
+  const distResPct = Number((((nearestResistance - p) / p) * 100).toFixed(2));
+  const distResAtr = Number(((nearestResistance - p) / safeAtr).toFixed(2));
+
+  let breakoutConfirmed = false;
+  if (history.length >= 22) {
+    const prior20High = Math.max(...history.slice(-21, -1).map((h) => h.high ?? h.price));
+    if (p > prior20High && (rvol === null || rvol >= 1.25)) {
+      breakoutConfirmed = true;
+    }
+  }
+
+  let entryCaution = false;
+  let entryCautionReason: string | undefined;
+  if (direction !== 'SHORT' && distResAtr < 0.5 && !breakoutConfirmed) {
+    entryCaution = true;
+    entryCautionReason = `Otpor ($${nearestResistance.toFixed(dec)}) je udaljen samo ${distResAtr.toFixed(2)}×ATR (+${distResPct.toFixed(1)}%) bez potvrđenog proboja.`;
+  } else if (direction === 'SHORT' && distSupAtr < 0.5) {
+    entryCaution = true;
+    entryCautionReason = `Podrška ($${nearestSupport.toFixed(dec)}) je udaljena samo ${distSupAtr.toFixed(2)}×ATR (-${distSupPct.toFixed(1)}%) ispod cene.`;
+  }
+
+  return {
+    nearest_support: nearestSupport,
+    nearest_resistance: nearestResistance,
+    support_levels: supports.length > 0 ? supports : [fallbackSupport],
+    resistance_levels: resistances.length > 0 ? resistances : [fallbackResistance],
+    dist_to_support_pct: distSupPct,
+    dist_to_support_atr: distSupAtr,
+    dist_to_resistance_pct: distResPct,
+    dist_to_resistance_atr: distResAtr,
+    breakout_confirmed: breakoutConfirmed,
+    entry_caution: entryCaution,
+    entry_caution_reason: entryCautionReason,
+  };
+}
+
+export function buildStablecoinMetrics(price: number, volume24hUsd = 0): StablecoinMetrics {
+  const pegTarget = 1.0;
+  const deviationPct = price > 0 ? Number((((price - pegTarget) / pegTarget) * 100).toFixed(3)) : 0;
+  const absDev = Math.abs(deviationPct);
+  const pegStatus: StablecoinMetrics['peg_status'] =
+    absDev <= 0.3 ? 'PEGGED' : absDev <= 1.0 ? 'MINOR_DEPEG' : 'DEPEG_RISK';
+
+  const issuerRiskNote =
+    pegStatus === 'DEPEG_RISK'
+      ? `Upozorenje: odstupanje od $1.00 iznosi ${deviationPct >= 0 ? '+' : ''}${deviationPct}% (>1.0%). Pratiti rezerve izdavaoca, likvidnost pool-ova i rizik depega.`
+      : pegStatus === 'MINOR_DEPEG'
+        ? `Blago odstupanje od $1.00 (${deviationPct >= 0 ? '+' : ''}${deviationPct}%). Nije za swing trejd; pratiti povratak ka $1.00 pegu.`
+        : 'Stabilan peg u okviru ±0.3% od $1.00. Nije namenjen za smerni swing trejd; fokus je na likvidnosti i bezbednosti rezervi izdavaoca.';
+
+  return {
+    peg_target: pegTarget,
+    peg_deviation_pct: deviationPct,
+    peg_status: pegStatus,
+    volume_24h_usd: Number.isFinite(volume24hUsd) ? volume24hUsd : 0,
+    issuer_risk_note: issuerRiskNote,
   };
 }
 
@@ -226,17 +694,54 @@ export function calcSwingTradeSetup(params: {
   stance?: string;
   recommendation?: string;
   indicators: Record<string, number | null>;
+  marketStructure?: MarketStructureInfo | null;
+  slippageRoundTripPct?: number;
+  isStablecoin?: boolean;
 }): SwingTradeSetup {
-  const { price, stance = 'NEUTRAL', recommendation = 'HOLD', indicators } = params;
+  const {
+    price,
+    stance = 'NEUTRAL',
+    recommendation = 'HOLD',
+    indicators,
+    marketStructure = null,
+    slippageRoundTripPct = 0.15,
+    isStablecoin = false,
+  } = params;
   const p = price > 0 ? price : 1;
   const decimals = p < 1 ? 4 : 2;
   const rnd = (v: number) => Number(v.toFixed(decimals));
+  const fmt = (v: number) => v.toFixed(decimals);
 
   const rawAtr = typeof indicators.ATR_14 === 'number' && indicators.ATR_14 > 0
     ? indicators.ATR_14
     : p * 0.025;
-  const atr = Math.max(p * 0.008, Math.min(p * 0.12, rawAtr));
+  const atr = isStablecoin ? Math.max(0.0005, Math.min(0.01, rawAtr)) : Math.max(p * 0.008, Math.min(p * 0.12, rawAtr));
   const atrPct = Number(((atr / p) * 100).toFixed(2));
+
+  if (isStablecoin) {
+    return {
+      direction: 'NEUTRAL',
+      horizon: 'N/A (Stablecoin peg praćenje)',
+      probability_status: 'NOT_ESTIMATED',
+      probability_note: 'Stablecoin nije pogodan za smerni swing trejding; prati se odstupanje od $1.00 pega i 24h likvidnost.',
+      entry_ref: Number(p.toFixed(4)),
+      entry_low: 0.997,
+      entry_high: 1.003,
+      stop_loss: 0.99,
+      target_1: 1.0,
+      target_2: 1.0,
+      risk_reward: 0,
+      net_risk_reward: 0,
+      rr_entry_low: 0,
+      rr_entry_high: 0,
+      atr14: Number(atr.toFixed(4)),
+      atr_pct: atrPct,
+      support_level: 0.997,
+      resistance_level: 1.003,
+      entry_caution: false,
+      breakout_confirmed: false,
+    };
+  }
 
   const swingLow = typeof indicators.Swing_Low_20 === 'number' ? indicators.Swing_Low_20 : p * 0.94;
   const swingHigh = typeof indicators.Swing_High_20 === 'number' ? indicators.Swing_High_20 : p * 1.06;
@@ -245,8 +750,10 @@ export function calcSwingTradeSetup(params: {
   const sma20 = typeof indicators.SMA_20 === 'number' && indicators.SMA_20 > 0 ? indicators.SMA_20 : null;
   const sma50 = typeof indicators.SMA_50 === 'number' && indicators.SMA_50 > 0 ? indicators.SMA_50 : null;
 
-  const support = rnd(Math.max(p * 0.7, Math.min(p * 0.99, (swingLow + bbLow) / 2)));
-  const resistance = rnd(Math.min(p * 1.35, Math.max(p * 1.01, (swingHigh + bbUp) / 2)));
+  const fallbackSup = rnd(Math.max(p * 0.7, Math.min(p * 0.99, (swingLow + bbLow) / 2)));
+  const fallbackRes = rnd(Math.min(p * 1.35, Math.max(p * 1.01, (swingHigh + bbUp) / 2)));
+  const support = marketStructure?.nearest_support ?? fallbackSup;
+  const resistance = marketStructure?.nearest_resistance ?? fallbackRes;
 
   const recUpper = recommendation.toUpperCase();
   const stanceUpper = stance.toUpperCase();
@@ -311,21 +818,30 @@ export function calcSwingTradeSetup(params: {
   const target1Final = rnd(target1);
   const target2Final = rnd(target2);
 
-  const calcRR = (entryPx: number): number => {
+  const calcDirRR = (
+    dir: 'LONG' | 'SHORT',
+    entryPx: number,
+    slPx: number,
+    t1Px: number,
+    withSlippage = false
+  ): number => {
+    const slipCost = withSlippage ? entryPx * (slippageRoundTripPct / 100) : 0;
     const risk =
-      direction === 'SHORT'
-        ? Math.max(1e-6, stopLossFinal - entryPx)
-        : Math.max(1e-6, entryPx - stopLossFinal);
+      dir === 'SHORT'
+        ? Math.max(1e-6, slPx - entryPx + slipCost)
+        : Math.max(1e-6, entryPx - slPx + slipCost);
     const reward =
-      direction === 'SHORT'
-        ? Math.max(0, entryPx - target1Final)
-        : Math.max(0, target1Final - entryPx);
+      dir === 'SHORT'
+        ? Math.max(0, entryPx - t1Px - slipCost)
+        : Math.max(0, t1Px - entryPx - slipCost);
     return Number((reward / risk).toFixed(2));
   };
 
-  const rr = calcRR(entryRefFinal);
-  const rrEntryLow = calcRR(entryLowFinal);
-  const rrEntryHigh = calcRR(entryHighFinal);
+  const spotDir: 'LONG' | 'SHORT' = direction === 'SHORT' ? 'SHORT' : 'LONG';
+  const rr = calcDirRR(spotDir, entryRefFinal, stopLossFinal, target1Final, false);
+  const netRr = calcDirRR(spotDir, entryRefFinal, stopLossFinal, target1Final, true);
+  const rrEntryLow = calcDirRR(spotDir, entryLowFinal, stopLossFinal, target1Final, false);
+  const rrEntryHigh = calcDirRR(spotDir, entryHighFinal, stopLossFinal, target1Final, false);
 
   const high52 = typeof indicators.High_52W === 'number' && indicators.High_52W > 0 ? indicators.High_52W : null;
   const low52 = typeof indicators.Low_52W === 'number' && indicators.Low_52W > 0 ? indicators.Low_52W : null;
@@ -334,21 +850,155 @@ export function calcSwingTradeSetup(params: {
   let structuralBlockerLabel: string | undefined;
   let structuralRr: number | undefined;
 
-  if (direction === 'SHORT' && low52 !== null && low52 < entryRefFinal * 0.995 && low52 > target1Final * 1.005) {
+  if (
+    direction === 'SHORT' &&
+    low52 !== null &&
+    low52 < entryRefFinal * 0.995 &&
+    low52 > target1Final * 1.005 &&
+    entryRefFinal - low52 >= atr * 0.6
+  ) {
     structuralBlocker = rnd(low52);
     structuralBlockerLabel = '52W dno';
     const risk = Math.max(1e-6, stopLossFinal - entryRefFinal);
     structuralRr = Number((Math.max(0, entryRefFinal - structuralBlocker) / risk).toFixed(2));
-  } else if (direction !== 'SHORT' && high52 !== null && high52 > entryRefFinal * 1.005 && high52 < target1Final * 0.995) {
+  } else if (
+    direction !== 'SHORT' &&
+    high52 !== null &&
+    high52 > entryRefFinal * 1.005 &&
+    high52 < target1Final * 0.995 &&
+    high52 - entryRefFinal >= atr * 0.6 &&
+    !(marketStructure?.breakout_confirmed)
+  ) {
     structuralBlocker = rnd(high52);
     structuralBlockerLabel = '52W maksimum';
     const risk = Math.max(1e-6, entryRefFinal - stopLossFinal);
     structuralRr = Number((Math.max(0, structuralBlocker - entryRefFinal) / risk).toFixed(2));
   }
 
+  const distResAtr = Number(((resistance - p) / atr).toFixed(2));
+  const distSupAtr = Number(((p - support) / atr).toFixed(2));
+  const breakoutConfirmed = marketStructure?.breakout_confirmed ?? false;
+
+  const entryCaution = marketStructure?.entry_caution ?? false;
+  const entryCautionReason = marketStructure?.entry_caution_reason;
+
+  const bestRr =
+    direction === 'SHORT' ? Math.max(rr, rrEntryHigh) : Math.max(rr, rrEntryLow);
+  const setupQuality: SetupQuality = entryCaution
+    ? 'ENTRY_CAUTION'
+    : bestRr >= 2.0
+      ? 'ACCEPTABLE_RR'
+      : bestRr >= 1.5
+        ? 'MARGINAL_SETUP'
+        : 'REJECT_SETUP';
+
+  // Separated Pullback vs Breakout strategies (P0.3 & P0.4: independent levels & single-direction invalidation)
+  let pullbackStrategy: TradeStrategyBranch;
+  let breakoutStrategy: TradeStrategyBranch;
+
+  if (direction === 'SHORT') {
+    const resCands = [sma20, sma50, resistance]
+      .filter((v): v is number => typeof v === 'number' && v > p * 1.002 && v <= p * 1.15);
+    const pbRef = resCands.length > 0 ? Math.min(...resCands) : Math.min(resistance, p + atr * 0.6);
+    const pbLow = rnd(Math.max(p * 1.002, pbRef - atr * 0.25));
+    const pbHigh = rnd(Math.max(pbLow + atr * 0.18, Math.min(resistance, pbRef + atr * 0.25)));
+    const pbStop = rnd(Math.max(pbHigh + atr * 1.05, resistance + atr * 0.65));
+    const pbMid = (pbLow + pbHigh) / 2;
+    const pbT1 = rnd(Math.max(p * 0.55, Math.min(target1Final, support)));
+    const pbT2 = rnd(Math.max(p * 0.45, Math.min(target2Final, pbT1 - atr * 1.2)));
+    pullbackStrategy = {
+      name: 'PULLBACK',
+      label: 'Strategija A: Rally-Pullback SHORT (odbijanje od otpora)',
+      direction: 'SHORT',
+      status: p >= pbLow && p <= pbHigh && !entryCaution ? 'ACTIVE' : 'CONDITIONAL',
+      condition: `Odbitak cene ka zoni otpora $${fmt(pbLow)}–$${fmt(pbHigh)} uz pojavu slabosti bez zatvaranja iznad $${fmt(resistance)}.`,
+      entry_low: pbLow,
+      entry_high: pbHigh,
+      stop_loss: pbStop,
+      target_1: pbT1,
+      target_2: pbT2,
+      risk_reward: calcDirRR('SHORT', pbMid, pbStop, pbT1, false),
+      net_risk_reward: calcDirRR('SHORT', pbMid, pbStop, pbT1, true),
+      invalidation: `Dnevno zatvaranje iznad $${fmt(pbStop)} poništava SHORT tezu i zahteva izlaz iz kratke pozicije.`,
+    };
+
+    const bdHigh = rnd(Math.max(0.0001, support * 0.998));
+    const bdLow = rnd(Math.max(0.0001, Math.min(bdHigh - atr * 0.05, support - atr * 0.35)));
+    const bdStop = rnd(support + atr * 1.25);
+    const bdMid = (bdLow + bdHigh) / 2;
+    const bdT1 = rnd(Math.max(0.0001, bdLow - atr * 2.2));
+    const bdT2 = rnd(Math.max(0.0001, bdT1 - atr * 1.4));
+    breakoutStrategy = {
+      name: 'BREAKOUT',
+      label: 'Strategija B: Breakdown SHORT (proboj podrške)',
+      direction: 'SHORT',
+      status: 'CONDITIONAL',
+      condition: `Potvrđeno dnevno zatvaranje ispod podrške $${fmt(support)} uz pojačan volumen (RVOL ≥ 1.25x).`,
+      entry_low: bdLow,
+      entry_high: bdHigh,
+      stop_loss: bdStop,
+      target_1: bdT1,
+      target_2: bdT2,
+      risk_reward: calcDirRR('SHORT', bdMid, bdStop, bdT1, false),
+      net_risk_reward: calcDirRR('SHORT', bdMid, bdStop, bdT1, true),
+      invalidation: `Povratak i zatvaranje iznad $${fmt(bdStop)} poništava breakdown SHORT setup i zahteva zatvaranje pozicije.`,
+    };
+  } else {
+    const supCands = [sma20, sma50, support]
+      .filter((v): v is number => typeof v === 'number' && v > 0 && v < p * 0.996 && v >= p * 0.85);
+    const pbAnchor = supCands.length > 0 ? Math.max(...supCands) : Math.max(support, p - atr * 0.65);
+    const pbLow = rnd(Math.max(0.0001, Math.min(support * 1.003, pbAnchor - atr * 0.2)));
+    const pbHigh = rnd(Math.min(p * 0.994, Math.max(pbLow + atr * 0.15, pbAnchor + atr * 0.25)));
+    const pbStop = rnd(Math.max(0.0001, Math.min(support - atr * 0.65, pbLow - atr * 1.05)));
+    const pbMid = (pbLow + pbHigh) / 2;
+    const pbRisk = Math.max(1e-6, pbMid - pbStop);
+    const pbT1 = rnd(Math.max(target1Final, pbMid + pbRisk * 2.1));
+    const pbT2 = rnd(Math.max(target2Final, pbT1 + atr * 1.2));
+    pullbackStrategy = {
+      name: 'PULLBACK',
+      label: 'Strategija A: Pullback LONG (ulaz na podršci)',
+      direction: 'LONG',
+      status: p >= pbLow && p <= pbHigh && !entryCaution ? 'ACTIVE' : 'CONDITIONAL',
+      condition: `Povratak cene u zonu podrške $${fmt(pbLow)}–$${fmt(pbHigh)} uz potvrdu odbrane iznad $${fmt(support)}.`,
+      entry_low: pbLow,
+      entry_high: pbHigh,
+      stop_loss: pbStop,
+      target_1: pbT1,
+      target_2: pbT2,
+      risk_reward: calcDirRR('LONG', pbMid, pbStop, pbT1, false),
+      net_risk_reward: calcDirRR('LONG', pbMid, pbStop, pbT1, true),
+      invalidation: `Dnevno zatvaranje ispod $${fmt(pbStop)} poništava LONG pullback scenario i aktivira izlaz iz pozicije.`,
+    };
+
+    const boLow = rnd(resistance * 1.002);
+    const boHigh = rnd(Math.max(boLow + atr * 0.12, resistance + atr * 0.42));
+    const boStop = rnd(Math.max(0.0001, Math.min(resistance - atr * 0.95, boLow - atr * 1.35)));
+    const boMid = (boLow + boHigh) / 2;
+    const boRisk = Math.max(1e-6, boMid - boStop);
+    const boT1 = rnd(Math.max(target1Final, boHigh + atr * 1.9, boMid + boRisk * 2.0));
+    const boT2 = rnd(Math.max(target2Final, boT1 + atr * 1.3));
+    breakoutStrategy = {
+      name: 'BREAKOUT',
+      label: 'Strategija B: Breakout LONG (potvrđen proboj otpora)',
+      direction: 'LONG',
+      status: breakoutConfirmed ? 'ACTIVE' : 'CONDITIONAL',
+      condition: `Potvrđeno dnevno zatvaranje iznad otpora $${fmt(resistance)} uz natprosečan volumen (RVOL ≥ 1.25x).`,
+      entry_low: boLow,
+      entry_high: boHigh,
+      stop_loss: boStop,
+      target_1: boT1,
+      target_2: boT2,
+      risk_reward: calcDirRR('LONG', boMid, boStop, boT1, false),
+      net_risk_reward: calcDirRR('LONG', boMid, boStop, boT1, true),
+      invalidation: `Povratak i zatvaranje ispod $${fmt(boStop)} poništava breakout LONG tezu (lažni proboj) i aktivira izlaz iz pozicije.`,
+    };
+  }
+
   return {
     direction,
-    horizon: '3–14 dana',
+    horizon: '3–14 trgovačkih dana',
+    probability_status: 'NOT_ESTIMATED',
+    probability_note: 'Verovatnoća uspeha nije procenjena (model koristi konfluenciju indikatora bez istorijskog backtesta).',
     entry_ref: entryRefFinal,
     entry_low: entryLowFinal,
     entry_high: entryHighFinal,
@@ -356,6 +1006,7 @@ export function calcSwingTradeSetup(params: {
     target_1: target1Final,
     target_2: target2Final,
     risk_reward: rr,
+    net_risk_reward: netRr,
     rr_entry_low: rrEntryLow,
     rr_entry_high: rrEntryHigh,
     soft_invalidation: softInvalidation,
@@ -366,6 +1017,14 @@ export function calcSwingTradeSetup(params: {
     atr_pct: atrPct,
     support_level: support,
     resistance_level: resistance,
+    setup_quality: setupQuality,
+    entry_caution: entryCaution,
+    entry_caution_reason: entryCautionReason,
+    dist_to_resistance_atr: marketStructure?.dist_to_resistance_atr ?? distResAtr,
+    dist_to_support_atr: marketStructure?.dist_to_support_atr ?? distSupAtr,
+    breakout_confirmed: breakoutConfirmed,
+    pullback_strategy: pullbackStrategy,
+    breakout_strategy: breakoutStrategy,
   };
 }
 
@@ -424,10 +1083,13 @@ export function buildQuantitativeAnalysis(params: {
   assetName: string;
   ticker: string;
   assetType: string;
+  assetId?: string;
   price: number;
   change24h: number;
+  volume24h?: number;
+  isStablecoin?: boolean;
   fullIndicators: Record<string, number | null>;
-  trendRegime: 'UPTREND' | 'DOWNTREND' | 'SIDEWAYS';
+  trendRegime: TrendRegime;
   rvol: number | null;
   obvTrend: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
   newsSentimentData: {
@@ -442,13 +1104,19 @@ export function buildQuantitativeAnalysis(params: {
   relativeStrength: RelativeStrengthInfo | null;
   premiumNews: Array<{ source: string; text: string }>;
   macroContext?: MacroContextInfo | null;
+  marketStructure?: MarketStructureInfo | null;
+  dataQuality?: DataQualityInfo | null;
+  secFundamentals?: SecEdgarFundamentals | null;
 }): Record<string, unknown> {
   const {
     assetName,
     ticker,
     assetType,
+    assetId,
     price,
     change24h,
+    volume24h = 0,
+    isStablecoin: explicitStablecoin,
     fullIndicators,
     trendRegime,
     rvol,
@@ -459,16 +1127,94 @@ export function buildQuantitativeAnalysis(params: {
     relativeStrength,
     premiumNews,
     macroContext,
+    marketStructure,
+    dataQuality,
+    secFundamentals,
   } = params;
+
+  const isStable = explicitStablecoin ?? isStablecoinAsset(assetId, ticker, assetName, assetType);
+  const topHeadline =
+    premiumNews[0]?.text ||
+    newsSentimentData.headlines?.[0]?.text ||
+    `Praćenje tržišnih kretanja za ${assetName} (${ticker}).`;
+  const newsCat = (newsSentimentData.sentiment_category || 'NEUTRAL').toUpperCase();
+  const newsScore = newsCat === 'POSITIVE' ? 'BULLISH' : newsCat === 'NEGATIVE' ? 'BEARISH' : 'NEUTRAL';
+
+  if (isStable) {
+    const stableMetrics = buildStablecoinMetrics(price, volume24h);
+    const stableSetup = calcSwingTradeSetup({
+      price,
+      stance: 'NEUTRAL',
+      recommendation: 'HOLD',
+      indicators: fullIndicators,
+      marketStructure: null,
+      slippageRoundTripPct: 0.05,
+      isStablecoin: true,
+    });
+    const stableRisk =
+      stableMetrics.peg_status === 'DEPEG_RISK'
+        ? 'HIGH'
+        : stableMetrics.peg_status === 'MINOR_DEPEG'
+          ? 'MEDIUM'
+          : 'LOW';
+    const stableCatalysts = [
+      `Peg status ($1.00): ${stableMetrics.peg_status} (odstupanje ${stableMetrics.peg_deviation_pct >= 0 ? '+' : ''}${stableMetrics.peg_deviation_pct}%).`,
+      volume24h > 0
+        ? `24h likvidnost: ${formatCompactUsd(volume24h)}.`
+        : '24h likvidnost: praćenje dubine order book-a i sekundarnog tržišta.',
+      stableMetrics.issuer_risk_note,
+    ];
+    if (newsSentimentData.headlines?.[0]?.text && !newsSentimentData.headlines[0].text.startsWith('Nema pronađenih')) {
+      stableCatalysts.push(`Vesti (${newsSentimentData.headlines[0].age_label || 'sveže'}): ${newsSentimentData.headlines[0].text}`);
+    }
+    return {
+      news_sentiment: {
+        score: newsScore,
+        headline: topHeadline,
+      },
+      stance: 'NEUTRAL',
+      market_outlook: 'NEUTRAL' as MarketOutlook,
+      trade_action: 'HOLD' as TradeAction,
+      setup_status: 'CONDITIONAL' as SetupStatus,
+      setup_quality: undefined,
+      trend_regime: 'STABLECOIN' as TrendRegime,
+      is_stablecoin: true,
+      stablecoin_metrics: stableMetrics,
+      horizon_label: stableSetup.horizon,
+      probability_status: stableSetup.probability_status,
+      probability_note: stableSetup.probability_note,
+      summary: `${assetName} (${ticker}) je stablecoin vezan za $1.00 (trenutno odstupanje ${stableMetrics.peg_deviation_pct >= 0 ? '+' : ''}${stableMetrics.peg_deviation_pct}%, status ${stableMetrics.peg_status}). Smerni swing BUY/SELL signali su isključeni; fokus je na održavanju pega i likvidnosti.`,
+      catalysts: stableCatalysts.slice(0, 5),
+      recommendation: 'HOLD',
+      risk_level: stableRisk,
+      forecast: {
+        expected: 1.0,
+        bull: 1.003,
+        bear: 0.997,
+        confidence: 0,
+      },
+      trade_setup: stableSetup,
+      market_structure: null,
+      data_quality: dataQuality ?? null,
+    };
+  }
 
   let score = 0;
   if (change24h > 1.2) score += 1;
   else if (change24h < -1.2) score -= 1;
 
   const rsi = fullIndicators.RSI_14;
+  const strongUp = trendRegime === 'STRONG_UPTREND';
+  const strongDown = trendRegime === 'STRONG_DOWNTREND';
+  const anyBullRegime = isBullishRegime(trendRegime);
+  const anyBearRegime = isBearishRegime(trendRegime);
+
+  // Proposal Rule 2B: Overbought RSI/Stoch in a strong uptrend does NOT auto-trigger bearish penalty
   if (typeof rsi === 'number') {
-    if (rsi < 35) score += 1;
-    else if (rsi > 72) score -= 1;
+    if (rsi < 35 && !strongDown) score += 0.75;
+    else if (rsi > 72 && !anyBullRegime) score -= 0.75;
+    else if (anyBullRegime && rsi >= 50 && rsi <= 72) score += 0.35;
+    else if (anyBearRegime && rsi >= 28 && rsi <= 48) score -= 0.35;
   }
 
   const sma20 = fullIndicators.SMA_20;
@@ -477,8 +1223,18 @@ export function buildQuantitativeAnalysis(params: {
     else if (price < sma20) score -= 1;
   }
 
-  if (trendRegime === 'UPTREND') score += 1.5;
+  if (trendRegime === 'STRONG_UPTREND') score += 2.0;
+  else if (trendRegime === 'UPTREND') score += 1.5;
+  else if (trendRegime === 'STRONG_DOWNTREND') score -= 2.0;
   else if (trendRegime === 'DOWNTREND') score -= 1.5;
+
+  const adx = fullIndicators.ADX_14;
+  const plusDi = fullIndicators.Plus_DI_14;
+  const minusDi = fullIndicators.Minus_DI_14;
+  if (typeof adx === 'number' && adx >= 25 && typeof plusDi === 'number' && typeof minusDi === 'number') {
+    if (plusDi > minusDi + 4) score += 0.4;
+    else if (minusDi > plusDi + 4) score -= 0.4;
+  }
 
   const macdHist = fullIndicators.MACD_histogram;
   const macd = fullIndicators.MACD;
@@ -508,8 +1264,8 @@ export function buildQuantitativeAnalysis(params: {
   }
 
   if (futures) {
-    if (futures.bias === 'LONG_CROWDED' && typeof rsi === 'number' && rsi > 65) score -= 0.5;
-    if (futures.bias === 'SHORT_CROWDED' && typeof rsi === 'number' && rsi < 40) score += 0.5;
+    if (futures.bias === 'LONG_CROWDED' && typeof rsi === 'number' && rsi > 68 && !strongUp) score -= 0.4;
+    if (futures.bias === 'SHORT_CROWDED' && typeof rsi === 'number' && rsi < 38) score += 0.5;
   }
 
   if (macroContext && (assetType === 'commodity' || assetType === 'index')) {
@@ -519,13 +1275,67 @@ export function buildQuantitativeAnalysis(params: {
     else if (macroContext.us10y && macroContext.us10y.change_20d_pct <= -4.0) score += 0.25;
   }
 
-  const newsCat = (newsSentimentData.sentiment_category || 'NEUTRAL').toUpperCase();
   if (newsCat === 'POSITIVE') score += 1;
   else if (newsCat === 'NEGATIVE') score -= 1;
 
-  const stance = score >= 1.25 ? 'BULLISH' : score <= -1.25 ? 'BEARISH' : 'NEUTRAL';
-  const recommendation = score >= 2.25 ? 'BUY' : score <= -2.25 ? 'SELL' : 'HOLD';
-  const newsScore = newsCat === 'POSITIVE' ? 'BULLISH' : newsCat === 'NEGATIVE' ? 'BEARISH' : 'NEUTRAL';
+  const marketOutlook: MarketOutlook =
+    score >= 1.25 ? 'BULLISH' : score <= -1.25 ? 'BEARISH' : 'NEUTRAL';
+  const stance = marketOutlook;
+  const baseRec = score >= 2.25 ? 'BUY' : score <= -2.25 ? 'SELL' : 'HOLD';
+
+  const tradeSetup = calcSwingTradeSetup({
+    price,
+    stance,
+    recommendation: baseRec,
+    indicators: fullIndicators,
+    marketStructure,
+    slippageRoundTripPct: assetType === 'crypto' ? 0.2 : 0.15,
+    isStablecoin: false,
+  });
+
+  const bestRr =
+    tradeSetup.direction === 'SHORT'
+      ? Math.max(tradeSetup.risk_reward, tradeSetup.rr_entry_high ?? tradeSetup.risk_reward)
+      : Math.max(tradeSetup.risk_reward, tradeSetup.rr_entry_low ?? tradeSetup.risk_reward);
+
+  // Separate outlook from execution action & setup status
+  let tradeAction: TradeAction = 'HOLD';
+  let recommendation: 'BUY' | 'SELL' | 'HOLD' = baseRec;
+  let setupStatus: SetupStatus = 'CONDITIONAL';
+
+  if (dataQuality?.status === 'INSUFFICIENT_DATA') {
+    tradeAction = 'WAIT';
+    recommendation = 'HOLD';
+    setupStatus = 'INSUFFICIENT_DATA';
+  } else if (baseRec === 'BUY') {
+    if (tradeSetup.entry_caution || bestRr < 1.5 || (typeof tradeSetup.structural_rr === 'number' && tradeSetup.structural_rr < 1.2)) {
+      tradeAction = 'WAIT';
+      recommendation = 'HOLD';
+      setupStatus = 'CONDITIONAL';
+    } else {
+      tradeAction = 'BUY';
+      recommendation = 'BUY';
+      setupStatus = bestRr >= 2.0 ? 'CONFIRMED' : 'CONDITIONAL';
+    }
+  } else if (baseRec === 'SELL') {
+    if (tradeSetup.entry_caution || (typeof rsi === 'number' && rsi < 28)) {
+      tradeAction = 'REDUCE';
+      recommendation = 'SELL';
+      setupStatus = 'CONDITIONAL';
+    } else {
+      tradeAction = 'SELL';
+      recommendation = 'SELL';
+      setupStatus = bestRr >= 2.0 ? 'CONFIRMED' : 'CONDITIONAL';
+    }
+  } else if (marketOutlook === 'BULLISH') {
+    tradeAction = 'WAIT';
+    recommendation = 'HOLD';
+    setupStatus = 'CONDITIONAL';
+  } else {
+    tradeAction = 'HOLD';
+    recommendation = 'HOLD';
+    setupStatus = 'CONDITIONAL';
+  }
 
   const atrPct = typeof fullIndicators.ATR_pct === 'number' ? fullIndicators.ATR_pct : Math.abs(change24h);
   const riskLevel =
@@ -535,23 +1345,30 @@ export function buildQuantitativeAnalysis(params: {
         ? 'MEDIUM'
         : 'LOW';
 
-  const topHeadline =
-    premiumNews[0]?.text ||
-    newsSentimentData.headlines?.[0]?.text ||
-    `Praćenje tržišnih kretanja za ${assetName} (${ticker}).`;
-
   const catalysts: string[] = [];
   catalysts.push(
-    `Trend režim (200D): ${trendRegime}${typeof fullIndicators.SMA_50 === 'number' ? ` · SMA(50)=$${fullIndicators.SMA_50.toFixed(2)}` : ''}${typeof fullIndicators.SMA_200 === 'number' ? ` · SMA(200)=$${fullIndicators.SMA_200.toFixed(2)}` : ''}.`
+    `Trend režim (200D): ${trendRegime}${typeof adx === 'number' ? ` · ADX(14)=${adx.toFixed(1)}` : ''}${typeof fullIndicators.SMA_50 === 'number' ? ` · SMA(50)=$${fullIndicators.SMA_50.toFixed(2)}` : ''}${typeof fullIndicators.SMA_200 === 'number' ? ` · SMA(200)=$${fullIndicators.SMA_200.toFixed(2)}` : ''}.`
   );
+  if (marketStructure) {
+    catalysts.push(
+      `Struktura: Podrška $${marketStructure.nearest_support} (-${marketStructure.dist_to_support_pct}% / ${marketStructure.dist_to_support_atr}×ATR) · Otpor $${marketStructure.nearest_resistance} (+${marketStructure.dist_to_resistance_pct}% / ${marketStructure.dist_to_resistance_atr}×ATR)${marketStructure.entry_caution ? ' [OPREZ: blizina zida]' : ''}.`
+    );
+  }
   if (rvol !== null || obvTrend !== 'NEUTRALNO') {
     catalysts.push(
-      `Volumen & Tok: RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} u odnosu na 20D prosek · OBV (10D): ${obvTrend}.`
+      `Volumen & Tok: RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} (20D prosek) · OBV (10D ±12%): ${obvTrend}.`
     );
   }
   if (relativeStrength) {
     catalysts.push(
-      `Relativna snaga (30D): ${ticker} ${relativeStrength.asset_return_30d >= 0 ? '+' : ''}${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d >= 0 ? '+' : ''}${relativeStrength.benchmark_return_30d}% (${relativeStrength.status === 'OUTPERFORM' ? 'nadmašuje' : relativeStrength.status === 'UNDERPERFORM' ? 'zaostaje' : 'u liniji'}).`
+      `Relativna snaga: ${ticker} ${relativeStrength.asset_return_30d >= 0 ? '+' : ''}${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark} ${relativeStrength.benchmark_return_30d >= 0 ? '+' : ''}${relativeStrength.benchmark_return_30d}% (30D)${typeof relativeStrength.beta_1y === 'number' ? ` · Beta ${relativeStrength.beta_1y}` : ''}.`
+    );
+  }
+  if (secFundamentals && (secFundamentals.revenue || secFundamentals.latest_form)) {
+    const revDisplay = secFundamentals.ttm_revenue ?? secFundamentals.revenue;
+    const fcfDisplay = secFundamentals.ttm_free_cash_flow ?? secFundamentals.free_cash_flow;
+    catalysts.push(
+      `SEC EDGAR (${secFundamentals.valuation_period_label || secFundamentals.latest_form || 'filing'}): Prihod ${revDisplay ? formatCompactUsd(revDisplay) : 'N/A'}${typeof secFundamentals.operating_margin_pct === 'number' ? ` · Op. marža ${secFundamentals.operating_margin_pct}%` : ''}${fcfDisplay ? ` · FCF ${formatCompactUsd(fcfDisplay)}` : ''}.`
     );
   }
   if (assetType === 'crypto' && orderBookZones) {
@@ -559,11 +1376,11 @@ export function buildQuantitativeAnalysis(params: {
   }
   if (assetType === 'crypto' && futures) {
     catalysts.push(
-      `Binance Futures: Funding Rate ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% · Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias === 'LONG_CROWDED' ? 'pregrejan long' : futures.bias === 'SHORT_CROWDED' ? 'short pritisak' : 'balansiran'}).`
+      `Binance Futures: Funding Rate ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% · Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias}).`
     );
   }
-  if ((assetType === 'commodity' || assetType === 'index') && macroContext) {
-    catalysts.push(`Makro okruženje (živo): ${macroContext.summary}`);
+  if ((assetType === 'commodity' || assetType === 'index' || assetType === 'stock') && macroContext) {
+    catalysts.push(`Makro kontekst (živo): ${macroContext.summary}`);
   }
   if (newsSentimentData.earnings_alert) {
     catalysts.push(
@@ -577,15 +1394,13 @@ export function buildQuantitativeAnalysis(params: {
     catalysts.push(`Vesti (${h0.age_label || 'sveže'}): ${h0.text}`);
   }
 
-  const tradeSetup = calcSwingTradeSetup({
-    price,
-    stance,
-    recommendation,
-    indicators: fullIndicators,
-  });
-
   const forecast = reconcileForecastWithSetup(undefined, price, tradeSetup, stance);
   forecast.confidence = Math.min(85, Math.max(45, Math.round(50 + Math.abs(score) * 6)));
+
+  const actionNote =
+    tradeAction === 'WAIT' && marketOutlook === 'BULLISH'
+      ? `Stav je BULLISH, ali akcija je WAIT (${tradeSetup.entry_caution ? 'otpor < 0.5×ATR' : 'indikativni R:R sa trenutne cene ispod 1:2.0'}).`
+      : `Akcija modela: ${tradeAction} (${setupStatus}).`;
 
   return {
     news_sentiment: {
@@ -593,11 +1408,22 @@ export function buildQuantitativeAnalysis(params: {
       headline: topHeadline,
     },
     stance,
-    summary: `Swing sinteza (200D + volumen + L2/derivati) za ${assetName} (${ticker}): tržišni režim je ${trendRegime}, RSI(14)=${rsi ?? 'N/A'}, RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'}, uz ${stance.toLowerCase()} signal (${recommendation}) i Target 1 na $${tradeSetup.target_1}.`,
+    market_outlook: marketOutlook,
+    trade_action: tradeAction,
+    setup_status: setupStatus,
+    setup_quality: tradeSetup.setup_quality,
+    is_stablecoin: false,
+    stablecoin_metrics: null,
+    horizon_label: tradeSetup.horizon,
+    probability_status: tradeSetup.probability_status,
+    probability_note: tradeSetup.probability_note,
+    summary: `Swing sinteza (200D + struktura + likvidnost) za ${assetName} (${ticker}): režim ${trendRegime}, RSI(14)=${rsi ?? 'N/A'}, RVOL=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'}. ${actionNote} Target 1: $${tradeSetup.target_1}, Stop-Loss: $${tradeSetup.stop_loss}.`,
     catalysts: catalysts.slice(0, 5),
     recommendation,
     risk_level: riskLevel,
     forecast,
     trade_setup: tradeSetup,
+    market_structure: marketStructure ?? null,
+    data_quality: dataQuality ?? null,
   };
 }

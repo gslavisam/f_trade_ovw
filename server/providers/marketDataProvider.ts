@@ -2,11 +2,114 @@ import { marketCache } from '../cacheManager.ts';
 import type { PriceHistoryPoint } from '../store.ts';
 import {
   formatChartDate,
+  type DataQualityInfo,
   type MacroContextInfo,
   type MacroMetricPoint,
   type MarketAssetItem,
   type RelativeStrengthInfo,
 } from '../types.ts';
+
+export interface MarketMetaSnapshot {
+  as_of_ts: number;
+  session: DataQualityInfo['session'];
+  currency: string;
+  source: string;
+  adjustment: DataQualityInfo['adjustment'];
+}
+
+export function inferUsMarketSession(nowMs = Date.now(), asOfTs = 0): DataQualityInfo['session'] {
+  if (asOfTs > 0 && nowMs - asOfTs > 14 * 3600 * 1000) {
+    return 'CLOSED';
+  }
+  const d = new Date(nowMs);
+  const day = d.getUTCDay(); // 0=Sun, 6=Sat
+  if (day === 0 || day === 6) return 'CLOSED';
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  // Approximate US Eastern market schedule in UTC (14:30-21:00 regular, 09:00-14:30 pre, 21:00-01:00 post)
+  if (mins >= 14 * 60 + 30 && mins < 21 * 60) return 'REGULAR';
+  if (mins >= 9 * 60 && mins < 14 * 60 + 30) return 'PRE';
+  if (mins >= 21 * 60 || mins < 60) return 'POST';
+  return 'CLOSED';
+}
+
+function normalizeYahooSession(rawState?: string, asOfTs = 0): DataQualityInfo['session'] {
+  const s = (rawState || '').toUpperCase();
+  if (s === 'REGULAR') return 'REGULAR';
+  if (s === 'PRE' || s === 'PREPRE') return 'PRE';
+  if (s === 'POST' || s === 'POSTPOST') return 'POST';
+  if (s === 'CLOSED') return 'CLOSED';
+  return inferUsMarketSession(Date.now(), asOfTs);
+}
+
+export function formatUtcTimestampLabel(tsMs: number): string {
+  const d = new Date(tsMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}. ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
+export function evaluateDataQuality(params: {
+  assetType: string;
+  price: number;
+  history: PriceHistoryPoint[];
+  meta?: MarketMetaSnapshot | null;
+  minBarsRequired?: number;
+}): DataQualityInfo {
+  const { assetType, price, history, meta, minBarsRequired = 200 } = params;
+  const normType = (assetType || 'crypto').toLowerCase();
+  const isCrypto = normType === 'crypto';
+  const lastBarTs =
+    history.length > 0 && typeof history[history.length - 1].ts === 'number'
+      ? Number(history[history.length - 1].ts)
+      : 0;
+  const asOfTs =
+    meta?.as_of_ts && meta.as_of_ts > 0
+      ? meta.as_of_ts
+      : lastBarTs > 0
+        ? lastBarTs
+        : Date.now();
+
+  const session: DataQualityInfo['session'] = isCrypto
+    ? '24/7'
+    : meta?.session && meta.session !== 'UNKNOWN'
+      ? meta.session
+      : inferUsMarketSession(Date.now(), asOfTs);
+
+  const missing: string[] = [];
+  if (!price || price <= 0) missing.push('current_price');
+  if (history.length < 50) missing.push('ohlcv_minimum_50d');
+  else if (history.length < minBarsRequired) missing.push(`ohlcv_sma200_lt_${minBarsRequired}d`);
+
+  const hasVolume = history.slice(-20).some((h) => (h.volume || 0) > 0);
+  if (!hasVolume && normType !== 'index') missing.push('volume');
+
+  const ageHours = Math.max(0, (Date.now() - asOfTs) / (1000 * 60 * 60));
+  let staleMarketNote: string | undefined;
+  let status: DataQualityInfo['status'] = 'VERIFIED';
+
+  if (!price || price <= 0 || history.length < 50) {
+    status = 'INSUFFICIENT_DATA';
+  } else if (!isCrypto && (session === 'CLOSED' || ageHours > 16)) {
+    status = 'STALE';
+    staleMarketNote = `Poslednja zaključena tržišna sesija: ${formatUtcTimestampLabel(asOfTs)} (${session}) — cena nije iz aktivnog dnevnog trgovanja.`;
+  } else if (history.length < minBarsRequired) {
+    status = 'STALE';
+    staleMarketNote = `Dostupno je ${history.length} od traženih ${minBarsRequired} dnevnih sveća; dugoročni SMA_200 je N/A.`;
+  }
+
+  return {
+    status,
+    bars_count: history.length,
+    min_bars_required: minBarsRequired,
+    as_of: new Date(asOfTs).toISOString(),
+    as_of_label: formatUtcTimestampLabel(asOfTs),
+    session,
+    currency: meta?.currency || 'USD',
+    source: meta?.source || (isCrypto ? 'Binance / CoinGecko' : 'Yahoo Finance'),
+    adjustment: meta?.adjustment || (isCrypto ? 'UNADJUSTED' : 'SPLIT_ADJUSTED'),
+    missing_fields: missing,
+    stale_market_note: staleMarketNote,
+  };
+}
 
 export const BINANCE_COIN_MAP: Record<string, { symbol: string; name: string; ticker: string }> = {
   bitcoin: { symbol: 'BTCUSDT', name: 'Bitcoin', ticker: 'BTC' },
@@ -116,7 +219,6 @@ export const CryptoDataProvider = {
       }));
     }
 
-    // Binance fallback if CoinGecko rate-limits
     const entries = Object.entries(BINANCE_COIN_MAP).slice(0, limit);
     const items = await Promise.all(
       entries.map(async ([id, meta]) => {
@@ -214,16 +316,16 @@ export const CryptoDataProvider = {
     const mapped = BINANCE_COIN_MAP[assetId.toLowerCase()];
     const symbol = mapped ? mapped.symbol : `${assetId.toUpperCase()}USDT`;
     const interval = days <= 7 ? '4h' : '1d';
-    const limit = days <= 7 ? 42 : Math.min(days, 365);
+    const limit = days <= 7 ? 42 : Math.min(Math.max(days, 255), 365);
 
-    // Prefer Binance klines when pair exists for accurate OHLC + volume candles (up to 365d)
     const klines = await CryptoDataProvider.fetchJson<Array<[number, string, string, string, string, string]>>(
       'https://api.binance.com/api/v3/klines',
-      { symbol, interval, limit }
+      { symbol, interval, limit: days <= 7 ? 42 : days >= 200 ? limit : Math.min(days, 365) }
     );
     if (Array.isArray(klines) && klines.length > 5) {
       return klines.map((k) => ({
         date: formatChartDate(k[0], days <= 7),
+        ts: Number(k[0]),
         open: Number(k[1]),
         high: Number(k[2]),
         low: Number(k[3]),
@@ -232,8 +334,8 @@ export const CryptoDataProvider = {
       }));
     }
 
-    // Fallback to CoinGecko OHLC + market_chart volume
-    const cgDays = days <= 7 ? 7 : days <= 30 ? 30 : days <= 90 ? 90 : 365;
+    const reqDays = days >= 200 ? 365 : days;
+    const cgDays = reqDays <= 7 ? 7 : reqDays <= 30 ? 30 : reqDays <= 90 ? 90 : 365;
     const [ohlcData, chartData] = await Promise.all([
       CryptoDataProvider.fetchJson<Array<[number, number, number, number, number]>>(
         `${CryptoDataProvider.COINGECKO_BASE_URL}/coins/${encodeURIComponent(assetId)}/ohlc`,
@@ -244,19 +346,19 @@ export const CryptoDataProvider = {
         total_volumes?: Array<[number, number]>;
       }>(
         `${CryptoDataProvider.COINGECKO_BASE_URL}/coins/${encodeURIComponent(assetId)}/market_chart`,
-        { vs_currency: 'usd', days: Math.min(days, 365) }
+        { vs_currency: 'usd', days: Math.min(reqDays, 365) }
       ),
     ]);
 
-    if (chartData?.prices && chartData.prices.length > 20 && days > 90) {
-      // For 6M/200D/1Y technical analysis prefer daily closes + volumes from market_chart (up to 365 points)
+    if (chartData?.prices && chartData.prices.length > 20 && reqDays > 90) {
       const volumes = chartData.total_volumes || [];
       const history: PriceHistoryPoint[] = chartData.prices.map(([ts, price], i) => ({
         date: formatChartDate(ts, false),
+        ts: Number(ts),
         price: Number(price),
         volume: volumes[i] ? Number(volumes[i][1] || 0) : 0,
       }));
-      return history.slice(-Math.min(days, 365));
+      return history.slice(-Math.min(reqDays, 365));
     }
 
     if (Array.isArray(ohlcData) && ohlcData.length > 0) {
@@ -265,6 +367,7 @@ export const CryptoDataProvider = {
         const volIdx = vols.length > 0 ? Math.min(vols.length - 1, Math.floor((idx / ohlcData.length) * vols.length)) : -1;
         return {
           date: formatChartDate(ts, days <= 7),
+          ts: Number(ts),
           open: Number(o),
           high: Number(h),
           low: Number(l),
@@ -283,6 +386,7 @@ export const CryptoDataProvider = {
       const volumes = chartData.total_volumes || [];
       const history: PriceHistoryPoint[] = chartData.prices.map(([ts, price], i) => ({
         date: formatChartDate(ts, days <= 7),
+        ts: Number(ts),
         price: Number(price),
         volume: volumes[i] ? Number(volumes[i][1] || 0) : 0,
       }));
@@ -381,6 +485,11 @@ interface YahooChartResponse {
         symbol?: string;
         longName?: string;
         shortName?: string;
+        currency?: string;
+        marketState?: string;
+        exchangeName?: string;
+        exchangeTimezoneName?: string;
+        regularMarketTime?: number;
         regularMarketPrice?: number;
         chartPreviousClose?: number;
         previousClose?: number;
@@ -481,11 +590,14 @@ export const MultiAssetDataProvider = {
     };
   },
 
-  async _getYahooHistory(ticker: string, days = 7): Promise<PriceHistoryPoint[]> {
+  async _getYahooHistoryWithMeta(
+    ticker: string,
+    days = 7
+  ): Promise<{ history: PriceHistoryPoint[]; meta: MarketMetaSnapshot | null }> {
     const range =
-      days >= 200 ? '1y' : days >= 150 ? '6mo' : days >= 60 ? '3mo' : days >= 30 ? '1mo' : '7d';
+      days >= 300 ? '2y' : days >= 200 ? '1y' : days >= 150 ? '6mo' : days >= 60 ? '3mo' : days >= 30 ? '1mo' : '7d';
     const chart = await fetchYahooChart(ticker, range, '1d');
-    if (!chart) return [];
+    if (!chart) return { history: [], meta: null };
 
     const timestamps = chart.timestamp || [];
     const quote = chart.indicators?.quote?.[0] || {};
@@ -499,8 +611,10 @@ export const MultiAssetDataProvider = {
     for (let i = 0; i < timestamps.length; i++) {
       const c = closes[i];
       if (typeof c !== 'number' || Number.isNaN(c)) continue;
+      const tsMs = timestamps[i] * 1000;
       history.push({
-        date: formatChartDate(timestamps[i] * 1000, false),
+        date: formatChartDate(tsMs, false),
+        ts: tsMs,
         price: Number(c),
         open: typeof opens[i] === 'number' ? Number(opens[i]) : c,
         high: typeof highs[i] === 'number' ? Number(highs[i]) : c,
@@ -508,7 +622,50 @@ export const MultiAssetDataProvider = {
         volume: typeof volumes[i] === 'number' ? Number(volumes[i]) : 0,
       });
     }
-    return history;
+
+    const sliced = days >= 200 && history.length > 260 ? history.slice(-260) : history;
+    const cMeta = chart.meta || {};
+    const lastBarTs = sliced.length > 0 && sliced[sliced.length - 1].ts ? Number(sliced[sliced.length - 1].ts) : 0;
+    const regTs = cMeta.regularMarketTime ? cMeta.regularMarketTime * 1000 : lastBarTs;
+
+    return {
+      history: sliced,
+      meta: {
+        as_of_ts: regTs || lastBarTs || Date.now(),
+        session: normalizeYahooSession(cMeta.marketState, regTs || lastBarTs || Date.now()),
+        currency: cMeta.currency || 'USD',
+        source: `Yahoo Finance${cMeta.exchangeName ? ` (${cMeta.exchangeName})` : ''}`,
+        adjustment: 'SPLIT_ADJUSTED',
+      },
+    };
+  },
+
+  async _getYahooHistory(ticker: string, days = 7): Promise<PriceHistoryPoint[]> {
+    const res = await MultiAssetDataProvider._getYahooHistoryWithMeta(ticker, days);
+    return res.history;
+  },
+
+  async getHistoryWithMeta(
+    assetId: string,
+    assetType = 'crypto',
+    days = 7
+  ): Promise<{ history: PriceHistoryPoint[]; meta: MarketMetaSnapshot | null }> {
+    const resolved = MultiAssetDataProvider.resolveAsset(assetId, assetType);
+    if (resolved.asset_type === 'crypto') {
+      const history = await CryptoDataProvider.getPriceHistory(resolved.asset_id, days);
+      const lastTs = history.length > 0 && history[history.length - 1].ts ? Number(history[history.length - 1].ts) : Date.now();
+      return {
+        history,
+        meta: {
+          as_of_ts: lastTs,
+          session: '24/7',
+          currency: 'USD',
+          source: 'Binance / CoinGecko',
+          adjustment: 'UNADJUSTED',
+        },
+      };
+    }
+    return MultiAssetDataProvider._getYahooHistoryWithMeta(resolved.asset_id, days);
   },
 
   async getRelativeStrength(
@@ -520,51 +677,117 @@ export const MultiAssetDataProvider = {
     const normType = (assetType || 'crypto').toLowerCase();
     const idLower = (assetId || '').toLowerCase();
     const isNonBtcCrypto = normType === 'crypto' && idLower !== 'bitcoin' && idLower !== 'btc';
-    const isBtc = normType === 'crypto' && (idLower === 'bitcoin' || idLower === 'btc');
 
     if (normType === 'index' && assetId === '^GSPC') return null;
 
     const benchmarkLabel = isNonBtcCrypto ? 'BTC' : 'S&P 500';
-    const lookbackBars = normType === 'crypto' ? 30 : 21;
-    const sliceLen = Math.min(lookbackBars, assetHistory.length - 1);
-    if (sliceLen < 7) return null;
+    const bars5 = 5;
+    const bars20 = normType === 'crypto' ? 30 : 21;
+    const bars60 = 60;
 
-    const endPx = assetHistory[assetHistory.length - 1].price;
-    const startPx = assetHistory[assetHistory.length - 1 - sliceLen].price;
-    if (!startPx || !endPx) return null;
-    const assetRet = ((endPx - startPx) / startPx) * 100;
+    const calcRet = (series: PriceHistoryPoint[], lookback: number): number | null => {
+      if (series.length < lookback + 1) return null;
+      const endPx = series[series.length - 1].price;
+      const startPx = series[series.length - 1 - lookback].price;
+      if (!startPx || !endPx) return null;
+      return Number((((endPx - startPx) / startPx) * 100).toFixed(2));
+    };
 
-    const cacheKey = isNonBtcCrypto ? 'bench_ret_btc_30d' : 'bench_ret_sp500_30d';
-    let benchRet = marketCache.get<number>(cacheKey);
-    if (benchRet === null) {
-      const benchHist = isNonBtcCrypto
-        ? await CryptoDataProvider.getPriceHistory('bitcoin', 45)
-        : await MultiAssetDataProvider._getYahooHistory('^GSPC', 45);
-      const bBars = isNonBtcCrypto ? 30 : 21;
-      if (benchHist.length >= 10) {
-        const bStartIdx = Math.max(0, benchHist.length - 1 - Math.min(bBars, benchHist.length - 1));
-        const bStart = benchHist[bStartIdx].price;
-        const bEnd = benchHist[benchHist.length - 1].price;
-        if (bStart > 0 && bEnd > 0) {
-          benchRet = ((bEnd - bStart) / bStart) * 100;
-          marketCache.set(cacheKey, benchRet, 3600);
+    const ret30 = calcRet(assetHistory, Math.min(bars20, assetHistory.length - 1));
+    if (ret30 === null) return null;
+    const ret5 = calcRet(assetHistory, bars5);
+    const ret60 = calcRet(assetHistory, bars60);
+
+    // 1Y Realized Volatility & Max Drawdown on assetHistory
+    const dailyRetsAsset: number[] = [];
+    let peak = assetHistory[0].price || 0;
+    let maxDd = 0;
+    for (let i = 0; i < assetHistory.length; i++) {
+      const px = assetHistory[i].price;
+      if (px > peak) peak = px;
+      if (peak > 0) {
+        const dd = ((px - peak) / peak) * 100;
+        if (dd < maxDd) maxDd = dd;
+      }
+      if (i > 0 && assetHistory[i - 1].price > 0 && px > 0) {
+        dailyRetsAsset.push((px - assetHistory[i - 1].price) / assetHistory[i - 1].price);
+      }
+    }
+    const annualFactor = normType === 'crypto' ? 365 : 252;
+    let realizedVol1y: number | null = null;
+    if (dailyRetsAsset.length >= 20) {
+      const mean = dailyRetsAsset.reduce((s, r) => s + r, 0) / dailyRetsAsset.length;
+      const variance =
+        dailyRetsAsset.reduce((s, r) => s + Math.pow(r - mean, 2), 0) / (dailyRetsAsset.length - 1);
+      realizedVol1y = Number((Math.sqrt(variance * annualFactor) * 100).toFixed(1));
+    }
+
+    const cacheKey = isNonBtcCrypto ? 'bench_hist_btc_v2' : 'bench_hist_sp500_v2';
+    let benchHist = marketCache.get<PriceHistoryPoint[]>(cacheKey);
+    if (!benchHist) {
+      benchHist = isNonBtcCrypto
+        ? await CryptoDataProvider.getPriceHistory('bitcoin', 260)
+        : await MultiAssetDataProvider._getYahooHistory('^GSPC', 260);
+      if (benchHist.length >= 15) {
+        marketCache.set(cacheKey, benchHist, 3600);
+      }
+    }
+
+    if (!benchHist || benchHist.length < 10) return null;
+    const benchRet30 = calcRet(benchHist, Math.min(bars20, benchHist.length - 1));
+    if (benchRet30 === null) return null;
+
+    const benchRet5 = calcRet(benchHist, bars5);
+    const benchRet60 = calcRet(benchHist, bars60);
+
+    // 1Y Beta calculation on aligned tail returns
+    let beta1y: number | null = null;
+    const minLen = Math.min(assetHistory.length, benchHist.length);
+    if (minLen >= 30) {
+      const aSlice = assetHistory.slice(-minLen);
+      const bSlice = benchHist.slice(-minLen);
+      const aRets: number[] = [];
+      const bRets: number[] = [];
+      for (let i = 1; i < minLen; i++) {
+        if (aSlice[i - 1].price > 0 && bSlice[i - 1].price > 0) {
+          aRets.push((aSlice[i].price - aSlice[i - 1].price) / aSlice[i - 1].price);
+          bRets.push((bSlice[i].price - bSlice[i - 1].price) / bSlice[i - 1].price);
+        }
+      }
+      if (aRets.length >= 25) {
+        const aMean = aRets.reduce((s, x) => s + x, 0) / aRets.length;
+        const bMean = bRets.reduce((s, x) => s + x, 0) / bRets.length;
+        let cov = 0;
+        let bVar = 0;
+        for (let i = 0; i < aRets.length; i++) {
+          cov += (aRets[i] - aMean) * (bRets[i] - bMean);
+          bVar += Math.pow(bRets[i] - bMean, 2);
+        }
+        if (bVar > 1e-10) {
+          beta1y = Number((cov / bVar).toFixed(2));
         }
       }
     }
 
-    if (benchRet === null) return null;
-    const spread = assetRet - benchRet;
+    const spread = Number((ret30 - benchRet30).toFixed(2));
     const status: RelativeStrengthInfo['status'] =
       spread >= 2.0 ? 'OUTPERFORM' : spread <= -2.0 ? 'UNDERPERFORM' : 'INLINE';
 
-    void isBtc;
-
     return {
       benchmark: benchmarkLabel,
-      asset_return_30d: Number(assetRet.toFixed(2)),
-      benchmark_return_30d: Number(benchRet.toFixed(2)),
-      spread_pct: Number(spread.toFixed(2)),
+      asset_return_30d: ret30,
+      benchmark_return_30d: benchRet30,
+      spread_pct: spread,
       status,
+      return_5d: ret5,
+      benchmark_return_5d: benchRet5,
+      spread_5d: ret5 !== null && benchRet5 !== null ? Number((ret5 - benchRet5).toFixed(2)) : null,
+      return_60d: ret60,
+      benchmark_return_60d: benchRet60,
+      spread_60d: ret60 !== null && benchRet60 !== null ? Number((ret60 - benchRet60).toFixed(2)) : null,
+      beta_1y: beta1y,
+      realized_vol_1y_pct: realizedVol1y,
+      max_drawdown_1y_pct: Number(maxDd.toFixed(1)),
     };
   },
 
@@ -618,19 +841,19 @@ export const MultiAssetDataProvider = {
           ? 'padaju'
           : 'stabilni';
 
-    let regime = 'Neutralan makro režim (DXY i prinosi bez snažnog trenda).';
+    let regime = 'Neutralan makro kontekst (DXY i 10Y prinos bez snažnog 20D pomeraja).';
     if (dxyTrend === 'slabi' && yieldTrend === 'padaju') {
-      regime = 'Risk-on makro vetar u leđa: slabiji DXY i pad 10Y prinosa podržavaju zlato, robe i indekse.';
+      regime = 'Korelacija sa makro okruženjem: slabiji DXY i pad 10Y prinosa istorijski često prate povoljniji apetit za rizik (robe i indeksi).';
     } else if (dxyTrend === 'jača' && yieldTrend === 'rastu') {
-      regime = 'Defanzivni makro pritisak: jači DXY i rast 10Y prinosa opterećuju robe, metale i akcije.';
+      regime = 'Korelacija sa makro okruženjem: jači DXY i rast 10Y prinosa često koincidiraju sa defanzivnijim uslovima za robe i akcije.';
     } else if (dxyTrend === 'jača') {
-      regime = 'Jačanje dolara (DXY) stvara blagi pritisak na robe i zlato.';
+      regime = 'Korelacija sa makro okruženjem: jačanje dolara (DXY) može pratiti umereni pritisak na robe denominovane u USD.';
     } else if (dxyTrend === 'slabi') {
-      regime = 'Slabljenje dolara (DXY) olakšava rast roba i metala.';
+      regime = 'Korelacija sa makro okruženjem: slabljenje dolara (DXY) često ide uz bolju podršku za robe i metale.';
     } else if (yieldTrend === 'rastu') {
-      regime = 'Rast 10Y prinosa pooštrava uslove likvidnosti za indekse rasta i plemenite metale.';
+      regime = 'Korelacija sa makro okruženjem: rast 10Y prinosa odražava zategnutije finansijske uslove (bez direktne uzročne garancije za pojedinačnu akciju).';
     } else if (yieldTrend === 'padaju') {
-      regime = 'Pad 10Y prinosa smanjuje pritisak troška kapitala na indekse i zlato.';
+      regime = 'Korelacija sa makro okruženjem: pad 10Y prinosa često ublažava diskontni pritisak na valuacije rasta i plemenite metale.';
     }
 
     const parts: string[] = [];

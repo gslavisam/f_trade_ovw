@@ -286,7 +286,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
                     <span>{item.stance || 'SWING'} SETUP</span>
                   </span>
                   <span>
-                    {item.risk_reward ? `R:R 1:${item.risk_reward} · ` : ''}Pouzdanost {confidence}%
+                    {item.risk_reward ? `R:R 1:${item.risk_reward} · ` : ''}Horizont 3–14d
                   </span>
                 </div>
 
