@@ -243,6 +243,51 @@ export interface MacroContextInfo {
   summary: string;
 }
 
+export interface SignalExplanation {
+  why_signal: string;
+  what_changes: string;
+  main_risk: string;
+}
+
+export type ForecastModelName =
+  | 'RANDOM_WALK'
+  | 'EXPONENTIAL_SMOOTHING'
+  | 'REGULARIZED_TREND_REGRESSION';
+
+export interface HorizonForecastResult {
+  horizon_days: 3 | 7 | 14;
+  calendar_unit: 'trgovačkih dana' | 'kalendarskih dana';
+  expected_price: number;
+  expected_change_pct: number;
+  interval_low: number;
+  interval_high: number;
+  interval_pct_low: number;
+  interval_pct_high: number;
+  nominal_coverage_pct: 80;
+  empirical_coverage_pct: number | null;
+  historical_mape_pct: number;
+  historical_mae: number;
+  sample_count: number;
+}
+
+export interface ForecastEngineResult {
+  status: 'FULL' | 'EXPERIMENTAL' | 'INSUFFICIENT_HISTORY' | 'NOT_APPLICABLE';
+  observations_count: number;
+  min_recommended_observations: number;
+  min_experimental_observations: number;
+  calendar_label: 'trgovački dani' | 'kalendarski dani';
+  selected_model: ForecastModelName | null;
+  model_label: string;
+  model_scores: Array<{
+    model: ForecastModelName;
+    label: string;
+    avg_mape_pct: number;
+    avg_rmse_pct: number;
+  }>;
+  horizons: HorizonForecastResult[];
+  note: string;
+}
+
 export interface ScreenerItem extends MarketAssetItem {
   trend_regime: TrendRegime;
   recommendation: string;

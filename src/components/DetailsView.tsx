@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  BarChart3,
   Calculator,
   ChevronRight,
   Coins,
@@ -31,6 +32,7 @@ import {
   saveCachedChartHistory,
   upsertLocalTracked,
 } from '../utils/localPersistence.ts';
+import { buildTradingViewUrl, getNewsImpactTag } from '../utils/tradingView.ts';
 
 interface DetailsViewProps {
   asset: MarketAsset;
@@ -40,7 +42,7 @@ interface DetailsViewProps {
   onAskExplore: (prompt: string) => void;
 }
 
-type DetailTab = 'overview' | 'indicators' | 'news';
+type DetailTab = 'overview' | 'indicators' | 'news' | 'forecast';
 
 const ASSET_TYPE_LABELS: Record<string, string> = {
   crypto: 'CRYPTO',
@@ -479,6 +481,12 @@ export function DetailsView({
   const futures = analysis?.futures || telemetry?.futures || null;
   const earningsAlert = Boolean(analysis?.earnings_alert || telemetry?.earnings_alert);
   const earningsHeadline = analysis?.earnings_headline || telemetry?.earnings_headline;
+  const signalExplanation = analysis?.signal_explanation || telemetry?.signal_explanation || null;
+  const tvUrl = buildTradingViewUrl(ticker, assetType, assetId);
+  const showMixedTvNote =
+    !isStablecoin &&
+    (trendRegime === 'RANGE' || trendRegime === 'TRANSITION' || Boolean(tradeSetup?.entry_caution));
+  const forecastEngine = telemetry?.forecast_engine ?? null;
 
   // Risk & Position Sizing math
   const capital = Math.max(0, Number.parseFloat(capitalInput) || 0);
@@ -666,7 +674,18 @@ export function DetailsView({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <a
+            href={tvUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Otvori interaktivni grafikon na TradingView-u u novom tabu"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-blue-400" />
+            <span>TradingView</span>
+          </a>
+
           <button
             type="button"
             disabled={refreshing || loading}
@@ -705,12 +724,13 @@ export function DetailsView({
       />
 
       {/* Sub-navigation Tabs */}
-      <div className="border-b border-white/[0.08] flex items-center gap-6">
+      <div className="border-b border-white/[0.08] flex items-center gap-6 overflow-x-auto">
         {(
           [
             { key: 'overview', label: 'Swing Pregled' },
             { key: 'indicators', label: 'Indikatori & L2' },
             { key: 'news', label: 'Vesti & Polymarket' },
+            { key: 'forecast', label: 'Forecast' },
           ] as const
         ).map(({ key, label }) => {
           const active = activeSubTab === key;
@@ -1023,6 +1043,36 @@ export function DetailsView({
                 </div>
                 <div className="h-px bg-white/[0.07]" />
                 <p className="text-xs text-slate-300 leading-relaxed">{analysis.summary || ''}</p>
+                {signalExplanation && (
+                  <div className="space-y-1.5 pt-2 border-t border-white/[0.06] text-[11px] leading-relaxed">
+                    <div>
+                      <span className="text-slate-400 font-semibold">Zašto ovaj signal: </span>
+                      <span className="text-slate-200">{signalExplanation.why_signal}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 font-semibold">Šta menja preporuku: </span>
+                      <span className="text-slate-200">{signalExplanation.what_changes}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 font-semibold">Glavni rizik: </span>
+                      <span className="text-amber-200/90">{signalExplanation.main_risk}</span>
+                    </div>
+                  </div>
+                )}
+                {showMixedTvNote && (
+                  <div className="text-[11px] text-amber-300/90 flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span>Uslovi su mešoviti —</span>
+                    <a
+                      href={tvUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline decoration-amber-400/50 hover:text-amber-200 inline-flex items-center gap-1 font-medium"
+                    >
+                      <span>proveri strukturu na TradingView grafikonu</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
                 <div className="pt-1 flex items-center justify-between text-xs border-t border-white/[0.06]">
                   <div>
                     <span className="text-slate-400 mr-2">Akcija:</span>
@@ -1135,10 +1185,12 @@ export function DetailsView({
                 val: trendRegime || 'RANGE',
                 hint:
                   distSma200 !== null
-                    ? `Cena vs SMA200: ${distSma200 >= 0 ? '+' : ''}${distSma200.toFixed(1)}%`
+                    ? distSma200 >= 0
+                      ? `Cena +${distSma200.toFixed(1)}% iznad 200D proseka`
+                      : `Cena ${distSma200.toFixed(1)}% ispod 200D proseka`
                     : sma50 !== null && sma200 !== null
-                      ? `SMA50 ${sma50 >= sma200 ? '≥' : '<'} SMA200`
-                      : 'Strukturni pravac',
+                      ? `SMA50 ${sma50 >= sma200 ? 'iznad' : 'ispod'} SMA200`
+                      : 'Dugoročni strukturni pravac',
               },
               {
                 label: 'ADX (14) & ±DI',
@@ -1148,12 +1200,14 @@ export function DetailsView({
                     : 'N/A',
                 hint:
                   adx14 === null
-                    ? 'Nedovoljno podataka'
+                    ? 'Nedovoljno podataka za snagu trenda'
                     : adx14 >= 25
-                      ? 'Snažan usmereni trend'
+                      ? plusDi !== null && minusDi !== null && plusDi > minusDi
+                        ? 'Jak trend rasta — kupci vode (+DI)'
+                        : 'Jak trend pada — prodavci vode (-DI)'
                       : adx14 < 18
-                        ? 'Konsolidacija / range'
-                        : 'Umerena snaga trenda',
+                        ? 'Bočno kretanje (range) bez jasnog trenda'
+                        : 'Umeren trend u nastajanju',
               },
               {
                 label: 'SMA (50) / SMA (200)',
@@ -1162,14 +1216,16 @@ export function DetailsView({
                     ? `${sma50 !== null ? fmtPrice(sma50) : 'N/A'} / ${sma200 !== null ? fmtPrice(sma200) : 'N/A'}`
                     : 'N/A',
                 hint:
-                  sma50Slope !== null || sma200Slope !== null
-                    ? `Nagib 50D: ${sma50Slope !== null ? `${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'N/A'} · 200D: ${sma200Slope !== null ? `${sma200Slope >= 0 ? '+' : ''}${sma200Slope.toFixed(1)}%` : 'N/A'}`
+                  sma50 !== null && sma200 !== null
+                    ? sma50 >= sma200
+                      ? `Srednji prosek iznad dugoročnog (${sma50Slope !== null ? `50D ${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'podrška'})`
+                      : `Srednji prosek ispod dugoročnog (${sma50Slope !== null ? `50D ${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'pritisak'})`
                     : 'Srednjoročni i dugoročni prosek',
               },
               {
                 label: 'Momentum & Divergencija (25D)',
                 val: momentumConf || 'PARTIAL',
-                hint: `RSI 5DΔ: ${rsi5d !== null ? `${rsi5d >= 0 ? '+' : ''}${rsi5d.toFixed(1)}` : 'N/A'} · Hist: ${macdHistDir || 'UNKNOWN'}${divergence && divergence !== 'NONE' ? ` · 25D DIV ${divergence}` : ' · 25D bez div.'}`,
+                hint: `RSI 5D ${rsi5d !== null ? `${rsi5d >= 0 ? 'jača (+' : 'slabi ('}${rsi5d.toFixed(1)})` : 'N/A'} · Hist: ${macdHistDir || 'FLAT'}${divergence && divergence !== 'NONE' ? ` · DIV ${divergence}` : ''}`,
               },
               {
                 label: 'Struktura (Podrška / Otpor)',
@@ -1177,33 +1233,40 @@ export function DetailsView({
                   ? `${fmtPrice(marketStructure.nearest_support)} / ${fmtPrice(marketStructure.nearest_resistance)}`
                   : 'N/A',
                 hint: marketStructure
-                  ? `Sup -${marketStructure.dist_to_support_atr}×ATR · Res +${marketStructure.dist_to_resistance_atr}×ATR${marketStructure.breakout_confirmed ? ' · Proboj potvrđen' : ''}`
-                  : 'Pivot nivoi cene',
+                  ? marketStructure.entry_caution
+                    ? `Blizu zida otpora (+${marketStructure.dist_to_resistance_atr}×ATR) — oprez`
+                    : `Podrška -${marketStructure.dist_to_support_atr}×ATR · Otpor +${marketStructure.dist_to_resistance_atr}×ATR${marketStructure.breakout_confirmed ? ' · Proboj potvrđen' : ''}`
+                  : 'Ključni nivoi kupaca i prodavaca',
               },
               {
                 label: 'Relativni Volumen (RVOL)',
                 val: rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A',
                 hint:
                   rvol === null
-                    ? 'Nedovoljno vol. podataka'
+                    ? 'Nedovoljno podataka o obimu'
                     : rvol >= 1.5
-                      ? 'Snažan institucionalni volumen'
+                      ? 'Visoka aktivnost velikih učesnika'
                       : rvol >= 1.1
-                        ? 'Povišen interes'
-                        : 'Normalan / tih volumen',
+                        ? 'Blago pojačano interesovanje tržišta'
+                        : 'Mirno trgovanje bez jačeg volumena',
               },
               {
                 label: 'OBV Tok (10D, ±12%)',
                 val: obvTrend || 'NEUTRALNO',
                 hint:
-                  telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined
-                    ? `Neto tok: ${telemetry.obv_trend_pct >= 0 ? '+' : ''}${telemetry.obv_trend_pct}%`
-                    : 'Akumulacija vs distribucija',
+                  obvTrend === 'AKUMULACIJA'
+                    ? `Kupci preuzimaju ponudu${telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined ? ` (+${telemetry.obv_trend_pct}%)` : ''}`
+                    : obvTrend === 'DISTRIBUCIJA'
+                      ? `Prodajni pritisak kroz volumen${telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined ? ` (${telemetry.obv_trend_pct}%)` : ''}`
+                      : 'Uravnotežen tok kupovine i prodaje',
               },
               {
                 label: '52W Opseg (Low – High)',
                 val: low52 !== null && high52 !== null ? `${fmtPrice(low52)} – ${fmtPrice(high52)}` : 'N/A',
-                hint: 'Godišnji raspon cene',
+                hint:
+                  low52 !== null && high52 !== null && high52 > low52
+                    ? `Na ${Math.max(0, Math.min(100, Math.round(((currentPrice - low52) / (high52 - low52)) * 100)))}% godišnjeg raspona cene`
+                    : 'Godišnji raspon cene',
               },
               {
                 label: relStrength ? `RS vs ${relStrength.benchmark} (5D/20D/60D)` : 'Relativna snaga (20D/30D)',
@@ -1211,8 +1274,12 @@ export function DetailsView({
                   ? `${relStrength.spread_pct >= 0 ? '+' : ''}${relStrength.spread_pct}% (${relStrength.status})`
                   : 'Benchmark indeks',
                 hint: relStrength
-                  ? `5D: ${typeof relStrength.spread_5d === 'number' ? `${relStrength.spread_5d >= 0 ? '+' : ''}${relStrength.spread_5d}%` : 'N/A'} · 30D: ${relStrength.asset_return_30d}% vs ${relStrength.benchmark_return_30d}% · 60D: ${typeof relStrength.spread_60d === 'number' ? `${relStrength.spread_60d >= 0 ? '+' : ''}${relStrength.spread_60d}%` : 'N/A'}`
-                  : 'Poređenje sa tržištem',
+                  ? relStrength.status === 'OUTPERFORM'
+                    ? `Jači od ${relStrength.benchmark} za +${relStrength.spread_pct}% (30D)`
+                    : relStrength.status === 'UNDERPERFORM'
+                      ? `Slabiji od ${relStrength.benchmark} za ${relStrength.spread_pct}% (30D)`
+                      : `Prati kretanje ${relStrength.benchmark} (30D)`
+                  : 'Poređenje učinka sa tržištem',
               },
               {
                 label: 'RSI (14)',
@@ -1221,15 +1288,24 @@ export function DetailsView({
                   rsi === null
                     ? 'Nedovoljno podataka'
                     : rsi > 70
-                      ? 'Prekupljeno (>70)'
+                      ? 'Prekupljeno (>70) — moguć kratak predah'
                       : rsi < 30
-                        ? 'Preprodato (<30)'
-                        : 'Neutralna zona',
+                        ? 'Preprodato (<30) — šansa za odbitak'
+                        : rsi >= 50
+                          ? 'Zdrav kupovni zamah bez pregrevanja'
+                          : 'Slabiji momentum — kupci čekaju potvrdu',
               },
               {
                 label: 'ATR (14)',
                 val: atr14 !== null ? `${fmtPrice(atr14)} (${atrPct?.toFixed(2) ?? '0'}%)` : 'N/A',
-                hint: 'Prosečan dnevni raspon',
+                hint:
+                  atrPct === null
+                    ? 'Prosečan dnevni raspon kretanja'
+                    : atrPct > 4.5
+                      ? 'Visoke oscilacije — potreban širi Stop'
+                      : atrPct < 1.8
+                        ? 'Mirna dnevna amplituda cene'
+                        : 'Umeren dnevni raspon za swing',
               },
               {
                 label: 'SMA (20) / EMA (20)',
@@ -1239,20 +1315,32 @@ export function DetailsView({
                     : 'N/A',
                 hint:
                   sma20 === null
-                    ? 'N/A'
+                    ? 'Kratkoročni 20-dnevni proseci'
                     : currentPrice >= sma20
-                      ? 'Cena iznad 20D proseka'
-                      : 'Cena ispod 20D proseka',
+                      ? 'Cena iznad 20D proseka — kratkoročni plus'
+                      : 'Cena ispod 20D proseka — slabiji zamah',
               },
               {
                 label: 'MACD',
                 val: macd !== null ? macd.toFixed(3) : 'N/A',
-                hint: macdSig !== null ? `Signal: ${macdSig.toFixed(3)}` : 'Momentum linija',
+                hint:
+                  macd !== null && macdSig !== null
+                    ? macd >= macdSig
+                      ? `Iznad Signal (${macdSig.toFixed(2)}) — pozitivan tok`
+                      : `Ispod Signal (${macdSig.toFixed(2)}) — oprez`
+                    : 'Linija zamaha',
               },
               {
                 label: 'Bollinger opseg',
                 val: bbLow !== null && bbUp !== null ? `${fmtPrice(bbLow)} – ${fmtPrice(bbUp)}` : 'N/A',
-                hint: 'Opseg volatilnosti (2σ)',
+                hint:
+                  bbUp !== null && bbLow !== null
+                    ? currentPrice >= bbUp * 0.99
+                      ? 'Uz gornju granicu — moguća kratka pauza'
+                      : currentPrice <= bbLow * 1.01
+                        ? 'Uz donju granicu — zona potencijalne podrške'
+                        : 'Unutar normalnog opsega volatilnosti'
+                    : 'Opseg volatilnosti (2σ)',
               },
               {
                 label: 'Stochastic K / Williams %R',
@@ -1260,7 +1348,14 @@ export function DetailsView({
                   stochK !== null && willR !== null
                     ? `${stochK.toFixed(1)} / ${willR.toFixed(1)}`
                     : 'N/A',
-                hint: 'Kratkoročni oscilator',
+                hint:
+                  stochK === null
+                    ? 'Brzi oscilator za tajming ulaza'
+                    : stochK > 80
+                      ? 'Kratkoročno pregrejano (>80)'
+                      : stochK < 20
+                        ? 'Kratkoročno preprodato (<20)'
+                        : 'Uravnotežen kratkoročni tajming',
               },
             ].map((item) => (
               <div
@@ -1271,7 +1366,7 @@ export function DetailsView({
                 <div className="text-xs font-bold text-white font-mono tabular-nums truncate">
                   {item.val}
                 </div>
-                <div className="text-[11px] text-slate-500 truncate">{item.hint}</div>
+                <div className="text-[11px] text-slate-400/90 leading-snug line-clamp-2">{item.hint}</div>
               </div>
             ))}
           </div>
@@ -1727,32 +1822,38 @@ export function DetailsView({
             </div>
 
             <div className="divide-y divide-white/[0.06]">
-              {(telemetry?.headlines || []).map((h, idx) => (
-                <div key={idx} className="py-2.5 first:pt-1 last:pb-0 flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-0.5">
-                    {h.link ? (
-                      <a
-                        href={h.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs font-medium text-slate-200 hover:text-blue-300 transition-colors inline-flex items-start gap-1.5"
-                      >
-                        <span>{h.text}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0 mt-0.5 text-slate-500" />
-                      </a>
-                    ) : (
-                      <div className="text-xs text-slate-300">{h.text}</div>
-                    )}
-                    <div className="text-[11px] text-slate-500">
-                      {h.event_type ? `${h.event_type} · ` : ''}
-                      {h.source || 'RSS'}
-                      {h.age_label ? ` · ${h.age_label}` : ''}
-                      {' · '}
-                      {h.sentiment.toUpperCase()}
+              {(telemetry?.headlines || []).map((h, idx) => {
+                const impact = getNewsImpactTag(h);
+                return (
+                  <div key={idx} className="py-2.5 first:pt-1 last:pb-0 flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      {h.link ? (
+                        <a
+                          href={h.link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-medium text-slate-200 hover:text-blue-300 transition-colors inline-flex items-start gap-1.5"
+                        >
+                          <span>{h.text}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0 mt-0.5 text-slate-500" />
+                        </a>
+                      ) : (
+                        <div className="text-xs text-slate-300">{h.text}</div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${impact.toneClass}`}>
+                          {impact.label}
+                        </span>
+                        <span>
+                          {h.event_type ? `${h.event_type} · ` : ''}
+                          {h.source || 'RSS'}
+                          {h.age_label ? ` · ${h.age_label}` : ''}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
               {(!telemetry?.headlines || telemetry.headlines.length === 0) && (
                 <p className="text-xs text-slate-500 py-2">Trenutno nema dostupnih vesti.</p>
               )}
@@ -1781,6 +1882,193 @@ export function DetailsView({
               </p>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Sub-Tab 4: Forecast */}
+      {activeSubTab === 'forecast' && (
+        <div className="space-y-3">
+          {!forecastEngine && loading && (
+            <div className="flex flex-col items-center justify-center py-10 space-y-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
+              <div className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs text-slate-400">Statistička rolling evaluacija (500–750D) u toku...</p>
+            </div>
+          )}
+
+          {!forecastEngine && !loading && (
+            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] text-xs text-slate-400">
+              Statistički forecast podaci trenutno nisu učitani. Kliknite „Osveži sveže“ da izračunate projekciju.
+            </div>
+          )}
+
+          {forecastEngine && forecastEngine.status === 'NOT_APPLICABLE' && (
+            <div className="p-4 rounded-xl bg-[#131720] border border-cyan-400/20 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
+                <BarChart3 className="w-4 h-4" />
+                <span>Statistički Forecast Engine v1 — Nije primenljivo</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">{forecastEngine.note}</p>
+            </div>
+          )}
+
+          {forecastEngine && forecastEngine.status === 'INSUFFICIENT_HISTORY' && (
+            <div className="p-4 rounded-xl bg-[#131720] border border-amber-400/25 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>INSUFFICIENT_HISTORY</span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {forecastEngine.observations_count} / {forecastEngine.min_experimental_observations}+ opažanja
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">{forecastEngine.note}</p>
+            </div>
+          )}
+
+          {forecastEngine &&
+            (forecastEngine.status === 'FULL' || forecastEngine.status === 'EXPERIMENTAL') && (
+              <>
+                <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <BarChart3 className="w-4 h-4 text-blue-400" />
+                      <span>Statistički Forecast Engine v1 ({forecastEngine.calendar_label})</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                      <span
+                        className={`px-2 py-0.5 rounded border font-semibold ${
+                          forecastEngine.status === 'FULL'
+                            ? 'bg-green-400/10 text-green-400 border-green-400/25'
+                            : 'bg-amber-400/10 text-amber-300 border-amber-400/25'
+                        }`}
+                      >
+                        {forecastEngine.status}
+                      </span>
+                      <span className="text-slate-400 tabular-nums">
+                        {forecastEngine.observations_count} dnevnih opažanja
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="h-px bg-white/[0.07]" />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="text-slate-400">Izabrani model (najmanji rolling MAPE): </span>
+                      <strong className="text-white">{forecastEngine.model_label}</strong>
+                    </div>
+                    <span className="text-[11px] text-slate-400">
+                      Odvojeno od Swing Target 1 / Stop-Loss nivoa
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {forecastEngine.horizons.map((h) => {
+                      const up = h.expected_change_pct >= 0;
+                      return (
+                        <div
+                          key={h.horizon_days}
+                          className="p-3.5 rounded-xl bg-[#0d1016] border border-white/[0.07] space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-slate-200">
+                              {h.horizon_days} {h.calendar_unit}
+                            </span>
+                            <span
+                              className={`font-mono font-bold tabular-nums ${
+                                up ? 'text-green-400' : 'text-red-400'
+                              }`}
+                            >
+                              {up ? '+' : ''}
+                              {h.expected_change_pct.toFixed(2)}%
+                            </span>
+                          </div>
+
+                          <div>
+                            <div className="text-[11px] text-slate-400">Očekivana cena</div>
+                            <div className="text-base font-bold text-white font-mono tabular-nums mt-0.5">
+                              {fmtPrice(h.expected_price)}
+                            </div>
+                          </div>
+
+                          <div className="p-2 rounded-lg bg-[#131720] border border-white/[0.06] space-y-1">
+                            <div className="text-[11px] text-slate-400">
+                              Empirijski 80% opseg (P10–P90)
+                            </div>
+                            <div className="text-xs font-mono font-semibold text-blue-300 tabular-nums">
+                              {fmtPrice(h.interval_low)} – {fmtPrice(h.interval_high)}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                              {h.interval_pct_low >= 0 ? '+' : ''}
+                              {h.interval_pct_low.toFixed(1)}% do {h.interval_pct_high >= 0 ? '+' : ''}
+                              {h.interval_pct_high.toFixed(1)}%
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/[0.06] text-[11px] tabular-nums">
+                            <div>
+                              <div className="text-slate-500">Istorijska greška</div>
+                              <div className="text-slate-200 font-mono">
+                                {h.historical_mape_pct}% ({fmtPrice(h.historical_mae)})
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-slate-500">80% pokrivenost</div>
+                              <div className="text-slate-200 font-mono">
+                                {h.empirical_coverage_pct !== null
+                                  ? `${h.empirical_coverage_pct}% (n=${h.sample_count})`
+                                  : `n=${h.sample_count}`}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">{forecastEngine.note}</p>
+                </div>
+
+                {forecastEngine.model_scores.length > 0 && (
+                  <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+                    <div className="text-xs font-semibold text-white">
+                      Poređenje modela (Out-of-Sample Rolling Evaluacija)
+                    </div>
+                    <div className="divide-y divide-white/[0.06]">
+                      {forecastEngine.model_scores.map((m) => {
+                        const isWinner = m.model === forecastEngine.selected_model;
+                        return (
+                          <div
+                            key={m.model}
+                            className="py-2 first:pt-1 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`font-medium ${
+                                  isWinner ? 'text-blue-300 font-semibold' : 'text-slate-300'
+                                }`}
+                              >
+                                {m.label}
+                              </span>
+                              {isWinner && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-400/25 text-[10px] font-semibold text-blue-300">
+                                  IZABRAN
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              Prosečni MAPE: <strong className="text-slate-200">{m.avg_mape_pct}%</strong> · RMSE:{' '}
+                              <strong className="text-slate-200">{m.avg_rmse_pct}%</strong>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
         </div>
       )}
     </div>

@@ -7,6 +7,7 @@ import {
 } from '../ai/promptBuilder.ts';
 import {
   buildQuantitativeAnalysis,
+  buildSignalExplanation,
   calcSwingTradeSetup,
   computeFullIndicators,
   computeMarketStructure,
@@ -17,9 +18,11 @@ import { evaluateDataQuality, inferUsMarketSession } from '../providers/marketDa
 import { classifyNewsEventType, isQuotePageHeadline } from '../providers/newsAndSentiment.ts';
 import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
 import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
+import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
 import { isStablecoinAsset } from '../types.ts';
 import type { PriceHistoryPoint } from '../store.ts';
+import { buildTradingViewUrl, getNewsImpactTag } from '../../src/utils/tradingView.ts';
 
 function makeHistory(count: number, startPrice: number, dailyDrift: number, volumeTrend: 'up' | 'down' | 'flat'): PriceHistoryPoint[] {
   const out: PriceHistoryPoint[] = [];
@@ -1161,6 +1164,248 @@ describe('Sprint 1 Reliability: Stablecoins, Pullback vs Breakout, P0.2/P0.4/P0.
     assert.ok(enriched.fcf_yield_formula && enriched.fcf_yield_formula.includes('MCap'));
     assert.ok(enriched.fcf_yield_formula && enriched.fcf_yield_formula.includes('TTM'));
     assert.equal(enriched.latest_quarter?.form, '6-K');
+  });
+
+  it('builds deterministic 3-point signal explanations for WAIT, BUY, SELL, and STABLECOIN', () => {
+    const setup = calcSwingTradeSetup({
+      price: 64.41,
+      stance: 'BULLISH',
+      recommendation: 'HOLD',
+      indicators: {
+        ATR_14: 2.0,
+        SMA_20: 63.66,
+        Swing_Low_20: 60.8,
+        Swing_High_20: 64.89,
+      },
+    });
+    setup.entry_caution = true;
+
+    const waitExpl = buildSignalExplanation({
+      assetName: 'Magna International',
+      ticker: 'MGA',
+      price: 64.41,
+      trendRegime: 'RANGE',
+      marketOutlook: 'BULLISH',
+      tradeAction: 'WAIT',
+      setupStatus: 'CONDITIONAL',
+      tradeSetup: setup,
+      indicators: { RSI_14: 58.2, ATR_pct: 3.1 },
+      rvol: 1.05,
+    });
+    assert.match(waitExpl.why_signal, /WAIT/);
+    assert.ok(waitExpl.what_changes.includes(String(setup.resistance_level)));
+    assert.ok(waitExpl.main_risk.includes(String(setup.resistance_level)));
+
+    const buyExpl = buildSignalExplanation({
+      assetName: 'Nvidia',
+      ticker: 'NVDA',
+      price: 140,
+      trendRegime: 'STRONG_UPTREND',
+      marketOutlook: 'BULLISH',
+      tradeAction: 'BUY',
+      setupStatus: 'CONFIRMED',
+      tradeSetup: setup,
+      indicators: { RSI_14: 61, ATR_pct: 2.8 },
+      rvol: 1.4,
+      earningsAlert: true,
+    });
+    assert.match(buyExpl.why_signal, /STRONG_UPTREND/);
+    assert.match(buyExpl.main_risk, /Earnings/);
+
+    const sellExpl = buildSignalExplanation({
+      assetName: 'Sample Bear',
+      ticker: 'BEAR',
+      price: 50,
+      trendRegime: 'DOWNTREND',
+      marketOutlook: 'BEARISH',
+      tradeAction: 'SELL',
+      setupStatus: 'CONFIRMED',
+      tradeSetup: setup,
+      indicators: { RSI_14: 29.5, ATR_pct: 3.2 },
+    });
+    assert.match(sellExpl.why_signal, /DOWNTREND/);
+    assert.match(sellExpl.main_risk, /short squeeze/i);
+
+    const stableExpl = buildSignalExplanation({
+      assetName: 'Tether',
+      ticker: 'USDT',
+      price: 1.0,
+      trendRegime: 'STABLECOIN',
+      isStablecoin: true,
+      stablecoinMetrics: {
+        peg_target: 1.0,
+        peg_deviation_pct: 0.01,
+        peg_status: 'PEGGED',
+        volume_24h_usd: 1_000_000_000,
+        issuer_risk_note: 'Rezerve',
+      },
+    });
+    assert.match(stableExpl.why_signal, /\$1\.00/);
+    assert.match(stableExpl.main_risk, /depeg/i);
+  });
+
+  it('maps TradingView symbols and news impact tags accurately', () => {
+    assert.equal(
+      buildTradingViewUrl('BTC', 'crypto', 'bitcoin'),
+      'https://www.tradingview.com/chart/?symbol=BINANCE%3ABTCUSDT'
+    );
+    assert.equal(
+      buildTradingViewUrl('USDT', 'crypto', 'tether'),
+      'https://www.tradingview.com/chart/?symbol=CRYPTO%3AUSDTUSD'
+    );
+    assert.equal(
+      buildTradingViewUrl('SPX', 'index', 's-p-500'),
+      'https://www.tradingview.com/chart/?symbol=SP%3ASPX'
+    );
+    assert.equal(
+      buildTradingViewUrl('GC=F', 'commodity', 'gold'),
+      'https://www.tradingview.com/chart/?symbol=COMEX%3AGC1!'
+    );
+    assert.equal(
+      buildTradingViewUrl('NVDA', 'stock', 'NVDA'),
+      'https://www.tradingview.com/chart/?symbol=NVDA'
+    );
+
+    assert.equal(getNewsImpactTag({ sentiment: 'positive', event_type: 'ANALYST' }).label, 'Podrška ceni');
+    assert.equal(getNewsImpactTag({ sentiment: 'negative', event_type: 'MARKET_MOVE' }).label, 'Pritisak na cenu');
+    assert.equal(getNewsImpactTag({ sentiment: 'neutral', event_type: 'EARNINGS' }).label, 'Rizik iznenađenja');
+    assert.equal(getNewsImpactTag({ sentiment: 'neutral', event_type: 'GENERAL' }).label, 'Informativno');
+  });
+});
+
+describe('TypeScript Forecast Engine v1 (AI Report)', () => {
+  it('returns INSUFFICIENT_HISTORY below 200 bars and NOT_APPLICABLE for stablecoins', () => {
+    const shortHist = makeHistory(140, 100, 0.001, 'flat');
+    const insuff = runForecastEngine({ history: shortHist, assetType: 'stock', currentPrice: 115 });
+    assert.equal(insuff.status, 'INSUFFICIENT_HISTORY');
+    assert.equal(insuff.horizons.length, 0);
+
+    const stableRes = runForecastEngine({
+      history: makeHistory(300, 1.0, 0, 'flat'),
+      assetType: 'crypto',
+      currentPrice: 1.0,
+      isStablecoin: true,
+    });
+    assert.equal(stableRes.status, 'NOT_APPLICABLE');
+    assert.equal(stableRes.horizons.length, 0);
+  });
+
+  it('evaluates 3 models with rolling error and empirical 80% intervals on 600+ observations', () => {
+    const hist600 = makeHistory(620, 80, 0.0008, 'up');
+    const lastPx = hist600[hist600.length - 1].price;
+
+    const stockForecast = runForecastEngine({
+      history: hist600,
+      assetType: 'stock',
+      currentPrice: lastPx,
+    });
+    assert.equal(stockForecast.status, 'FULL');
+    assert.equal(stockForecast.calendar_label, 'trgovački dani');
+    assert.equal(stockForecast.model_scores.length, 3);
+    assert.ok(stockForecast.selected_model);
+    assert.equal(stockForecast.horizons.length, 3);
+
+    for (const h of stockForecast.horizons) {
+      assert.equal(h.calendar_unit, 'trgovačkih dana');
+      assert.equal(h.nominal_coverage_pct, 80);
+      assert.ok(h.interval_low <= h.expected_price && h.expected_price <= h.interval_high);
+      assert.ok(h.historical_mape_pct >= 0);
+      assert.ok(h.empirical_coverage_pct !== null && h.empirical_coverage_pct >= 50 && h.empirical_coverage_pct <= 100);
+    }
+
+    const cryptoForecast = runForecastEngine({
+      history: makeHistory(260, 50000, 0.001, 'up'),
+      assetType: 'crypto',
+      currentPrice: 64000,
+    });
+    assert.equal(cryptoForecast.status, 'EXPERIMENTAL');
+    assert.equal(cryptoForecast.calendar_label, 'kalendarski dani');
+    assert.equal(cryptoForecast.horizons[1].horizon_days, 7);
+    assert.equal(cryptoForecast.horizons[1].calendar_unit, 'kalendarskih dana');
+  });
+
+  it('embeds Forecast Engine v1 table into quantitative report and AI report prompts', () => {
+    const hist600 = makeHistory(600, 100, 0.0006, 'up');
+    const price = hist600[hist600.length - 1].price;
+    const ind = computeFullIndicators(hist600);
+    const regime = deriveMarketRegimeContext(price, ind);
+    const forecastEngine = runForecastEngine({
+      history: hist600,
+      assetType: 'stock',
+      currentPrice: price,
+    });
+
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Nvidia',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      price,
+      change24h: 1.4,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: { overall_sentiment: 0.6, sentiment_category: 'POSITIVE', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+    });
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'Nvidia',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      price,
+      change: 1.4,
+      series: hist600.slice(-10).map((p) => p.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { sentiment_category: 'POSITIVE', headlines: [] },
+      poly: 'Nema aktivnih tržišta.',
+      regimeDetail: regime,
+      forecastEngine,
+    });
+
+    assert.equal(isCompleteReport(report), true);
+    assert.match(report, /Forecast Engine v1/);
+    assert.match(report, /Empirijski 80% opseg/);
+    assert.match(report, /\*\*3D\*\*/);
+    assert.match(report, /\*\*7D\*\*/);
+    assert.match(report, /\*\*14D\*\*/);
+
+    const prompts = buildFinancialReportPrompts({
+      instrumentName: 'Nvidia',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      resolvedAssetType: 'stock',
+      resolvedAssetId: 'NVDA',
+      today: '07.12.2026.',
+      price,
+      change: 1.4,
+      series: hist600.slice(-10).map((p) => p.price),
+      ind,
+      regime,
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: quant,
+      quantSetup: quant.trade_setup as never,
+      latestDollarVol: 1_000_000_000,
+      newsResult: { sentiment_category: 'POSITIVE' },
+      heads: [],
+      polyResult: 'Nema aktivnih tržišta.',
+      forecastEngine,
+    });
+
+    assert.match(prompts.userMsg, /Statistički Forecast Engine v1/);
+    assert.match(prompts.userMsg, /Empirijski 80% opseg/);
   });
 });
 

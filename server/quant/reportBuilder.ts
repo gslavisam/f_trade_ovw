@@ -3,6 +3,7 @@ import {
   isStablecoinAsset,
   type BinanceFuturesMetrics,
   type DataQualityInfo,
+  type ForecastEngineResult,
   type MacroContextInfo,
   type MarketStructureInfo,
   type OrderBookZones,
@@ -60,6 +61,7 @@ export function buildQuantitativeReport(params: {
     divergence?: string;
     momentum_confirmation?: string;
   } | null;
+  forecastEngine?: ForecastEngineResult | null;
   isStablecoin?: boolean;
   stablecoinMetrics?: StablecoinMetrics | null;
 }): string {
@@ -85,6 +87,7 @@ export function buildQuantitativeReport(params: {
     dataQuality,
     secFundamentals,
     regimeDetail,
+    forecastEngine,
     isStablecoin: explicitStable,
     stablecoinMetrics: passedStableMetrics,
   } = params;
@@ -510,6 +513,27 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
     ? `- **${pb.label} (${pb.status}):** Zona ulaza ${fmtDollar(pb.entry_low)} – ${fmtDollar(pb.entry_high)} | Stop-Loss ${fmtDollar(pb.stop_loss)} | Target 1/2: ${fmtDollar(pb.target_1)} / ${fmtDollar(pb.target_2)} | Bruto R:R **1:${pb.risk_reward}** (neto 1:${pb.net_risk_reward})\n  - *Uslov:* ${pb.condition}\n  - *Invalidacija:* ${pb.invalidation}\n- **${bo.label} (${bo.status}):** Zona ulaza ${fmtDollar(bo.entry_low)} – ${fmtDollar(bo.entry_high)} | Stop-Loss ${fmtDollar(bo.stop_loss)} | Target 1/2: ${fmtDollar(bo.target_1)} / ${fmtDollar(bo.target_2)} | Bruto R:R **1:${bo.risk_reward}** (neto 1:${bo.net_risk_reward})\n  - *Uslov:* ${bo.condition}\n  - *Invalidacija:* ${bo.invalidation}`
     : '';
 
+  const forecastBlock = (() => {
+    if (!forecastEngine) return '';
+    if (forecastEngine.status === 'INSUFFICIENT_HISTORY') {
+      return `\n\n### Statistička prognoza (Forecast Engine v1)\n- **Status:** **INSUFFICIENT_HISTORY** (${forecastEngine.observations_count} opažanja < ${forecastEngine.min_experimental_observations} minimuma). ${forecastEngine.note}`;
+    }
+    if (forecastEngine.status === 'NOT_APPLICABLE' || forecastEngine.horizons.length === 0) {
+      return '';
+    }
+    const modelScoreSummary = forecastEngine.model_scores
+      .map((m) => `${m.label}: ${m.avg_mape_pct}%`)
+      .join(' · ');
+    const tableHeader = `| Horizont (${forecastEngine.calendar_label}) | Očekivana cena | Očekivana promena | Empirijski 80% opseg (P10–P90) | Istorijski MAPE / MAE | Pokrivenost 80% intervala |\n|---|---:|---:|---:|---:|---:|`;
+    const tableRows = forecastEngine.horizons
+      .map(
+        (h) =>
+          `| **${h.horizon_days}D** | ${fmtDollar(h.expected_price)} | ${h.expected_change_pct >= 0 ? '+' : ''}${h.expected_change_pct}% | ${fmtDollar(h.interval_low)} – ${fmtDollar(h.interval_high)} | ${h.historical_mape_pct}% / ${fmtDollar(h.historical_mae)} | ${h.empirical_coverage_pct !== null ? `${h.empirical_coverage_pct}%` : 'N/A'} (n=${h.sample_count}) |`
+      )
+      .join('\n');
+    return `\n\n### Statistička prognoza (Forecast Engine v1 · ${forecastEngine.status})\n- **Izabrani model:** **${forecastEngine.model_label}** (${forecastEngine.observations_count} dnevnih opažanja, kalendar: ${forecastEngine.calendar_label})\n- **Rolling evaluacija modela (prosek MAPE):** ${modelScoreSummary}\n\n${tableHeader}\n${tableRows}\n\n*${forecastEngine.note} Ova projekcija meri statističku distribuciju prinosâ i strogo je odvojena od Swing Target 1 / Stop-Loss nivoa.*`;
+  })();
+
   return `# Finansijski Izveštaj: ${instrumentName} (${ticker})
 
 ${dataHeaderLine} | **Trenutna/Referentna cena:** ${fmtDollar(price)} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)
@@ -556,7 +580,7 @@ ${headsBlock}
 - **Indikativni Spot Setup (${fmtDollar(price)}):** Stop-Loss ${fmtDollar(setup.stop_loss)} (${slPct.toFixed(2)}%) · Target 1 / Target 2: **${fmtDollar(setup.target_1)}** (${t1Pct >= 0 ? '+' : ''}${t1Pct.toFixed(2)}%) / **${fmtDollar(setup.target_2)}** · **Indikativni Bruto R:R: 1:${setup.risk_reward}** (Neto: 1:${setup.net_risk_reward ?? setup.risk_reward})
 ${strategiesBlock ? `${strategiesBlock}\n` : ''}${rrQualityNote ? `- **Ocena R:R kvaliteta & Upozorenje:** ${rrQualityNote}\n` : ''}${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}- **Okidač za ulaz:** ${triggerRule}
 - **Alternativni scenario:** ${altScenario}
-- **Invalidacija:** ${invalidationRule}
+- **Invalidacija:** ${invalidationRule}${forecastBlock}
 
 **Ključni strukturni opseg je ${fmtDollar(setup.support_level)} – ${fmtDollar(setup.resistance_level)}; indikativni spot R:R iznosi 1:${setup.risk_reward}, dok razdvojene Pullback (1:${pb?.risk_reward ?? 'N/A'}) i Breakout (1:${bo?.risk_reward ?? 'N/A'}) strategije definišu nezavisne uslove ulaza i izlaza.**
 

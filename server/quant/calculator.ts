@@ -13,6 +13,7 @@ import {
   type SecEdgarFundamentals,
   type SetupQuality,
   type SetupStatus,
+  type SignalExplanation,
   type StablecoinMetrics,
   type SwingTradeSetup,
   type TradeAction,
@@ -1079,6 +1080,133 @@ export function reconcileForecastWithSetup(
   };
 }
 
+export function buildSignalExplanation(params: {
+  assetName: string;
+  ticker: string;
+  price: number;
+  trendRegime: TrendRegime;
+  marketOutlook?: MarketOutlook;
+  tradeAction?: TradeAction;
+  setupStatus?: SetupStatus;
+  tradeSetup?: SwingTradeSetup | null;
+  marketStructure?: MarketStructureInfo | null;
+  indicators?: Record<string, number | null>;
+  rvol?: number | null;
+  earningsAlert?: boolean;
+  dataQuality?: DataQualityInfo | null;
+  isStablecoin?: boolean;
+  stablecoinMetrics?: StablecoinMetrics | null;
+}): SignalExplanation {
+  const {
+    assetName,
+    ticker,
+    price,
+    trendRegime,
+    marketOutlook = 'NEUTRAL',
+    tradeAction = 'HOLD',
+    setupStatus = 'CONDITIONAL',
+    tradeSetup,
+    marketStructure,
+    indicators = {},
+    rvol = null,
+    earningsAlert = false,
+    dataQuality,
+    isStablecoin = false,
+    stablecoinMetrics,
+  } = params;
+
+  const fmtUsd = (v?: number | null) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 'N/A';
+    const d = v < 1 ? 4 : 2;
+    return `$${v.toFixed(d)}`;
+  };
+
+  if (isStablecoin || trendRegime === 'STABLECOIN') {
+    const dev = stablecoinMetrics?.peg_deviation_pct ?? 0;
+    const pegStatus = stablecoinMetrics?.peg_status || 'PEGGED';
+    return {
+      why_signal: `${assetName} (${ticker}) je stablecoin vezan za $1.00 (trenutno odstupanje ${dev >= 0 ? '+' : ''}${dev}%, status ${pegStatus}), pa se ne daju smerni BUY/SELL signali.`,
+      what_changes: `Jedino trajnije odstupanje cene ispod $0.995 ili iznad $1.005 aktiviralo bi upozorenje za zaštitu kapitala.`,
+      main_risk: `Rizik depega (<$0.990), blokade rezervi emitenta ili naglog pada likvidnosti na sekundarnom tržištu.`,
+    };
+  }
+
+  if (dataQuality?.status === 'INSUFFICIENT_DATA' || setupStatus === 'INSUFFICIENT_DATA') {
+    const missing = dataQuality?.missing_fields?.length
+      ? dataQuality.missing_fields.join(', ')
+      : 'dovoljno istorijskih svećica';
+    return {
+      why_signal: `Preporuka je WAIT jer nedostaju pouzdani podaci (${missing}), pa model blokira automatski BUY/SELL ulaz.`,
+      what_changes: `Kada feed isporuči kompletan set podataka (${dataQuality?.min_bars_required ?? 250}+ trgovačkih dana), sistem će izračunati pun setup.`,
+      main_risk: `Otvaranje pozicije bez proverene 200D istorije i nivoa volatilnosti nosi visok rizik pogrešnog Stop-Loss nivoa.`,
+    };
+  }
+
+  const rsi = typeof indicators.RSI_14 === 'number' ? indicators.RSI_14 : null;
+  const atrPct = typeof indicators.ATR_pct === 'number' ? indicators.ATR_pct : null;
+  const rrSpot = tradeSetup?.risk_reward;
+  const resLvl = tradeSetup?.resistance_level ?? marketStructure?.nearest_resistance;
+  const supLvl = tradeSetup?.support_level ?? marketStructure?.nearest_support;
+  const pullback = tradeSetup?.pullback_strategy;
+  const breakout = tradeSetup?.breakout_strategy;
+  const rvolStr = rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A';
+  const rsiStr = rsi !== null ? `${rsi.toFixed(1)}` : 'N/A';
+
+  let whySignal = '';
+  let whatChanges = '';
+  let mainRisk = '';
+
+  if (tradeAction === 'WAIT') {
+    if (tradeSetup?.entry_caution) {
+      whySignal = `Stav je ${marketOutlook}, ali akcija je WAIT jer je cena na ${marketStructure?.dist_to_resistance_atr ?? '<0.5'}×ATR od otpora (${fmtUsd(resLvl)}), što sužava prostor za čist rast.`;
+    } else if (typeof rrSpot === 'number' && rrSpot < 1.8) {
+      whySignal = `Trend je ${trendRegime} (${marketOutlook}), ali sa trenutne cene indikativni R:R iznosi 1:${rrSpot.toFixed(2)}, što je ispod praga za povoljan ulaz.`;
+    } else {
+      whySignal = `Režim ${trendRegime} uz RSI=${rsiStr} i RVOL=${rvolStr} još ne daje potvrđen setup bez dodatnog okidača na ceni.`;
+    }
+
+    if (pullback && breakout) {
+      whatChanges = `Povlačenje u zonu ${fmtUsd(pullback.entry_low)}–${fmtUsd(pullback.entry_high)} uz odbranu podrške, ili potvrđen proboj iznad ${fmtUsd(resLvl)} uz RVOL ≥ 1.25x.`;
+    } else if (typeof resLvl === 'number' && typeof supLvl === 'number') {
+      whatChanges = `Odbitak od podrške ${fmtUsd(supLvl)} ili zatvaranje iznad otpora ${fmtUsd(resLvl)} sa jačim volumenom.`;
+    } else {
+      whatChanges = `Poboljšanje odnosa rizik/nagrada iznad 1:2.0 i jasan smer zamaha.`;
+    }
+  } else if (tradeAction === 'BUY') {
+    whySignal = `Režim ${trendRegime}, momentum (RSI ${rsiStr}) i R:R (1:${rrSpot?.toFixed(2) ?? 'N/A'}) su usklađeni u korist kupovine sa potvrđenom strukturom.`;
+    whatChanges = `Zatvaranje ispod ${fmtUsd(tradeSetup?.soft_invalidation ?? tradeSetup?.stop_loss)} poništilo bi setup i prebacilo akciju u WAIT/HOLD.`;
+  } else if (tradeAction === 'SELL' || tradeAction === 'REDUCE') {
+    whySignal =
+      tradeAction === 'REDUCE'
+        ? `Struktura je oslabljena (${trendRegime}), ali RSI=${rsiStr} ili blizina podrške savetuju postepeno smanjenje umesto agresivnog shorta.`
+        : `Silazni režim (${trendRegime}) i slab momentum podržavaju defanzivan/SELL stav dok je cena ispod ${fmtUsd(resLvl)}.`;
+    whatChanges = `Povratak i stabilizacija iznad ${fmtUsd(tradeSetup?.stop_loss ?? resLvl)} poništili bi negativan scenario.`;
+  } else {
+    whySignal = `Instrument je u mešovitom režimu (${trendRegime}, RSI=${rsiStr}, RVOL=${rvolStr}) bez jasne prednosti ni za kupce ni za prodavce.`;
+    whatChanges = `Jasan proboj iznad otpora ${fmtUsd(resLvl)} za BUY ili pad ispod podrške ${fmtUsd(supLvl)} za defanzivnu reakciju.`;
+  }
+
+  if (earningsAlert) {
+    mainRisk = `Kvartalni izveštaj (Earnings) u narednim satima može izazvati nagli cenovni gap preko Stop-Loss nivoa (${fmtUsd(tradeSetup?.stop_loss)}).`;
+  } else if (tradeAction === 'SELL' && rsi !== null && rsi < 32) {
+    mainRisk = `Preprodato stanje (RSI ${rsiStr}) povećava šansu za oštar kratkoročni skok (short squeeze) ka ${fmtUsd(resLvl)}.`;
+  } else if (tradeSetup?.entry_caution) {
+    mainRisk = `Odbijanje cene od zone otpora ${fmtUsd(resLvl)} i povratak ka podršci ${fmtUsd(supLvl)} ako kupci ne probiju zid.`;
+  } else if (typeof tradeSetup?.structural_blocker === 'number') {
+    mainRisk = `Strukturna barijera na ${fmtUsd(tradeSetup.structural_blocker)} može usporiti rast pre prvog targeta (${fmtUsd(tradeSetup.target_1)}).`;
+  } else if (atrPct !== null && atrPct > 4) {
+    mainRisk = `Povišena dnevna volatilnost (ATR ${atrPct.toFixed(1)}%) zahteva užu veličinu pozicije kako šum ne bi aktivirao Stop (${fmtUsd(tradeSetup?.stop_loss)}).`;
+  } else {
+    mainRisk = `Lažni proboj ili gubitak podrške ${fmtUsd(supLvl)} uz pojačan prodajni volumen (invalidacija ispod ${fmtUsd(tradeSetup?.stop_loss)}).`;
+  }
+
+  return {
+    why_signal: whySignal,
+    what_changes: whatChanges,
+    main_risk: mainRisk,
+  };
+}
+
 export function buildQuantitativeAnalysis(params: {
   assetName: string;
   ticker: string;
@@ -1196,6 +1324,23 @@ export function buildQuantitativeAnalysis(params: {
       trade_setup: stableSetup,
       market_structure: null,
       data_quality: dataQuality ?? null,
+      signal_explanation: buildSignalExplanation({
+        assetName,
+        ticker,
+        price,
+        trendRegime: 'STABLECOIN',
+        marketOutlook: 'NEUTRAL',
+        tradeAction: 'HOLD',
+        setupStatus: 'CONDITIONAL',
+        tradeSetup: stableSetup,
+        marketStructure: null,
+        indicators: fullIndicators,
+        rvol,
+        earningsAlert: false,
+        dataQuality,
+        isStablecoin: true,
+        stablecoinMetrics: stableMetrics,
+      }),
     };
   }
 
@@ -1425,5 +1570,21 @@ export function buildQuantitativeAnalysis(params: {
     trade_setup: tradeSetup,
     market_structure: marketStructure ?? null,
     data_quality: dataQuality ?? null,
+    signal_explanation: buildSignalExplanation({
+      assetName,
+      ticker,
+      price,
+      trendRegime,
+      marketOutlook,
+      tradeAction,
+      setupStatus,
+      tradeSetup,
+      marketStructure,
+      indicators: fullIndicators,
+      rvol,
+      earningsAlert: Boolean(newsSentimentData.earnings_alert),
+      dataQuality,
+      isStablecoin: false,
+    }),
   };
 }

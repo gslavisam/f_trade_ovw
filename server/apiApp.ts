@@ -271,7 +271,7 @@ apiRouter.get('/asset/:assetId/telemetry', async (req, res) => {
     const name = String(req.query.name || assetId);
     const ticker = String(req.query.ticker || assetId);
     const force = req.query.force === '1' || req.query.force === 'true';
-    const cacheKey = `telemetry_v3_${assetType}_${assetId.toLowerCase()}`;
+    const cacheKey = `telemetry_v5_${assetType}_${assetId.toLowerCase()}`;
     const cached = force ? null : marketCache.get(cacheKey);
     if (cached) {
       return res.json(cached);

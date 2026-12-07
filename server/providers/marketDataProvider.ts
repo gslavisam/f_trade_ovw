@@ -316,11 +316,11 @@ export const CryptoDataProvider = {
     const mapped = BINANCE_COIN_MAP[assetId.toLowerCase()];
     const symbol = mapped ? mapped.symbol : `${assetId.toUpperCase()}USDT`;
     const interval = days <= 7 ? '4h' : '1d';
-    const limit = days <= 7 ? 42 : Math.min(Math.max(days, 255), 365);
+    const limit = days <= 7 ? 42 : Math.min(Math.max(days, 255), 1000);
 
     const klines = await CryptoDataProvider.fetchJson<Array<[number, string, string, string, string, string]>>(
       'https://api.binance.com/api/v3/klines',
-      { symbol, interval, limit: days <= 7 ? 42 : days >= 200 ? limit : Math.min(days, 365) }
+      { symbol, interval, limit }
     );
     if (Array.isArray(klines) && klines.length > 5) {
       return klines.map((k) => ({
@@ -595,7 +595,19 @@ export const MultiAssetDataProvider = {
     days = 7
   ): Promise<{ history: PriceHistoryPoint[]; meta: MarketMetaSnapshot | null }> {
     const range =
-      days >= 300 ? '2y' : days >= 200 ? '1y' : days >= 150 ? '6mo' : days >= 60 ? '3mo' : days >= 30 ? '1mo' : '7d';
+      days >= 520
+        ? '5y'
+        : days >= 300
+          ? '2y'
+          : days >= 200
+            ? '1y'
+            : days >= 150
+              ? '6mo'
+              : days >= 60
+                ? '3mo'
+                : days >= 30
+                  ? '1mo'
+                  : '7d';
     const chart = await fetchYahooChart(ticker, range, '1d');
     if (!chart) return { history: [], meta: null };
 
@@ -623,7 +635,8 @@ export const MultiAssetDataProvider = {
       });
     }
 
-    const sliced = days >= 200 && history.length > 260 ? history.slice(-260) : history;
+    const maxKeep = Math.max(260, days);
+    const sliced = days >= 200 && history.length > maxKeep ? history.slice(-maxKeep) : history;
     const cMeta = chart.meta || {};
     const lastBarTs = sliced.length > 0 && sliced[sliced.length - 1].ts ? Number(sliced[sliced.length - 1].ts) : 0;
     const regTs = cMeta.regularMarketTime ? cMeta.regularMarketTime * 1000 : lastBarTs;

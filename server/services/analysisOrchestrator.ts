@@ -32,6 +32,7 @@ import {
   reconcileForecastWithSetup,
 } from '../quant/calculator.ts';
 import { marketCache } from '../cacheManager.ts';
+import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
 import {
   AssetIndicatorCacheService,
@@ -66,7 +67,7 @@ export const AIServiceProvider = {
     const isStock = resolved.asset_type === 'stock';
 
     const [histBundle, news, l2Zones, futures, polymarket, premiumNews, macroContext, secFund] = await Promise.all([
-      MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 260),
+      MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 750),
       getNewsAndSentiment(assetName || ticker, resolved.asset_type, ticker || resolved.asset_id, force),
       resolved.asset_type === 'crypto' ? getOrderBookZones(ticker, force) : Promise.resolve(null),
       resolved.asset_type === 'crypto' ? getBinanceFuturesMetrics(ticker, force) : Promise.resolve(null),
@@ -112,16 +113,36 @@ export const AIServiceProvider = {
           })
         : null;
 
-    const tradeSetup =
+    const change1dPct =
+      hist260.length >= 2 && hist260[hist260.length - 2].price > 0
+        ? ((lastPrice - hist260[hist260.length - 2].price) / hist260[hist260.length - 2].price) * 100
+        : 0;
+    const quantPreview =
       lastPrice > 0
-        ? calcSwingTradeSetup({
+        ? buildQuantitativeAnalysis({
+            assetName: assetName || ticker || resolved.asset_id,
+            ticker: ticker || resolved.asset_id,
+            assetType: resolved.asset_type,
+            assetId: resolved.asset_id,
             price: lastPrice,
-            indicators,
-            marketStructure,
-            slippageRoundTripPct: resolved.asset_type === 'crypto' ? 0.2 : 0.15,
+            change24h: change1dPct,
             isStablecoin: isStable,
+            fullIndicators: indicators,
+            trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+            rvol: regime.rvol,
+            obvTrend: regime.obv_trend,
+            newsSentimentData: news,
+            orderBookZones: l2Zones,
+            futures,
+            relativeStrength,
+            premiumNews,
+            macroContext,
+            marketStructure,
+            dataQuality,
+            secFundamentals: enrichedSec,
           })
         : null;
+    const tradeSetup = (quantPreview?.trade_setup as SwingTradeSetup | undefined) ?? null;
 
     const secHeadlines: RssHeadlineItem[] = (enrichedSec?.recent_filings || [])
       .slice(0, 2)
@@ -177,6 +198,13 @@ export const AIServiceProvider = {
       overall_sentiment: news.overall_sentiment,
       headlines: mergedNews.slice(0, 12),
       polymarket,
+      signal_explanation: quantPreview?.signal_explanation ?? null,
+      forecast_engine: runForecastEngine({
+        history: hist260,
+        assetType: resolved.asset_type,
+        currentPrice: lastPrice,
+        isStablecoin: isStable,
+      }),
     };
   },
 
@@ -318,6 +346,7 @@ export const AIServiceProvider = {
         parsed.market_structure = marketStructure;
         parsed.data_quality = dataQuality;
         parsed.sec_fundamentals = enrichedSec;
+        parsed.signal_explanation = quantBase.signal_explanation;
         parsed.forecast = reconcileForecastWithSetup(
           parsed.forecast as { expected?: unknown; bull?: unknown; bear?: unknown; confidence?: unknown },
           effectivePrice,
@@ -742,13 +771,13 @@ export const FinancialAgentService = {
   async _collectCryptoData(coinId: string) {
     const [details, histBundle] = await Promise.all([
       CryptoDataProvider.getAssetDetails(coinId),
-      MultiAssetDataProvider.getHistoryWithMeta(coinId, 'crypto', 260),
+      MultiAssetDataProvider.getHistoryWithMeta(coinId, 'crypto', 750),
     ]);
 
-    const hist260 = histBundle.history;
-    const allPrices = hist260.map((h) => Number(h.price.toFixed(4)));
+    const histAll = histBundle.history;
+    const allPrices = histAll.map((h) => Number(h.price.toFixed(4)));
     const series = allPrices.slice(-10);
-    const indicators = computeFullIndicators(hist260);
+    const indicators = computeFullIndicators(histAll);
     const currentPrice = details?.current_price || allPrices[allPrices.length - 1] || 0;
     const changePercent = details?.change_24h || 0;
 
@@ -758,7 +787,7 @@ export const FinancialAgentService = {
       current_price: currentPrice,
       change_percent: changePercent,
       price_series: series,
-      history: hist260,
+      history: histAll,
       meta: histBundle.meta,
       name: details?.name || coinId,
       indicators,
@@ -768,19 +797,19 @@ export const FinancialAgentService = {
   async _collectStockData(ticker: string, resolvedAssetType = 'stock') {
     const [details, histBundle] = await Promise.all([
       MultiAssetDataProvider._getYahooAssetDetails(ticker, resolvedAssetType),
-      MultiAssetDataProvider._getYahooHistoryWithMeta(ticker, 260),
+      MultiAssetDataProvider._getYahooHistoryWithMeta(ticker, 750),
     ]);
 
-    const hist260 = histBundle.history;
-    if (!hist260.length) {
+    const histAll = histBundle.history;
+    if (!histAll.length) {
       return { error: `Nema podataka za ${ticker}` };
     }
 
-    const current = details.current_price > 0 ? details.current_price : hist260[hist260.length - 1].price;
-    const prev = hist260.length > 1 ? hist260[hist260.length - 2].price : current;
+    const current = details.current_price > 0 ? details.current_price : histAll[histAll.length - 1].price;
+    const prev = histAll.length > 1 ? histAll[histAll.length - 2].price : current;
     const change = details.change_24h || (prev ? ((current - prev) / prev) * 100 : 0);
-    const series = hist260.slice(-10).map((h) => Number(h.price.toFixed(4)));
-    const indicators = computeFullIndicators(hist260);
+    const series = histAll.slice(-10).map((h) => Number(h.price.toFixed(4)));
+    const indicators = computeFullIndicators(histAll);
 
     AssetIndicatorCacheService.save(ticker, resolvedAssetType, current, change, series, indicators);
 
@@ -788,7 +817,7 @@ export const FinancialAgentService = {
       current_price: current,
       change_percent: change,
       price_series: series,
-      history: hist260,
+      history: histAll,
       meta: histBundle.meta,
       name: details.name || ticker,
       indicators,
@@ -890,6 +919,12 @@ export const FinancialAgentService = {
     const quantSetup = quantAnchor.trade_setup as SwingTradeSetup;
     const quantForecast = quantAnchor.forecast as { expected: number; bull: number; bear: number; confidence: number };
     const stableMetrics = (quantAnchor.stablecoin_metrics as ReturnType<typeof buildStablecoinMetrics> | null) ?? null;
+    const forecastEngine = runForecastEngine({
+      history: marketData.history || [],
+      assetType: resolved.asset_type,
+      currentPrice: price,
+      isStablecoin: isStable,
+    });
     const latestDollarVol = typeof ind.Latest_Dollar_Vol === 'number' ? ind.Latest_Dollar_Vol : null;
     const heads = (newsResult.headlines || [])
       .slice(0, 8)
@@ -933,6 +968,7 @@ export const FinancialAgentService = {
         marketStructure,
         dataQuality,
         secFundamentals: secFund,
+        forecastEngine,
         isStablecoin: isStable,
         stablecoinMetrics: stableMetrics,
       });
@@ -967,6 +1003,7 @@ export const FinancialAgentService = {
         dataQuality,
         secFundamentals: secFund,
         regimeDetail: regime,
+        forecastEngine,
         isStablecoin: isStable,
         stablecoinMetrics: stableMetrics,
       });

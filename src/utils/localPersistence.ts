@@ -9,7 +9,7 @@ import type {
 const TRACKER_KEY = 'mp_tracked_snapshots_v1';
 const WATCHLIST_KEY = 'mp_watchlist_v1';
 const REPORTS_KEY = 'mp_reports_v1';
-const DETAILS_CACHE_KEY = 'mp_details_cache_v1';
+const DETAILS_CACHE_KEY = 'mp_details_cache_v3';
 const CHART_CACHE_KEY = 'mp_chart_cache_v1';
 
 export const CLIENT_DETAILS_TTL_MS = 7 * 60 * 1000;
