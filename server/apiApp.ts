@@ -622,6 +622,17 @@ apiRouter.get('/analysis', (_req, res) => {
   res.json(MarketAnalysisService.getAllReports());
 });
 
+apiRouter.get('/analysis/sync', (_req, res) => {
+  const storage = getStorageInfo();
+  const full = storage.persistent
+    ? MarketAnalysisService.getAllFullReports().map((r) => ({
+        ...r,
+        preview: (r.report_text || '').slice(0, 200),
+      }))
+    : [];
+  return res.json({ persistent: storage.persistent, reports: full });
+});
+
 apiRouter.post('/analysis/sync', (req, res) => {
   const storage = getStorageInfo();
   if (!storage.persistent && Array.isArray(req.body?.reports)) {

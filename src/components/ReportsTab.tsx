@@ -14,6 +14,26 @@ interface ReportsTabProps {
   dashboardContext: DashboardContext;
 }
 
+function reportKey(report: FullReport): string {
+  return `${report.ticker.toUpperCase()}|${report.asset_type.toLowerCase()}|${report.created_at}|${(report.report_text || '').slice(0, 60)}`;
+}
+
+function mergeLocalAndServerReports(
+  localReports: FullReport[],
+  serverReports: FullReport[]
+): FullReport[] {
+  const seen = new Set(localReports.map(reportKey));
+  return [
+    ...localReports,
+    ...serverReports.filter((report) => {
+      const key = reportKey(report);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }),
+  ];
+}
+
 export function ReportsTab({ dashboardContext }: ReportsTabProps) {
   const [reports, setReports] = useState<FullReport[]>([]);
   const [selectedReport, setSelectedReport] = useState<FullReport | null>(null);
@@ -34,21 +54,38 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
     setError(null);
     try {
       const localReports = getLocalReports();
-      const res = await fetch('/api/analysis/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reports: localReports }),
-      });
+      const res = await fetch('/api/analysis/sync');
       if (res.ok) {
-        const list = (await res.json()) as FullReport[];
-        const clean = Array.isArray(list) ? list : [];
+        const data = (await res.json()) as {
+          persistent?: boolean;
+          reports?: FullReport[];
+        };
+        if (typeof data.persistent !== 'boolean' || !Array.isArray(data.reports)) {
+          throw new Error('Neispravan odgovor servera za arhivu izveštaja.');
+        }
+        const clean = data.persistent
+          ? data.reports
+          : mergeLocalAndServerReports(localReports, data.reports);
         setReports(clean);
         saveLocalReports(clean);
+      } else if (localReports.length > 0) {
+        setReports(localReports);
+        setError(
+          `Sinhronizacija nije uspela (HTTP ${res.status}); prikazana je lokalna arhiva.`
+        );
       } else {
         setError(`Greška pri učitavanju izveštaja (HTTP ${res.status}).`);
       }
     } catch (err) {
-      setError(`Greška: ${err instanceof Error ? err.message : String(err)}`);
+      const localReports = getLocalReports();
+      if (localReports.length > 0) {
+        setReports(localReports);
+        setError(
+          `Sinhronizacija nije uspela; prikazana je lokalna arhiva. (${err instanceof Error ? err.message : String(err)})`
+        );
+      } else {
+        setError(`Greška: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
       setLoading(false);
     }

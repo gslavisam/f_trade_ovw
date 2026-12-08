@@ -101,7 +101,8 @@ Projekat je već konfigurisan za **Vercel** putem fajlova `vercel.json` i `api/i
 3. U **Project Settings → Environment Variables** dodajte željene AI ključeve (`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY` itd., po potrebi `ACTIVE_AI_PROVIDER`, `OPENROUTER_MODEL`, `GROQ_MODEL`).
 4. Kliknite **Deploy** (Vercel automatski koristi `npm run build` i `dist/`, dok `/api/(.*)` rutira na `api/index.ts`).
 
-### Napomena za SQLite i `localStorage` sync na Vercelu
+### Napomena za SQLite i `localStorage` na Vercelu
 Na Vercel Serverless funkcijama fajl sistem je read-only osim `/tmp` direktorijuma. Kada je detektovan `process.env.VERCEL`, aplikacija automatski smešta bazu u `/tmp/market_pulse.db` (`storage.persistent = false`).
-- **Prednost**: Radi odmah bez dodatnog konfigurisanja eksternog DB servera, a frontend preko `src/utils/localPersistence.ts` automatski čuva kopiju watchlist-e, Tracker pozicija i izveštaja u pregledaču i sinhronizuje ih sa serverless instancom putem `/api/*/sync` ruta.
+- **Izveštaji**: Browser `localStorage` je trajna kopija po pregledaču. Lista se učitava preko `GET /api/analysis/sync` bez slanja sadržaja svih izveštaja; serverless odgovor označava `persistent: false`, a UI koristi i spaja lokalnu arhivu sa eventualnim podacima instance. Ako API nije dostupan, postojeća lokalna arhiva se i dalje prikazuje. Novi izveštaji se čuvaju lokalno nakon generisanja.
+- **Watchlist i Tracker**: Frontend preko `src/utils/localPersistence.ts` čuva lokalnu kopiju i sinhronizuje je sa serverless instancom putem `/api/*/sync` ruta.
 - **Ograničenje**: Stanje u `/tmp` (uključujući keš dnevnih svećica `daily_price_bars`) pripada jednoj instanci i pregledaču; za deljenu trajnu bazu između više uređaja preporučuje se VPS Node.js server (`npm run build && NODE_ENV=production npm start`) ili naknadno povezivanje eksterne baze.
