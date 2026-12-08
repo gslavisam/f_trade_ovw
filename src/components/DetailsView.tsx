@@ -774,7 +774,7 @@ export function DetailsView({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-blue-400' : ''}`} />
-            <span>{refreshing ? 'Osvežavanje...' : 'Osveži sveže'}</span>
+            <span>{refreshing ? 'Osvežavanje...' : 'Osveži podatke'}</span>
           </button>
 
           <button
@@ -1977,7 +1977,7 @@ export function DetailsView({
 
           {!forecastEngine && !loading && (
             <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] text-xs text-slate-400">
-              Statistički forecast podaci trenutno nisu učitani. Kliknite „Osveži sveže“ da izračunate projekciju.
+              Statistički forecast podaci trenutno nisu učitani. Kliknite „Osveži podatke“ da izračunate projekciju.
             </div>
           )}
 
