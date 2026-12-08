@@ -250,12 +250,13 @@ apiRouter.get('/asset/:assetId/history', async (req, res) => {
     const days = Number.parseInt(String(req.query.days || '7'), 10) || 7;
     const assetType = String(req.query.asset_type || 'crypto');
     const force = req.query.force === '1' || req.query.force === 'true';
-    const cached = force ? null : PriceHistoryCacheService.getHistory(`${assetId}_${assetType}`, String(days));
+    const cached =
+      !force && days <= 7 ? PriceHistoryCacheService.getHistory(`${assetId}_${assetType}`, String(days)) : null;
     if (cached) {
       return res.json(cached);
     }
-    const data = await MultiAssetDataProvider.getPriceHistory(assetId, assetType, days);
-    if (data && data.length > 0) {
+    const data = await MultiAssetDataProvider.getPriceHistory(assetId, assetType, days, force);
+    if (days <= 7 && data && data.length > 0) {
       PriceHistoryCacheService.saveHistory(`${assetId}_${assetType}`, String(days), data);
     }
     return res.json(data);
@@ -551,8 +552,14 @@ apiRouter.post('/analysis/run', async (req, res) => {
       force = false,
     } = req.body || {};
 
+    const effectiveTicker = String(ticker || instrument_name || '').trim();
+    const effectiveInstrumentName = String(instrument_name || ticker || '').trim();
+    if (!effectiveTicker) {
+      return res.status(400).json({ detail: 'Potreban je ticker ili naziv instrumenta.' });
+    }
+
     const forceRefresh = force === true || force === '1' || force === 'true';
-    const runKey = `run_${String(ticker || '').toUpperCase()}_${asset_type}`;
+    const runKey = `run_${effectiveTicker.toUpperCase()}_${asset_type}`;
     const cachedRun = forceRefresh
       ? null
       : marketCache.get<{
@@ -581,9 +588,9 @@ apiRouter.post('/analysis/run', async (req, res) => {
     }
 
     const result = await FinancialAgentService.runAnalysis(
-      instrument_name,
+      effectiveInstrumentName,
       asset_type,
-      ticker,
+      effectiveTicker,
       forceRefresh
     );
 
@@ -594,9 +601,9 @@ apiRouter.post('/analysis/run', async (req, res) => {
     let savedReport = undefined;
     if (save) {
       const saved = MarketAnalysisService.saveReport({
-        instrument_name: result.instrument_name,
-        asset_type: result.asset_type,
-        ticker: result.ticker,
+        instrument_name: result.instrument_name || effectiveInstrumentName,
+        asset_type: result.asset_type || asset_type,
+        ticker: result.ticker || effectiveTicker,
         report_text: result.report,
         current_price: result.current_price,
         ai_provider: result.ai_provider,

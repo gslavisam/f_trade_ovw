@@ -108,6 +108,32 @@ function initDatabase(): { db: DatabaseSync | null; dbPath: string; persistent: 
         added_at TEXT NOT NULL,
         UNIQUE(asset_id, asset_type)
       );
+
+      CREATE TABLE IF NOT EXISTS daily_price_bars (
+        asset_id TEXT NOT NULL,
+        asset_type TEXT NOT NULL,
+        bar_day TEXT NOT NULL,
+        date_label TEXT NOT NULL,
+        ts INTEGER NOT NULL,
+        open REAL NOT NULL,
+        high REAL NOT NULL,
+        low REAL NOT NULL,
+        price REAL NOT NULL,
+        volume REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (asset_id, asset_type, bar_day)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_daily_price_bars_lookup
+        ON daily_price_bars(asset_id, asset_type, ts);
+
+      CREATE TABLE IF NOT EXISTS daily_history_meta (
+        asset_id TEXT NOT NULL,
+        asset_type TEXT NOT NULL,
+        covered_days INTEGER NOT NULL DEFAULT 0,
+        last_synced_ts INTEGER NOT NULL DEFAULT 0,
+        meta_json TEXT,
+        PRIMARY KEY (asset_id, asset_type)
+      );
     `);
 
     // Ensure newer columns exist on pre-existing tables
@@ -168,6 +194,244 @@ let nextSnapshotId = 1;
 const memorySnapshots: TrackedSnapshot[] = [];
 let nextReportId = 1;
 const memoryReports: StoredAnalysisReport[] = [];
+
+const memoryDailyBars = new Map<string, Map<string, PriceHistoryPoint>>();
+const memoryDailyMeta = new Map<
+  string,
+  { coveredDays: number; lastSyncedTs: number; meta: Record<string, unknown> | null }
+>();
+
+export function toBarDay(tsMs?: number, fallbackDate?: string): string {
+  if (typeof tsMs === 'number' && Number.isFinite(tsMs) && tsMs > 0) {
+    return new Date(tsMs).toISOString().slice(0, 10);
+  }
+  return String(fallbackDate || '').slice(0, 10) || '1970-01-01';
+}
+
+export const DailyHistoryService = {
+  getBars(
+    assetId: string,
+    assetType: string,
+    limitDays?: number
+  ): {
+    bars: PriceHistoryPoint[];
+    coveredDays: number;
+    lastSyncedTs: number;
+    meta: Record<string, unknown> | null;
+  } {
+    const normId = (assetId || '').trim().toLowerCase();
+    const normType = (assetType || 'crypto').trim().toLowerCase();
+    const db = sqliteState.db;
+
+    if (db) {
+      const metaRow = db
+        .prepare(
+          'SELECT covered_days, last_synced_ts, meta_json FROM daily_history_meta WHERE asset_id = ? AND asset_type = ? LIMIT 1'
+        )
+        .get(normId, normType) as
+        | { covered_days?: number; last_synced_ts?: number; meta_json?: string | null }
+        | undefined;
+
+      const rows = db
+        .prepare(
+          'SELECT date_label, ts, open, high, low, price, volume FROM daily_price_bars WHERE asset_id = ? AND asset_type = ? ORDER BY ts ASC'
+        )
+        .all(normId, normType) as Array<{
+        date_label: string;
+        ts: number;
+        open: number;
+        high: number;
+        low: number;
+        price: number;
+        volume: number;
+      }>;
+
+      const bars: PriceHistoryPoint[] = rows.map((r) => ({
+        date: r.date_label,
+        ts: Number(r.ts),
+        open: Number(r.open),
+        high: Number(r.high),
+        low: Number(r.low),
+        price: Number(r.price),
+        volume: Number(r.volume),
+      }));
+
+      let parsedMeta: Record<string, unknown> | null = null;
+      if (metaRow?.meta_json) {
+        try {
+          parsedMeta = JSON.parse(metaRow.meta_json) as Record<string, unknown>;
+        } catch {
+          parsedMeta = null;
+        }
+      }
+
+      const sliced = typeof limitDays === 'number' && limitDays > 0 && bars.length > limitDays ? bars.slice(-limitDays) : bars;
+      return {
+        bars: sliced,
+        coveredDays: Number(metaRow?.covered_days || 0),
+        lastSyncedTs: Number(metaRow?.last_synced_ts || 0),
+        meta: parsedMeta,
+      };
+    }
+
+    const memKey = `${normId}::${normType}`;
+    const barMap = memoryDailyBars.get(memKey);
+    const metaInfo = memoryDailyMeta.get(memKey);
+    const all = barMap
+      ? Array.from(barMap.values()).sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0))
+      : [];
+    const sliced = typeof limitDays === 'number' && limitDays > 0 && all.length > limitDays ? all.slice(-limitDays) : all;
+    return {
+      bars: sliced,
+      coveredDays: metaInfo?.coveredDays || 0,
+      lastSyncedTs: metaInfo?.lastSyncedTs || 0,
+      meta: metaInfo?.meta || null,
+    };
+  },
+
+  upsertBars(
+    assetId: string,
+    assetType: string,
+    bars: PriceHistoryPoint[],
+    options?: {
+      coveredDays?: number;
+      meta?: Record<string, unknown> | null;
+      replaceAll?: boolean;
+      nowMs?: number;
+    }
+  ): void {
+    const normId = (assetId || '').trim().toLowerCase();
+    const normType = (assetType || 'crypto').trim().toLowerCase();
+    if (!normId || bars.length === 0) return;
+
+    const nowMs = options?.nowMs ?? Date.now();
+    const db = sqliteState.db;
+
+    if (db) {
+      const prevMeta = db
+        .prepare('SELECT covered_days, meta_json FROM daily_history_meta WHERE asset_id = ? AND asset_type = ? LIMIT 1')
+        .get(normId, normType) as { covered_days?: number; meta_json?: string | null } | undefined;
+
+      const nextCovered = options?.replaceAll
+        ? Number(options?.coveredDays || bars.length)
+        : Math.max(Number(prevMeta?.covered_days || 0), Number(options?.coveredDays || 0));
+      const metaJson = options?.meta !== undefined ? (options.meta ? JSON.stringify(options.meta) : null) : prevMeta?.meta_json ?? null;
+
+      db.exec('BEGIN');
+      try {
+        if (options?.replaceAll) {
+          db.prepare('DELETE FROM daily_price_bars WHERE asset_id = ? AND asset_type = ?').run(normId, normType);
+        }
+        const stmt = db.prepare(`
+          INSERT INTO daily_price_bars (asset_id, asset_type, bar_day, date_label, ts, open, high, low, price, volume)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(asset_id, asset_type, bar_day) DO UPDATE SET
+            date_label = excluded.date_label,
+            ts = excluded.ts,
+            open = excluded.open,
+            high = excluded.high,
+            low = excluded.low,
+            price = excluded.price,
+            volume = excluded.volume
+        `);
+        for (const b of bars) {
+          if (!(typeof b.price === 'number' && Number.isFinite(b.price) && b.price > 0)) continue;
+          const tsVal = typeof b.ts === 'number' && Number.isFinite(b.ts) && b.ts > 0 ? Math.round(b.ts) : nowMs;
+          const barDay = toBarDay(tsVal, b.date);
+          stmt.run(
+            normId,
+            normType,
+            barDay,
+            String(b.date || barDay),
+            tsVal,
+            Number(b.open ?? b.price),
+            Number(b.high ?? b.price),
+            Number(b.low ?? b.price),
+            Number(b.price),
+            Number(b.volume ?? 0)
+          );
+        }
+        db.prepare(`
+          INSERT INTO daily_history_meta (asset_id, asset_type, covered_days, last_synced_ts, meta_json)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(asset_id, asset_type) DO UPDATE SET
+            covered_days = excluded.covered_days,
+            last_synced_ts = excluded.last_synced_ts,
+            meta_json = excluded.meta_json
+        `).run(normId, normType, nextCovered, nowMs, metaJson);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return;
+    }
+
+    const memKey = `${normId}::${normType}`;
+    const existingMap = options?.replaceAll ? new Map<string, PriceHistoryPoint>() : new Map(memoryDailyBars.get(memKey));
+    for (const b of bars) {
+      if (!(typeof b.price === 'number' && Number.isFinite(b.price) && b.price > 0)) continue;
+      const tsVal = typeof b.ts === 'number' && Number.isFinite(b.ts) && b.ts > 0 ? Math.round(b.ts) : nowMs;
+      const barDay = toBarDay(tsVal, b.date);
+      existingMap.set(barDay, {
+        date: String(b.date || barDay),
+        ts: tsVal,
+        open: Number(b.open ?? b.price),
+        high: Number(b.high ?? b.price),
+        low: Number(b.low ?? b.price),
+        price: Number(b.price),
+        volume: Number(b.volume ?? 0),
+      });
+    }
+    memoryDailyBars.set(memKey, existingMap);
+    const prev = memoryDailyMeta.get(memKey);
+    memoryDailyMeta.set(memKey, {
+      coveredDays: options?.replaceAll
+        ? Number(options?.coveredDays || bars.length)
+        : Math.max(prev?.coveredDays || 0, Number(options?.coveredDays || 0)),
+      lastSyncedTs: nowMs,
+      meta: options?.meta !== undefined ? options.meta : prev?.meta || null,
+    });
+  },
+
+  clearBars(assetId: string, assetType: string): void {
+    const normId = (assetId || '').trim().toLowerCase();
+    const normType = (assetType || 'crypto').trim().toLowerCase();
+    const db = sqliteState.db;
+    if (db) {
+      db.prepare('DELETE FROM daily_price_bars WHERE asset_id = ? AND asset_type = ?').run(normId, normType);
+      db.prepare('DELETE FROM daily_history_meta WHERE asset_id = ? AND asset_type = ?').run(normId, normType);
+      return;
+    }
+    const memKey = `${normId}::${normType}`;
+    memoryDailyBars.delete(memKey);
+    memoryDailyMeta.delete(memKey);
+  },
+
+  hasScaleMismatch(existingBars: PriceHistoryPoint[], deltaBars: PriceHistoryPoint[], tolerancePct = 2.5): boolean {
+    if (existingBars.length < 3 || deltaBars.length < 3) return false;
+    const existingByDay = new Map<string, number>();
+    for (const b of existingBars) {
+      if (b.price > 0) existingByDay.set(toBarDay(b.ts, b.date), b.price);
+    }
+    // Exclude the newest day in delta (intraday candle moves continuously)
+    const closedDelta = deltaBars.slice(0, -1);
+    let overlapCount = 0;
+    for (const b of closedDelta) {
+      if (!(b.price > 0)) continue;
+      const day = toBarDay(b.ts, b.date);
+      const oldPx = existingByDay.get(day);
+      if (oldPx && oldPx > 0) {
+        overlapCount += 1;
+        const diffPct = (Math.abs(b.price - oldPx) / oldPx) * 100;
+        if (diffPct > tolerancePct) {
+          return true;
+        }
+      }
+    }
+    return overlapCount >= 2 ? false : false;
+  },
+};
 
 export const PriceHistoryCacheService = {
   getHistory(assetId: string, period: string): PriceHistoryPoint[] | null {
@@ -403,9 +667,13 @@ export const MarketAnalysisService = {
     created_at?: string;
   }) {
     const db = sqliteState.db;
+    const instrumentName = String(params.instrument_name || params.ticker || 'Asset');
+    const assetType = String(params.asset_type || 'crypto');
+    const ticker = String(params.ticker || params.instrument_name || 'N/A');
+    const reportText = String(params.report_text || '');
     const createdAt = params.created_at || formatTimestamp(new Date());
-    const currentPrice = params.current_price ?? 0;
-    const aiProvider = params.ai_provider ?? 'openrouter';
+    const currentPrice = Number(params.current_price ?? 0) || 0;
+    const aiProvider = String(params.ai_provider ?? 'openrouter');
 
     if (db) {
       const info = db
@@ -415,11 +683,11 @@ export const MarketAnalysisService = {
           ) VALUES (?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
-          params.instrument_name,
-          params.asset_type,
-          params.ticker,
+          instrumentName,
+          assetType,
+          ticker,
           currentPrice,
-          params.report_text,
+          reportText,
           aiProvider,
           createdAt
         );
@@ -429,11 +697,11 @@ export const MarketAnalysisService = {
         report_id: id,
         report: {
           id,
-          instrument_name: params.instrument_name,
-          asset_type: params.asset_type,
-          ticker: params.ticker,
+          instrument_name: instrumentName,
+          asset_type: assetType,
+          ticker,
           current_price: currentPrice,
-          report_text: params.report_text,
+          report_text: reportText,
           ai_provider: aiProvider,
           created_at: createdAt,
         } satisfies StoredAnalysisReport,
@@ -443,11 +711,11 @@ export const MarketAnalysisService = {
     const id = nextReportId++;
     const report: StoredAnalysisReport = {
       id,
-      instrument_name: params.instrument_name,
-      asset_type: params.asset_type,
-      ticker: params.ticker,
+      instrument_name: instrumentName,
+      asset_type: assetType,
+      ticker,
       current_price: currentPrice,
-      report_text: params.report_text,
+      report_text: reportText,
       ai_provider: aiProvider,
       created_at: createdAt,
     };

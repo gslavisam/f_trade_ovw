@@ -170,6 +170,8 @@ export interface TradeStrategyBranch {
   target_2: number;
   risk_reward: number;
   net_risk_reward: number;
+  stop_distance_pct?: number;
+  position_size_pct?: number;
   invalidation: string;
 }
 

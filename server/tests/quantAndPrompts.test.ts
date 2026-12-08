@@ -12,16 +12,25 @@ import {
   computeFullIndicators,
   computeMarketStructure,
   deriveMarketRegimeContext,
+  describeStochasticZone,
+  describeWilliamsRZone,
+  getUsRegularSessionProgress,
   reconcileForecastWithSetup,
+  sliceTrailingOneYear,
 } from '../quant/calculator.ts';
-import { evaluateDataQuality, inferUsMarketSession } from '../providers/marketDataProvider.ts';
+import { getProviderCandidates } from '../ai/llmRouter.ts';
+import {
+  evaluateDataQuality,
+  inferUsMarketSession,
+  MultiAssetDataProvider,
+} from '../providers/marketDataProvider.ts';
 import { classifyNewsEventType, isQuotePageHeadline } from '../providers/newsAndSentiment.ts';
 import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
 import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
 import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
 import { isStablecoinAsset } from '../types.ts';
-import type { PriceHistoryPoint } from '../store.ts';
+import { DailyHistoryService, type PriceHistoryPoint } from '../store.ts';
 import { buildTradingViewUrl, getNewsImpactTag } from '../../src/utils/tradingView.ts';
 
 function makeHistory(count: number, startPrice: number, dailyDrift: number, volumeTrend: 'up' | 'down' | 'flat'): PriceHistoryPoint[] {
@@ -1408,6 +1417,369 @@ describe('TypeScript Forecast Engine v1 (AI Report)', () => {
     assert.match(prompts.userMsg, /Empirijski 80% opseg/);
   });
 });
+
+describe('Audit fixes: 52W 1Y slicing, Intraday RVOL, ADX<18 Regime, Oscillator Guards & .env Model Ordering', () => {
+  it('computes 52W High/Low strictly on trailing 1Y window even when 750 bars are passed', () => {
+    const dayMs = 24 * 3600 * 1000;
+    const endTs = Date.UTC(2026, 11, 7, 20, 0, 0);
+    const hist750: PriceHistoryPoint[] = [];
+    for (let i = 0; i < 750; i++) {
+      const ts = endTs - (749 - i) * dayMs;
+      // Older 2Y low of $164 vs trailing 1Y low of $243
+      const price = i < 200 ? 164 : i < 500 ? 250 + (i % 10) : 244 + (i - 500) * 0.45;
+      hist750.push({
+        date: `D${i}`,
+        ts,
+        open: price,
+        high: price + 1,
+        low: price - 0.5,
+        price,
+        volume: 40_000_000,
+      });
+    }
+
+    const oneYear = sliceTrailingOneYear(hist750, 'stock');
+    assert.ok(oneYear.length >= 360 && oneYear.length <= 366);
+    const ind = computeFullIndicators(hist750, { assetType: 'stock', session: 'CLOSED' });
+    assert.ok((ind.Low_52W ?? 0) > 240, `Expected 52W low > 240 (trailing 1Y), got ${ind.Low_52W}`);
+  });
+
+  it('normalizes intraday RVOL during US regular session instead of showing partial-volume artifact', () => {
+    const dayMs = 24 * 3600 * 1000;
+    // Monday 2026-12-07 11:30 AM ET = 16:30 UTC (2 hours = 120/390 = 0.308 elapsed)
+    const nowMs = Date.UTC(2026, 11, 7, 16, 30, 0);
+    const prog = getUsRegularSessionProgress(nowMs, nowMs - 5 * 60_000);
+    assert.equal(prog.isIntradayRegular, true);
+    assert.ok(prog.elapsedFraction > 0.28 && prog.elapsedFraction < 0.33);
+
+    const hist: PriceHistoryPoint[] = [];
+    for (let i = 0; i < 30; i++) {
+      const isLast = i === 29;
+      hist.push({
+        date: `D${i}`,
+        ts: isLast ? nowMs - 5 * 60_000 : nowMs - (29 - i) * dayMs,
+        open: 340,
+        high: 345,
+        low: 338,
+        price: 342,
+        volume: isLast ? 13_500_000 : 44_000_000,
+      });
+    }
+    const ind = computeFullIndicators(hist, { assetType: 'stock', session: 'REGULAR', nowMs });
+    assert.equal(ind.RVOL_intraday_adjusted, 1);
+    assert.ok((ind.RVOL ?? 0) > 0.9 && (ind.RVOL ?? 0) < 1.1, `Expected normalized RVOL ~1.0x, got ${ind.RVOL}`);
+  });
+
+  it('prevents UPTREND when ADX < 18 and -DI > +DI below SMA_20, and enforces oscillator/debt guards', () => {
+    const regime = deriveMarketRegimeContext(343.1, {
+      SMA_20: 351.6,
+      SMA_50: 340.0,
+      SMA_200: 307.5,
+      SMA_50_slope_pct: 1.4,
+      SMA_200_slope_pct: 0.9,
+      SMA_alignment: 1,
+      ADX_14: 12.2,
+      Plus_DI_14: 19.8,
+      Minus_DI_14: 27.9,
+      RSI_14: 44.3,
+      MACD_histogram: -1.2,
+      MACD_hist_dir_code: -1,
+    });
+    assert.equal(regime.trend_regime, 'TRANSITION');
+    assert.match(describeStochasticZone(27.8), /NIJE oversold/i);
+    assert.match(describeWilliamsRZone(-72.2), /NIJE oversold/i);
+  });
+
+  it('orders AI providers and model fallbacks strictly from .env with generic openrouter/free fallback', () => {
+    const candidates = getProviderCandidates({
+      ACTIVE_AI_PROVIDER: 'openrouter,groq',
+      OPENROUTER_API_KEY: 'sk-or-test-key-1234567890',
+      OPENROUTER_MODEL: 'nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free',
+      GROQ_API_KEY: 'gsk_test_key_1234567890',
+      GROQ_MODEL: 'openai/gpt-oss-120b,llama-3.3-70b-versatile',
+    });
+
+    assert.equal(candidates[0].provider, 'openrouter');
+    assert.deepEqual(candidates[0].models, [
+      'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'openrouter/free',
+    ]);
+    assert.equal(candidates[1].provider, 'groq');
+    assert.deepEqual(candidates[1].models, ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile']);
+  });
+
+  it('supports paid Anthropic provider with ordered models and places it first by default when ACTIVE_AI_PROVIDER is unset', () => {
+    const defaultCand = getProviderCandidates({
+      ACTIVE_AI_PROVIDER: '',
+      ANTHROPIC_API_KEY: 'sk-ant-test-key-1234567890',
+      ANTHROPIC_MODEL: 'claude-haiku-5-5,claude-sonnet-5-5',
+      OPENROUTER_API_KEY: 'sk-or-test-key-1234567890',
+      OPENROUTER_MODEL: 'baidu/ernie-5.5-flash-preview:free',
+    });
+
+    assert.equal(defaultCand[0].provider, 'anthropic');
+    assert.equal(defaultCand[0].kind, 'anthropic');
+    assert.deepEqual(defaultCand[0].models, ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+    assert.equal(defaultCand[1].provider, 'openrouter');
+    assert.deepEqual(defaultCand[1].models, [
+      'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'openrouter/free',
+    ]);
+
+    const openrouterFirst = getProviderCandidates({
+      ACTIVE_AI_PROVIDER: 'openrouter',
+      ANTHROPIC_API_KEY: 'sk-ant-test-key-1234567890',
+      ANTHROPIC_MODEL: 'claude-haiku-5-5',
+      OPENROUTER_API_KEY: 'sk-or-test-key-1234567890',
+    });
+    assert.equal(openrouterFirst[0].provider, 'openrouter');
+    assert.equal(openrouterFirst[1].provider, 'anthropic');
+  });
+
+  it('computes independent SL distance & position size for Strategy A/B and checks Net Debt < 1.5x Operating CF under heavy CapEx', () => {
+    const hist = makeHistory(220, 180, 0.001, 'up');
+    const price = hist[hist.length - 1].price;
+    const ind = computeFullIndicators(hist, { assetType: 'stock', session: 'CLOSED' });
+    const regime = deriveMarketRegimeContext(price, ind);
+    const ms = computeMarketStructure({ history: hist, price, indicators: ind, rvol: 1.0, direction: 'LONG' });
+    const setup = calcSwingTradeSetup({
+      price,
+      stance: 'BULLISH',
+      recommendation: 'HOLD',
+      indicators: ind,
+      marketStructure: ms,
+    });
+
+    assert.ok((setup.pullback_strategy?.stop_distance_pct ?? 0) > 0);
+    assert.ok((setup.pullback_strategy?.position_size_pct ?? 0) > 0);
+    assert.ok((setup.breakout_strategy?.stop_distance_pct ?? 0) > 0);
+    assert.ok((setup.breakout_strategy?.position_size_pct ?? 0) > 0);
+
+    // High CapEx scenario: net_debt=$70B, FCF=$50B (ratio 1.4x >= 1.0), Operating CF=$120B (ratio 0.58x < 1.5)
+    const secHeavyCapex = SecEdgarProvider._enrichWithPrice(
+      {
+        ticker: 'GOOGL',
+        cik: '0001652044',
+        entity_name: 'Alphabet Inc.',
+        latest_form: '10-K',
+        revenue: 350_000_000_000,
+        operating_income: 112_000_000_000,
+        operating_margin_pct: 32.0,
+        cash_and_equivalents: 95_000_000_000,
+        total_debt: 165_000_000_000,
+        net_debt: 70_000_000_000,
+        operating_cash_flow: 120_000_000_000,
+        capex: 70_000_000_000,
+        free_cash_flow: 50_000_000_000,
+        shares_outstanding: 12_000_000_000,
+        recent_filings: [{ form: '10-K', filing_date: '2026-02-05' }],
+        source: 'SEC EDGAR',
+      },
+      price
+    );
+
+    const { userMsg } = buildFinancialReportPrompts({
+      instrumentName: 'Alphabet Inc.',
+      ticker: 'GOOGL',
+      assetType: 'stock',
+      resolvedAssetType: 'stock',
+      resolvedAssetId: 'GOOGL',
+      today: '08.12.2026.',
+      price,
+      change: 0.5,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      regime,
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: { market_outlook: 'NEUTRAL', trade_action: 'HOLD', setup_status: 'CONDITIONAL', risk_level: 'LOW' },
+      quantSetup: setup,
+      latestDollarVol: 2_000_000_000,
+      newsResult: { sentiment_category: 'NEUTRAL' },
+      heads: [],
+      polyResult: 'Nema aktivnih tržišta.',
+      marketStructure: ms,
+      secFundamentals: secHeavyCapex,
+    });
+
+    assert.match(userMsg, /SL distanca/);
+    assert.match(userMsg, /Strategiju A .* i Strategiju B/);
+    assert.match(userMsg, /Operating CF-a .* < 1\.5× prag/);
+    assert.match(userMsg, /CapEx ciklus/);
+
+    const fallback = buildQuantitativeReport({
+      instrumentName: 'Alphabet Inc.',
+      ticker: 'GOOGL',
+      assetType: 'stock',
+      price,
+      change: 0.5,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih tržišta.',
+      marketStructure: ms,
+      secFundamentals: secHeavyCapex,
+      regimeDetail: regime,
+    });
+
+    assert.match(fallback, /Strategija A \(.*SL\) →/);
+    assert.match(fallback, /Strategija B \(.*SL\) →/);
+    assert.match(fallback, /Operating CF-a < 1\.5×/);
+  });
+});
+
+describe('Persistent SQLite Daily History & Incremental Delta Sync', () => {
+  const dayMs = 24 * 3600 * 1000;
+
+  function makeDatedBars(count: number, startDayUtcMs: number, basePrice = 100, scale = 1): PriceHistoryPoint[] {
+    const out: PriceHistoryPoint[] = [];
+    for (let i = 0; i < count; i++) {
+      const ts = startDayUtcMs + i * dayMs + 20 * 3600 * 1000; // 20:00 UTC
+      const px = Number(((basePrice + i * 0.5) / scale).toFixed(2));
+      out.push({
+        date: new Date(ts).toISOString().slice(0, 10),
+        ts,
+        open: px,
+        high: Number((px + 1 / scale).toFixed(2)),
+        low: Number((px - 1 / scale).toFixed(2)),
+        price: px,
+        volume: 1_000_000 + i * 1000,
+      });
+    }
+    return out;
+  }
+
+  it('upserts daily bars by bar_day, updates intraday candle without duplicating, and persists metadata', () => {
+    const testId = '__test_upsert_bar_day__';
+    DailyHistoryService.clearBars(testId, 'stock');
+    try {
+      const start = Date.UTC(2026, 9, 1, 0, 0, 0);
+      const initial = makeDatedBars(10, start, 200);
+      DailyHistoryService.upsertBars(testId, 'stock', initial, {
+        replaceAll: true,
+        coveredDays: 260,
+        meta: { as_of_ts: initial[9].ts, session: 'REGULAR', currency: 'USD', source: 'Yahoo Finance', adjustment: 'SPLIT_ADJUSTED' },
+        nowMs: start + 10 * dayMs,
+      });
+
+      const firstRead = DailyHistoryService.getBars(testId, 'stock');
+      assert.equal(firstRead.bars.length, 10);
+      assert.equal(firstRead.coveredDays, 260);
+
+      // Same UTC day as bar[9] (different hour/minute) + 1 new day -> total should be 11, not 12
+      const sameDayUpdate: PriceHistoryPoint = {
+        ...initial[9],
+        ts: Number(initial[9].ts) + 3600 * 1000,
+        price: 299.99,
+        volume: 2_500_000,
+      };
+      const nextDayBar = makeDatedBars(1, start + 10 * dayMs, 305)[0];
+      DailyHistoryService.upsertBars(testId, 'stock', [sameDayUpdate, nextDayBar], {
+        replaceAll: false,
+        nowMs: start + 11 * dayMs,
+      });
+
+      const secondRead = DailyHistoryService.getBars(testId, 'stock');
+      assert.equal(secondRead.bars.length, 11);
+      assert.equal(secondRead.bars[9].price, 299.99);
+      assert.equal(secondRead.bars[10].price, 305);
+      assert.equal(secondRead.coveredDays, 260);
+    } finally {
+      DailyHistoryService.clearBars(testId, 'stock');
+    }
+  });
+
+  it('syncs full baseline once, skips network within TTL, merges deltas, and resets on stock split', async () => {
+    const testId = '__TEST_DELTA_SPLIT__';
+    DailyHistoryService.clearBars(testId, 'stock');
+    try {
+      const start = Date.UTC(2025, 0, 1, 0, 0, 0);
+      const baseBars = makeDatedBars(260, start, 100, 1);
+      const fetchedReqDays: number[] = [];
+      let clockMs = start + 260 * dayMs;
+      let splitActive = false;
+      let extraDayOffset = 0;
+
+      const mockFetchYahoo = async (_ticker: string, days: number) => {
+        fetchedReqDays.push(days);
+        const scale = splitActive ? 10 : 1; // simulate 10:1 stock split
+        const full = makeDatedBars(260 + extraDayOffset, start, 100, scale);
+        const slice = days >= 200 ? full : full.slice(-days);
+        return {
+          history: slice,
+          meta: {
+            as_of_ts: Number(slice[slice.length - 1].ts),
+            session: 'CLOSED' as const,
+            currency: 'USD',
+            source: 'Mock Yahoo',
+            adjustment: 'SPLIT_ADJUSTED' as const,
+          },
+        };
+      };
+
+      // 1) Cold start -> fetches full 750d
+      const r1 = await MultiAssetDataProvider.syncDailyHistoryWithMeta(testId, 'stock', 750, false, {
+        fetchYahoo: mockFetchYahoo,
+        nowMs: () => clockMs,
+        deltaTtlMs: 180_000,
+        deltaDays: 30,
+      });
+      assert.deepEqual(fetchedReqDays, [750]);
+      assert.equal(r1.history.length, 260);
+
+      // 2) Warm call within 3-min TTL -> zero network fetches
+      clockMs += 60_000;
+      const r2 = await MultiAssetDataProvider.syncDailyHistoryWithMeta(testId, 'stock', 750, false, {
+        fetchYahoo: mockFetchYahoo,
+        nowMs: () => clockMs,
+        deltaTtlMs: 180_000,
+        deltaDays: 30,
+      });
+      assert.deepEqual(fetchedReqDays, [750]);
+      assert.equal(r2.history.length, 260);
+
+      // 3) After TTL expires + 2 new days arrive -> fetches ONLY 30d delta and merges cleanly
+      clockMs += 2 * dayMs;
+      extraDayOffset = 2;
+      const r3 = await MultiAssetDataProvider.syncDailyHistoryWithMeta(testId, 'stock', 750, false, {
+        fetchYahoo: mockFetchYahoo,
+        nowMs: () => clockMs,
+        deltaTtlMs: 180_000,
+        deltaDays: 30,
+      });
+      assert.deepEqual(fetchedReqDays, [750, 30]);
+      assert.equal(r3.history.length, 262);
+      assert.equal(r3.history[0].price, baseBars[0].price);
+
+      // 4) Stock split happens (10:1) -> 30d delta shows scale mismatch and automatically triggers full 750d reset
+      clockMs += dayMs;
+      extraDayOffset = 3;
+      splitActive = true;
+      const r4 = await MultiAssetDataProvider.syncDailyHistoryWithMeta(testId, 'stock', 750, false, {
+        fetchYahoo: mockFetchYahoo,
+        nowMs: () => clockMs,
+        deltaTtlMs: 180_000,
+        deltaDays: 30,
+      });
+      assert.deepEqual(fetchedReqDays, [750, 30, 30, 750]);
+      assert.equal(r4.history.length, 263);
+      assert.equal(r4.history[0].price, Number((baseBars[0].price / 10).toFixed(2)));
+    } finally {
+      DailyHistoryService.clearBars(testId, 'stock');
+    }
+  });
+});
+
 
 
 

@@ -208,21 +208,31 @@ export function runForecastEngine(params: {
   const selectedModel = modelScores[0].model;
   const currentTail = closes.slice(-60);
 
+  const getConformalQuantileProbs = (sampleSize: number): { lowP: number; highP: number } => {
+    const pad = Math.min(0.035, 0.015 + 1.2 / Math.max(25, sampleSize));
+    return {
+      lowP: Number(Math.max(0.05, 0.1 - pad).toFixed(4)),
+      highP: Number(Math.min(0.95, 0.9 + pad).toFixed(4)),
+    };
+  };
+
   const horizons: HorizonForecastResult[] = FORECAST_HORIZONS.map((h) => {
     const bucket = perModelHorizon[selectedModel][h];
     const sortedRel = [...bucket.relErrs].sort((a, b) => a - b);
-    const q10 = sortedRel.length >= 10 ? quantileSorted(sortedRel, 0.1) : -0.05;
-    const q90 = sortedRel.length >= 10 ? quantileSorted(sortedRel, 0.9) : 0.05;
+    const { lowP, highP } = getConformalQuantileProbs(sortedRel.length);
+    const q10 = sortedRel.length >= 10 ? quantileSorted(sortedRel, lowP) : -0.05;
+    const q90 = sortedRel.length >= 10 ? quantileSorted(sortedRel, highP) : 0.05;
 
-    // Walk-forward out-of-sample coverage verification for nominal 80% empirical interval
+    // Walk-forward out-of-sample coverage verification for nominal 80% conformal empirical interval
     let covered = 0;
     let totalChecked = 0;
     const calibrationMin = 30;
     if (bucket.relErrs.length > calibrationMin + 10) {
       for (let k = calibrationMin; k < bucket.relErrs.length; k++) {
         const priorSorted = bucket.relErrs.slice(0, k).sort((a, b) => a - b);
-        const lowBand = quantileSorted(priorSorted, 0.1);
-        const highBand = quantileSorted(priorSorted, 0.9);
+        const stepProbs = getConformalQuantileProbs(priorSorted.length);
+        const lowBand = quantileSorted(priorSorted, stepProbs.lowP);
+        const highBand = quantileSorted(priorSorted, stepProbs.highP);
         const obsErr = bucket.relErrs[k];
         if (obsErr >= lowBand && obsErr <= highBand) {
           covered++;
@@ -263,10 +273,15 @@ export function runForecastEngine(params: {
   const status: ForecastEngineResult['status'] =
     closes.length >= MIN_RECOMMENDED_FORECAST_BARS ? 'FULL' : 'EXPERIMENTAL';
 
+  const rwNote =
+    selectedModel === 'RANDOM_WALK'
+      ? ' Random Walk daje istu centralnu procenu (trenutnu cenu) za sva 3 horizonta jer kratkoročni trend ne nadmašuje šum; sa vremenom se širi empirijski 80% opseg.'
+      : '';
+
   const note =
     status === 'FULL'
-      ? `Puna rolling evaluacija na ${closes.length} dnevnih opažanja (${calendarLabel}); 80% interval je izveden iz empirijskih kvantila istorijskih grešaka (P10–P90).`
-      : `Eksperimentalni forecast na ${closes.length} opažanja (preporučeno ${MIN_RECOMMENDED_FORECAST_BARS}–750); rezultati služe kao statistički kontekst, ne kao garancija.`;
+      ? `Puna rolling evaluacija na ${closes.length} dnevnih opažanja (${calendarLabel}); 80% interval je izveden iz kalibrisanih empirijskih kvantila istorijskih grešaka.${rwNote}`
+      : `Eksperimentalni forecast na ${closes.length} opažanja (preporučeno ${MIN_RECOMMENDED_FORECAST_BARS}–750); rezultati služe kao statistički kontekst, ne kao garancija.${rwNote}`;
 
   return {
     status,

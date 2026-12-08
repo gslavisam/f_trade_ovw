@@ -36,7 +36,6 @@ import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
 import {
   AssetIndicatorCacheService,
-  PriceHistoryCacheService,
   type PriceHistoryPoint,
 } from '../store.ts';
 import {
@@ -67,7 +66,7 @@ export const AIServiceProvider = {
     const isStock = resolved.asset_type === 'stock';
 
     const [histBundle, news, l2Zones, futures, polymarket, premiumNews, macroContext, secFund] = await Promise.all([
-      MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 750),
+      MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 750, force),
       getNewsAndSentiment(assetName || ticker, resolved.asset_type, ticker || resolved.asset_id, force),
       resolved.asset_type === 'crypto' ? getOrderBookZones(ticker, force) : Promise.resolve(null),
       resolved.asset_type === 'crypto' ? getBinanceFuturesMetrics(ticker, force) : Promise.resolve(null),
@@ -87,7 +86,10 @@ export const AIServiceProvider = {
       meta: histBundle.meta,
     });
 
-    const indicators = computeFullIndicators(hist260);
+    const indicators = computeFullIndicators(hist260, {
+      assetType: resolved.asset_type,
+      session: dataQuality.session,
+    });
     const regime = deriveMarketRegimeContext(lastPrice, indicators);
     const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
       resolved.asset_type,
@@ -229,7 +231,7 @@ export const AIServiceProvider = {
     const [histBundle, l2Zones, futures, newsSentimentData, polymarketOdds, premiumNews, macroContext, secFund] = await Promise.all([
       !force && historyData.length >= 210
         ? Promise.resolve({ history: historyData, meta: null })
-        : MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 260),
+        : MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 260, force),
       resolved.asset_type === 'crypto' ? getOrderBookZones(ticker, force) : Promise.resolve(null),
       resolved.asset_type === 'crypto' ? getBinanceFuturesMetrics(ticker, force) : Promise.resolve(null),
       getNewsAndSentiment(assetName, resolved.asset_type, ticker || resolved.asset_id, force),
@@ -252,7 +254,10 @@ export const AIServiceProvider = {
       meta: histBundle.meta,
     });
 
-    const fullIndicators = computeFullIndicators(hist260);
+    const fullIndicators = computeFullIndicators(hist260, {
+      assetType: resolved.asset_type,
+      session: dataQuality.session,
+    });
     const regime = deriveMarketRegimeContext(effectivePrice, fullIndicators);
     const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
       resolved.asset_type,
@@ -575,16 +580,13 @@ export const AIServiceProvider = {
     return Promise.all(
       assets.map(async (asset): Promise<ScreenerItem> => {
         const resolved = MultiAssetDataProvider.resolveAsset(asset.id || asset.ticker, normType);
-        const histKeyId = `${asset.id}_${normType}`;
-        let hist260 = force ? null : PriceHistoryCacheService.getHistory(histKeyId, '260');
-        if (!hist260 || hist260.length < 20) {
-          hist260 = await MultiAssetDataProvider.getPriceHistory(resolved.asset_id, resolved.asset_type, 260).catch(
-            () => [] as PriceHistoryPoint[]
-          );
-          if (hist260.length > 0) {
-            PriceHistoryCacheService.saveHistory(histKeyId, '260', hist260);
-          }
-        }
+        const histBundle = await MultiAssetDataProvider.getHistoryWithMeta(
+          resolved.asset_id,
+          resolved.asset_type,
+          260,
+          force
+        ).catch(() => ({ history: [] as PriceHistoryPoint[], meta: null }));
+        const hist260 = histBundle.history;
 
         const effectivePrice =
           asset.current_price > 0
@@ -596,8 +598,12 @@ export const AIServiceProvider = {
           assetType: resolved.asset_type,
           price: effectivePrice,
           history: hist260,
+          meta: histBundle.meta,
         });
-        const fullIndicators = computeFullIndicators(hist260);
+        const fullIndicators = computeFullIndicators(hist260, {
+          assetType: resolved.asset_type,
+          session: dataQuality.session,
+        });
         const regime = deriveMarketRegimeContext(effectivePrice, fullIndicators);
         const prelimDir =
           regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
@@ -768,16 +774,16 @@ export function deriveScreenerMetrics(
 }
 
 export const FinancialAgentService = {
-  async _collectCryptoData(coinId: string) {
+  async _collectCryptoData(coinId: string, force = false) {
     const [details, histBundle] = await Promise.all([
       CryptoDataProvider.getAssetDetails(coinId),
-      MultiAssetDataProvider.getHistoryWithMeta(coinId, 'crypto', 750),
+      MultiAssetDataProvider.getHistoryWithMeta(coinId, 'crypto', 750, force),
     ]);
 
     const histAll = histBundle.history;
     const allPrices = histAll.map((h) => Number(h.price.toFixed(4)));
     const series = allPrices.slice(-10);
-    const indicators = computeFullIndicators(histAll);
+    const indicators = computeFullIndicators(histAll, { assetType: 'crypto', session: '24/7' });
     const currentPrice = details?.current_price || allPrices[allPrices.length - 1] || 0;
     const changePercent = details?.change_24h || 0;
 
@@ -794,10 +800,10 @@ export const FinancialAgentService = {
     };
   },
 
-  async _collectStockData(ticker: string, resolvedAssetType = 'stock') {
+  async _collectStockData(ticker: string, resolvedAssetType = 'stock', force = false) {
     const [details, histBundle] = await Promise.all([
       MultiAssetDataProvider._getYahooAssetDetails(ticker, resolvedAssetType),
-      MultiAssetDataProvider._getYahooHistoryWithMeta(ticker, 750),
+      MultiAssetDataProvider.getHistoryWithMeta(ticker, resolvedAssetType, 750, force),
     ]);
 
     const histAll = histBundle.history;
@@ -809,7 +815,10 @@ export const FinancialAgentService = {
     const prev = histAll.length > 1 ? histAll[histAll.length - 2].price : current;
     const change = details.change_24h || (prev ? ((current - prev) / prev) * 100 : 0);
     const series = histAll.slice(-10).map((h) => Number(h.price.toFixed(4)));
-    const indicators = computeFullIndicators(histAll);
+    const indicators = computeFullIndicators(histAll, {
+      assetType: resolvedAssetType,
+      session: histBundle.meta?.session,
+    });
 
     AssetIndicatorCacheService.save(ticker, resolvedAssetType, current, change, series, indicators);
 
@@ -830,8 +839,8 @@ export const FinancialAgentService = {
 
     const marketData =
       resolved.asset_type === 'crypto'
-        ? await FinancialAgentService._collectCryptoData(resolved.asset_id)
-        : await FinancialAgentService._collectStockData(resolved.asset_id, resolved.asset_type);
+        ? await FinancialAgentService._collectCryptoData(resolved.asset_id, force)
+        : await FinancialAgentService._collectStockData(resolved.asset_id, resolved.asset_type, force);
 
     if ('error' in marketData && marketData.error) {
       return { error: marketData.error };

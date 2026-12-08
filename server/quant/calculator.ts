@@ -180,7 +180,79 @@ function computeWilderAdx(
   };
 }
 
-export function computeFullIndicators(history: PriceHistoryPoint[]): Record<string, number | null> {
+export function sliceTrailingOneYear(
+  history: PriceHistoryPoint[],
+  assetType?: string
+): PriceHistoryPoint[] {
+  if (!history || history.length <= 1) return history || [];
+  const lastTs = history[history.length - 1]?.ts;
+  const firstTs = history[0]?.ts;
+  if (typeof lastTs === 'number' && typeof firstTs === 'number' && lastTs > firstTs && lastTs > 0) {
+    const cutoff = lastTs - 365 * 24 * 60 * 60 * 1000;
+    const filtered = history.filter((h) => typeof h.ts === 'number' && h.ts >= cutoff);
+    if (filtered.length >= 2) {
+      return filtered;
+    }
+  }
+  const maxBars = (assetType || '').toLowerCase() === 'crypto' ? 365 : 252;
+  return history.slice(-maxBars);
+}
+
+export function getUsRegularSessionProgress(
+  nowMs = Date.now(),
+  lastBarTs?: number
+): { isIntradayRegular: boolean; elapsedFraction: number } {
+  const fmtParts = (ms: number) => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(ms));
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const hour = Number(map.hour === '24' ? '0' : map.hour);
+    const minute = Number(map.minute);
+    return {
+      dateKey: `${map.year}-${map.month}-${map.day}`,
+      weekday: map.weekday || '',
+      mins: hour * 60 + minute,
+    };
+  };
+
+  const nowEt = fmtParts(nowMs);
+  if (nowEt.weekday === 'Sat' || nowEt.weekday === 'Sun') {
+    return { isIntradayRegular: false, elapsedFraction: 1 };
+  }
+  if (typeof lastBarTs === 'number' && lastBarTs > 0) {
+    if (Math.abs(nowMs - lastBarTs) > 16 * 3600 * 1000) {
+      return { isIntradayRegular: false, elapsedFraction: 1 };
+    }
+    const barEt = fmtParts(lastBarTs);
+    if (barEt.dateKey !== nowEt.dateKey) {
+      return { isIntradayRegular: false, elapsedFraction: 1 };
+    }
+  }
+
+  // US regular cash equities hours: 09:30 ET (570) to 16:00 ET (960) = 390 minutes
+  if (nowEt.mins > 570 && nowEt.mins < 955) {
+    const elapsedMins = nowEt.mins - 570;
+    const elapsedFraction = Number(Math.max(0.15, Math.min(1, elapsedMins / 390)).toFixed(3));
+    return { isIntradayRegular: true, elapsedFraction };
+  }
+  return { isIntradayRegular: false, elapsedFraction: 1 };
+}
+
+export function computeFullIndicators(
+  history: PriceHistoryPoint[],
+  options?: { assetType?: string; session?: string; nowMs?: number }
+): Record<string, number | null> {
   if (history.length < 5) return {};
   const closes = history.map((h) => h.price);
   const highs = history.map((h) => h.high ?? h.price);
@@ -325,15 +397,36 @@ export function computeFullIndicators(history: PriceHistoryPoint[]): Record<stri
 
   const swingHigh20 = Math.max(...highs.slice(-n20));
   const swingLow20 = Math.min(...lows.slice(-n20));
-  const high52W = Math.max(...highs);
-  const low52W = Math.min(...lows);
+  const oneYearBars = sliceTrailingOneYear(history, options?.assetType);
+  const high52W = Math.max(...oneYearBars.map((h) => h.high ?? h.price));
+  const low52W = Math.min(...oneYearBars.map((h) => h.low ?? h.price));
 
   let rvol: number | null = null;
+  let rvolIntradayAdjusted = 0;
   const volSlice20 = volumes.slice(-21, -1).filter((v) => v > 0);
   const latestVol = volumes[n - 1] > 0 ? volumes[n - 1] : n >= 2 ? volumes[n - 2] : 0;
   if (volSlice20.length >= 10 && latestVol > 0) {
     const avgVol20 = volSlice20.reduce((a, b) => a + b, 0) / volSlice20.length;
-    if (avgVol20 > 0) rvol = Number((latestVol / avgVol20).toFixed(2));
+    if (avgVol20 > 0) {
+      let effectiveLatestVol = latestVol;
+      const normType = (options?.assetType || '').toLowerCase();
+      const sessionUpper = (options?.session || '').toUpperCase();
+      const canAdjustIntraday =
+        normType !== 'crypto' &&
+        volumes[n - 1] > 0 &&
+        sessionUpper !== 'CLOSED' &&
+        sessionUpper !== 'PRE' &&
+        sessionUpper !== 'POST' &&
+        sessionUpper !== '24/7';
+      if (canAdjustIntraday) {
+        const prog = getUsRegularSessionProgress(options?.nowMs ?? Date.now(), history[n - 1]?.ts);
+        if (prog.isIntradayRegular && prog.elapsedFraction < 0.99) {
+          effectiveLatestVol = latestVol / prog.elapsedFraction;
+          rvolIntradayAdjusted = 1;
+        }
+      }
+      rvol = Number((effectiveLatestVol / avgVol20).toFixed(2));
+    }
   }
 
   let obvTrendPct: number | null = null;
@@ -390,8 +483,23 @@ export function computeFullIndicators(history: PriceHistoryPoint[]): Record<stri
     Pos_52W_pct: pos52WPct,
     Latest_Dollar_Vol: latestDollarVol,
     RVOL: rvol,
+    RVOL_intraday_adjusted: rvolIntradayAdjusted,
     OBV_trend_pct: obvTrendPct,
   };
+}
+
+export function describeStochasticZone(stochK: number | null | undefined): string {
+  if (typeof stochK !== 'number' || !Number.isFinite(stochK)) return 'N/A';
+  if (stochK < 20) return 'preprodato (oversold < 20)';
+  if (stochK > 80) return 'prekupljeno (overbought > 80)';
+  return 'neutralna zona (NIJE oversold jer je u opsegu 20–80)';
+}
+
+export function describeWilliamsRZone(williamsR: number | null | undefined): string {
+  if (typeof williamsR !== 'number' || !Number.isFinite(williamsR)) return 'N/A';
+  if (williamsR < -80) return 'preprodato (oversold < -80)';
+  if (williamsR > -20) return 'prekupljeno (overbought > -20)';
+  return 'neutralna zona (NIJE oversold jer je u opsegu -80 do -20)';
 }
 
 export function isBullishRegime(regime: string): boolean {
@@ -453,8 +561,23 @@ export function deriveMarketRegimeContext(
       if (sma200Slope !== null && sma200Slope < -0.25) {
         // Cena iznad SMA-200 ali dugorocni prosek i dalje opada -> prelazna faza
         trend_regime = 'TRANSITION';
-      } else if (adx14 !== null && adx14 < 18 && (sma50Slope === null || Math.abs(sma50Slope) < 0.8)) {
-        trend_regime = 'RANGE';
+      } else if (adx14 !== null && adx14 < 18) {
+        // ADX < 18 oznacava odsustvo usmerenog trenda; ako je cena ispod SMA20 ili -DI dominira, obelezi kao TRANSITION
+        if ((minusDi !== null && plusDi !== null && minusDi > plusDi) || (sma20 !== null && price < sma20)) {
+          trend_regime = 'TRANSITION';
+        } else {
+          trend_regime = 'RANGE';
+        }
+      } else if (
+        adx14 !== null &&
+        adx14 < 22 &&
+        minusDi !== null &&
+        plusDi !== null &&
+        minusDi > plusDi + 3 &&
+        sma20 !== null &&
+        price < sma20
+      ) {
+        trend_regime = 'TRANSITION';
       } else if (
         (smaAlignment === 1 || (sma200 !== null && sma50 >= sma200 * 0.995)) &&
         (adx14 === null || adx14 >= 24) &&
@@ -468,8 +591,22 @@ export function deriveMarketRegimeContext(
     } else if (price < sma50 && below200) {
       if (sma200Slope !== null && sma200Slope > 0.25 && sma200 !== null && price > sma200 * 0.97) {
         trend_regime = 'TRANSITION';
-      } else if (adx14 !== null && adx14 < 18 && (sma50Slope === null || Math.abs(sma50Slope) < 0.8)) {
-        trend_regime = 'RANGE';
+      } else if (adx14 !== null && adx14 < 18) {
+        if ((plusDi !== null && minusDi !== null && plusDi > minusDi) || (sma20 !== null && price > sma20)) {
+          trend_regime = 'TRANSITION';
+        } else {
+          trend_regime = 'RANGE';
+        }
+      } else if (
+        adx14 !== null &&
+        adx14 < 22 &&
+        plusDi !== null &&
+        minusDi !== null &&
+        plusDi > minusDi + 3 &&
+        sma20 !== null &&
+        price > sma20
+      ) {
+        trend_regime = 'TRANSITION';
       } else if (
         (smaAlignment === -1 || (sma200 !== null && sma50 <= sma200 * 1.005)) &&
         (adx14 === null || adx14 >= 24) &&
@@ -690,6 +827,21 @@ export function buildStablecoinMetrics(price: number, volume24hUsd = 0): Stablec
   };
 }
 
+export function calcStrategyPositionSizing(
+  entryLow: number,
+  entryHigh: number,
+  stopLoss: number,
+  riskCapPct = 1.0
+): { entryMid: number; stopDistancePct: number; positionSizePct: number } {
+  const entryMid = (entryLow + entryHigh) / 2;
+  if (!(entryMid > 0) || !(stopLoss > 0)) {
+    return { entryMid: Math.max(0, entryMid), stopDistancePct: 0, positionSizePct: 0 };
+  }
+  const stopDistancePct = Number((Math.max(0.1, (Math.abs(entryMid - stopLoss) / entryMid) * 100)).toFixed(2));
+  const positionSizePct = Number(((riskCapPct / stopDistancePct) * 100).toFixed(1));
+  return { entryMid, stopDistancePct, positionSizePct };
+}
+
 export function calcSwingTradeSetup(params: {
   price: number;
   stance?: string;
@@ -897,6 +1049,8 @@ export function calcSwingTradeSetup(params: {
   let pullbackStrategy: TradeStrategyBranch;
   let breakoutStrategy: TradeStrategyBranch;
 
+  const branchRiskCapPct = atrPct >= 5 ? 0.5 : 1.0;
+
   if (direction === 'SHORT') {
     const resCands = [sma20, sma50, resistance]
       .filter((v): v is number => typeof v === 'number' && v > p * 1.002 && v <= p * 1.15);
@@ -907,6 +1061,7 @@ export function calcSwingTradeSetup(params: {
     const pbMid = (pbLow + pbHigh) / 2;
     const pbT1 = rnd(Math.max(p * 0.55, Math.min(target1Final, support)));
     const pbT2 = rnd(Math.max(p * 0.45, Math.min(target2Final, pbT1 - atr * 1.2)));
+    const pbSizing = calcStrategyPositionSizing(pbLow, pbHigh, pbStop, branchRiskCapPct);
     pullbackStrategy = {
       name: 'PULLBACK',
       label: 'Strategija A: Rally-Pullback SHORT (odbijanje od otpora)',
@@ -920,6 +1075,8 @@ export function calcSwingTradeSetup(params: {
       target_2: pbT2,
       risk_reward: calcDirRR('SHORT', pbMid, pbStop, pbT1, false),
       net_risk_reward: calcDirRR('SHORT', pbMid, pbStop, pbT1, true),
+      stop_distance_pct: pbSizing.stopDistancePct,
+      position_size_pct: pbSizing.positionSizePct,
       invalidation: `Dnevno zatvaranje iznad $${fmt(pbStop)} poništava SHORT tezu i zahteva izlaz iz kratke pozicije.`,
     };
 
@@ -929,6 +1086,7 @@ export function calcSwingTradeSetup(params: {
     const bdMid = (bdLow + bdHigh) / 2;
     const bdT1 = rnd(Math.max(0.0001, bdLow - atr * 2.2));
     const bdT2 = rnd(Math.max(0.0001, bdT1 - atr * 1.4));
+    const bdSizing = calcStrategyPositionSizing(bdLow, bdHigh, bdStop, branchRiskCapPct);
     breakoutStrategy = {
       name: 'BREAKOUT',
       label: 'Strategija B: Breakdown SHORT (proboj podrške)',
@@ -942,6 +1100,8 @@ export function calcSwingTradeSetup(params: {
       target_2: bdT2,
       risk_reward: calcDirRR('SHORT', bdMid, bdStop, bdT1, false),
       net_risk_reward: calcDirRR('SHORT', bdMid, bdStop, bdT1, true),
+      stop_distance_pct: bdSizing.stopDistancePct,
+      position_size_pct: bdSizing.positionSizePct,
       invalidation: `Povratak i zatvaranje iznad $${fmt(bdStop)} poništava breakdown SHORT setup i zahteva zatvaranje pozicije.`,
     };
   } else {
@@ -955,6 +1115,7 @@ export function calcSwingTradeSetup(params: {
     const pbRisk = Math.max(1e-6, pbMid - pbStop);
     const pbT1 = rnd(Math.max(target1Final, pbMid + pbRisk * 2.1));
     const pbT2 = rnd(Math.max(target2Final, pbT1 + atr * 1.2));
+    const pbSizing = calcStrategyPositionSizing(pbLow, pbHigh, pbStop, branchRiskCapPct);
     pullbackStrategy = {
       name: 'PULLBACK',
       label: 'Strategija A: Pullback LONG (ulaz na podršci)',
@@ -968,6 +1129,8 @@ export function calcSwingTradeSetup(params: {
       target_2: pbT2,
       risk_reward: calcDirRR('LONG', pbMid, pbStop, pbT1, false),
       net_risk_reward: calcDirRR('LONG', pbMid, pbStop, pbT1, true),
+      stop_distance_pct: pbSizing.stopDistancePct,
+      position_size_pct: pbSizing.positionSizePct,
       invalidation: `Dnevno zatvaranje ispod $${fmt(pbStop)} poništava LONG pullback scenario i aktivira izlaz iz pozicije.`,
     };
 
@@ -978,6 +1141,7 @@ export function calcSwingTradeSetup(params: {
     const boRisk = Math.max(1e-6, boMid - boStop);
     const boT1 = rnd(Math.max(target1Final, boHigh + atr * 1.9, boMid + boRisk * 2.0));
     const boT2 = rnd(Math.max(target2Final, boT1 + atr * 1.3));
+    const boSizing = calcStrategyPositionSizing(boLow, boHigh, boStop, branchRiskCapPct);
     breakoutStrategy = {
       name: 'BREAKOUT',
       label: 'Strategija B: Breakout LONG (potvrđen proboj otpora)',
@@ -991,7 +1155,9 @@ export function calcSwingTradeSetup(params: {
       target_2: boT2,
       risk_reward: calcDirRR('LONG', boMid, boStop, boT1, false),
       net_risk_reward: calcDirRR('LONG', boMid, boStop, boT1, true),
-      invalidation: `Povratak i zatvaranje ispod $${fmt(boStop)} poništava breakout LONG tezu (lažni proboj) i aktivira izlaz iz pozicije.`,
+      stop_distance_pct: boSizing.stopDistancePct,
+      position_size_pct: boSizing.positionSizePct,
+      invalidation: `Povratak i zatvaranje ispod $${fmt(boStop)} poništava breakout LONG tezu (lažni proboj) i zahteva izlaz iz pozicije.`,
     };
   }
 

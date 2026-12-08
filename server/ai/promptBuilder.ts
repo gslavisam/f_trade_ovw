@@ -12,6 +12,11 @@ import {
   type StablecoinMetrics,
   type SwingTradeSetup,
 } from '../types.ts';
+import {
+  calcStrategyPositionSizing,
+  describeStochasticZone,
+  describeWilliamsRZone,
+} from '../quant/calculator.ts';
 
 export function getAssetClassPromptGuidelines(assetType: string, ticker: string, assetId: string): string {
   const norm = (assetType || 'crypto').toLowerCase();
@@ -327,6 +332,12 @@ Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove, be
             ? 'prekupljeno (overbought > 70 — u jakom trendu ne znači automatski SELL)'
             : 'neutralan momentum (40–70)';
 
+  const stochVal = typeof ind.Stochastic_K === 'number' && Number.isFinite(ind.Stochastic_K) ? ind.Stochastic_K : null;
+  const stochDVal = typeof ind.Stochastic_D === 'number' && Number.isFinite(ind.Stochastic_D) ? ind.Stochastic_D : null;
+  const willVal = typeof ind.Williams_R === 'number' && Number.isFinite(ind.Williams_R) ? ind.Williams_R : null;
+  const stochZone = describeStochasticZone(stochVal);
+  const willZone = describeWilliamsRZone(willVal);
+
   const stopCompareParts: string[] = [];
   for (const [label, maVal] of [
     ['SMA_20', ind.SMA_20],
@@ -349,14 +360,40 @@ Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove, be
   const stopDistPct = price > 0 ? (stopDistUsd / price) * 100 : (quantSetup.atr_pct || 2.5) * 1.5;
   const riskCapPct = String(quantAnchor.risk_level || '') === 'HIGH' || quantSetup.atr_pct >= 5 ? 0.5 : 1.0;
   const impliedPosSizePct = stopDistPct > 0 ? (riskCapPct / stopDistPct) * 100 : 5;
+  const recommendedCapNote =
+    impliedPosSizePct > 25
+      ? ` (napomena: koncentracioni limit za jednu poziciju treba ograničiti na ≤20–25% portfolija umesto punih ${impliedPosSizePct.toFixed(1)}%; dok je akcija WAIT/HOLD pozicija se ne otvara)`
+      : '';
 
   const pb = quantSetup.pullback_strategy;
   const bo = quantSetup.breakout_strategy;
+  const pbSizing = pb ? calcStrategyPositionSizing(pb.entry_low, pb.entry_high, pb.stop_loss, riskCapPct) : null;
+  const boSizing = bo ? calcStrategyPositionSizing(bo.entry_low, bo.entry_high, bo.stop_loss, riskCapPct) : null;
+  const fmtPosCap = (pct: number) =>
+    pct > 25 ? `~${pct.toFixed(1)}% (ograničiti na ≤20–25% portfolija)` : `~${pct.toFixed(1)}% kapitala`;
+
   const strategiesSummary =
-    pb && bo
-      ? `- ${pb.label} [${pb.status}]: Zona $${fmt(pb.entry_low)}–$${fmt(pb.entry_high)} | Stop $${fmt(pb.stop_loss)} | Target 1/2: $${fmt(pb.target_1)} / $${fmt(pb.target_2)} | Bruto R:R 1:${pb.risk_reward} (neto 1:${pb.net_risk_reward}) | Uslov: ${pb.condition} | Invalidacija: ${pb.invalidation}
-- ${bo.label} [${bo.status}]: Zona $${fmt(bo.entry_low)}–$${fmt(bo.entry_high)} | Stop $${fmt(bo.stop_loss)} | Target 1/2: $${fmt(bo.target_1)} / $${fmt(bo.target_2)} | Bruto R:R 1:${bo.risk_reward} (neto 1:${bo.net_risk_reward}) | Uslov: ${bo.condition} | Invalidacija: ${bo.invalidation}`
+    pb && bo && pbSizing && boSizing
+      ? `- ${pb.label} [${pb.status}]: Zona $${fmt(pb.entry_low)}–$${fmt(pb.entry_high)} | Stop $${fmt(pb.stop_loss)} (SL distanca ${pbSizing.stopDistancePct.toFixed(2)}% od sredine zone) | Pozicija (${riskCapPct.toFixed(1)}% rizika): ${fmtPosCap(pbSizing.positionSizePct)} | Target 1/2: $${fmt(pb.target_1)} / $${fmt(pb.target_2)} | Bruto R:R 1:${pb.risk_reward} (neto 1:${pb.net_risk_reward}) | Uslov: ${pb.condition} | Invalidacija: ${pb.invalidation}
+- ${bo.label} [${bo.status}]: Zona $${fmt(bo.entry_low)}–$${fmt(bo.entry_high)} | Stop $${fmt(bo.stop_loss)} (SL distanca ${boSizing.stopDistancePct.toFixed(2)}% od sredine zone) | Pozicija (${riskCapPct.toFixed(1)}% rizika): ${fmtPosCap(boSizing.positionSizePct)} | Target 1/2: $${fmt(bo.target_1)} / $${fmt(bo.target_2)} | Bruto R:R 1:${bo.risk_reward} (neto 1:${bo.net_risk_reward}) | Uslov: ${bo.condition} (RVOL ≥ 1.25x na dnevnom zatvaranju) | Invalidacija: ${bo.invalidation}`
       : `- Referentna zona ulaza: $${fmt(quantSetup.entry_low)} – $${fmt(quantSetup.entry_high)} | Kvalitet: ${quantSetup.setup_quality || 'N/A'}`;
+
+  const high52 = typeof ind.High_52W === 'number' && ind.High_52W > 0 ? ind.High_52W : null;
+  const bbUp = typeof ind.BB_upper === 'number' && ind.BB_upper > 0 ? ind.BB_upper : null;
+  const spotAbove52 = high52 !== null && quantSetup.target_1 > high52;
+  const boAbove52 = high52 !== null && bo && bo.target_1 > high52;
+  const targetAbove52Note =
+    spotAbove52 || boAbove52
+      ? `- ⚠️ CILJEVI IZNAD 52W MAKSIMUMA ($${fmt(high52)}): ${spotAbove52 ? `Spot Target 1 ($${fmt(quantSetup.target_1)})` : ''}${spotAbove52 && boAbove52 ? ' i ' : ''}${boAbove52 ? `Breakout Target 1 ($${fmt(bo!.target_1)})` : ''} zahtevaju probijanje u novu rekordnu zonu iznad 52W vrha (naglasi to u sekciji 3, i objasni da se Spot ciljevi računaju od trenutne cene a Breakout ciljevi od zone proboja).`
+      : '';
+
+  const majorResZoneParts: string[] = [];
+  if (bbUp !== null) majorResZoneParts.push(`BB gornja $${fmt(bbUp)}`);
+  if (high52 !== null) majorResZoneParts.push(`52W vrh $${fmt(high52)}`);
+  const majorResLine =
+    majorResZoneParts.length > 0
+      ? ` | Glavna zona otpora: ${majorResZoneParts.join(' / ')}${marketStructure?.resistance_levels?.length ? ` (svi nivoi otpora: ${marketStructure.resistance_levels.map((v) => `$${fmt(v)}`).join(', ')})` : ''}`
+      : '';
 
   const secRev = secFundamentals?.ttm_revenue ?? secFundamentals?.revenue;
   const secEbit = secFundamentals?.ttm_operating_income ?? secFundamentals?.operating_income;
@@ -366,13 +403,38 @@ Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove, be
   const secFcf = secFundamentals?.ttm_free_cash_flow ?? secFundamentals?.free_cash_flow;
   const secQ = secFundamentals?.latest_quarter;
 
+  let leverageContextNote = '';
+  if (secFundamentals && typeof secFundamentals.net_debt === 'number') {
+    const netDebtVal = secFundamentals.net_debt;
+    const totDebt = secFundamentals.total_debt;
+    const cashVal = secFundamentals.cash_and_equivalents;
+    const cashCoverPct =
+      typeof cashVal === 'number' && typeof totDebt === 'number' && totDebt > 0
+        ? Math.round((cashVal / totDebt) * 100)
+        : null;
+    const ocfRatio = typeof secOcf === 'number' && secOcf > 0 ? netDebtVal / secOcf : null;
+    const fcfRatio = typeof secFcf === 'number' && secFcf > 0 ? netDebtVal / secFcf : null;
+    if (netDebtVal <= 0) {
+      leverageContextNote = '\n- Kontekst zaduženosti: Neto gotovinska pozicija (gotovina > duga) — bilans stanja je izuzetno zdrav i likvidan; ne predstavljati dug kao pritisak.';
+    } else if (fcfRatio !== null && fcfRatio < 1.0) {
+      leverageContextNote = `\n- Kontekst zaduženosti: Nizak neto leveridž — neto dug (${fmtSecCompact(netDebtVal)}) iznosi samo ${fcfRatio.toFixed(2)}× godišnjeg FCF-a (${fmtSecCompact(secFcf)})${ocfRatio !== null ? ` i ${ocfRatio.toFixed(2)}× Operating CF-a (${fmtSecCompact(secOcf)})` : ''}${cashCoverPct !== null ? `, dok gotovina pokriva ~${cashCoverPct}% ukupnog duga` : ''}. Bilans je zdrav i likvidan; ne opisivati ga kao pritisak na kapitalnu strukturu.`;
+    } else if (ocfRatio !== null && ocfRatio < 1.5) {
+      leverageContextNote = `\n- Kontekst zaduženosti: Zdrav bilans u odnosu na novčani tok — neto dug (${fmtSecCompact(netDebtVal)}) iznosi ${ocfRatio.toFixed(2)}× godišnjeg Operating CF-a (${fmtSecCompact(secOcf)}, < 1.5× prag)${cashCoverPct !== null ? `, gotovina pokriva ~${cashCoverPct}% duga` : ''}. Čak i ako CapEx privremeno smanjuje FCF, bilans ostaje zdrav i likvidan (ne nazivati ga pritiskom na kapitalnu strukturu).`;
+    } else if (cashCoverPct !== null) {
+      leverageContextNote = `\n- Kontekst zaduženosti: Gotovina pokriva ~${cashCoverPct}% ukupnog duga (${fmtSecCompact(totDebt)})${ocfRatio !== null ? ` (${ocfRatio.toFixed(2)}× Operating CF)` : ''}.`;
+    }
+  }
+  const marginCapexNote = secFundamentals
+    ? `\n- Kontekst valuacije: Multiplikatore (P/S=${secFundamentals.price_to_sales ?? 'N/A'}x, EV/EBIT=${secFundamentals.ev_to_ebit ?? 'N/A'}x) uvek tumači kroz profitabilnost (EBIT marža ${secFundamentals.operating_margin_pct ?? 'N/A'}%) i investicioni CapEx ciklus (${fmtSecCompact(secCapex)}) i jasno razdvoj kratkoročni tehnički sentiment od dugoročnog fundamentalnog kvaliteta.`
+    : '';
+
   const secSectionText = secFundamentals
     ? `**Zvanični SEC EDGAR Fundamenti (${secFundamentals.entity_name} · Baza: ${secFundamentals.valuation_period_label || secFundamentals.latest_form || 'filing'} · poslednja prijava ${secFundamentals.latest_form || 'N/A'} od ${secFundamentals.as_of_filing_date || 'N/A'}):**
 - Prihod (${secFundamentals.valuation_basis || 'FILING'}): ${fmtSecCompact(secRev)} | Operativni profit (EBIT): ${fmtSecCompact(secEbit)} (marža ${secFundamentals.operating_margin_pct ?? 'N/A'}%) | Neto dobit: ${fmtSecCompact(secNet)} | EPS (diluted): ${secFundamentals.eps_diluted ?? 'N/A'}
 - Cash: ${fmtSecCompact(secFundamentals.cash_and_equivalents)} | Ukupan dug: ${fmtSecCompact(secFundamentals.total_debt)} | Neto dug: ${fmtSecCompact(secFundamentals.net_debt)}
 - Operativni CF: ${fmtSecCompact(secOcf)} | CapEx: ${fmtSecCompact(secCapex)} | Free Cash Flow (FCF): ${fmtSecCompact(secFcf)}
 ${secQ ? `- Poslednji samostalni kvartal (${secQ.form} kraj ${secQ.fiscal_period_end}): Prihod=${fmtSecCompact(secQ.revenue)}, EBIT=${fmtSecCompact(secQ.operating_income)} (${secQ.operating_margin_pct ?? 'N/A'}%), FCF=${fmtSecCompact(secQ.free_cash_flow)}` : ''}
-- Valuacija na osnovu cene: P/S=${secFundamentals.price_to_sales ?? 'N/A'}x | EV/EBIT=${secFundamentals.ev_to_ebit ?? 'N/A'}x | FCF Yield=${secFundamentals.fcf_yield_pct ?? 'N/A'}%${secFundamentals.fcf_yield_formula ? ` (Formula: ${secFundamentals.fcf_yield_formula})` : ''}
+- Valuacija na osnovu cene: P/S=${secFundamentals.price_to_sales ?? 'N/A'}x | EV/EBIT=${secFundamentals.ev_to_ebit ?? 'N/A'}x | FCF Yield=${secFundamentals.fcf_yield_pct ?? 'N/A'}%${secFundamentals.fcf_yield_formula ? ` (Formula: ${secFundamentals.fcf_yield_formula})` : ''}${leverageContextNote}${marginCapexNote}
 - Poslednje SEC prijave: ${secFundamentals.recent_filings.slice(0, 4).map((f) => `${f.form} (${f.filing_date})`).join(', ') || 'N/A'}`
     : '**SEC EDGAR Fundamenti:** Nije primenljivo ili nedostupno za ovaj instrument (bez izmišljanja fundamentalnih brojki).';
 
@@ -402,8 +464,10 @@ ${rows}
 - Napomena: ${forecastEngine.note} (Statistička prognoza je ODVOJENA od Swing Target 1 / Stop-Loss nivoa!)`;
   })();
 
+  const rvolAdjustedNote = ind.RVOL_intraday_adjusted === 1 ? ' (intraday normalizovan za protekli deo sesije)' : '';
+
   const systemMsg =
-    'Ti si iskusan institucionalni swing analitičar sa 20 godina iskustva koji piše izveštaj kolegi traderu. Piši isključivo na književnom srpskom jeziku (ekavica) koristeći standardnu berzansku terminologiju (akcije, podrška, otpor, ciljna cena, obim prometa; izbegavaj nepostojeće reči poput „delice“ ili „cilat“). Strogo razdvajaj ČINJENICE (izmereni indikatori, SEC EDGAR brojevi, tačni naslovi vesti sa datumom) od INTERPRETACIJE. NIKAD ne izmišljaj fundamentalne podatke (marže, P/E, forward procene, izjave) kojih nema u prosleđenim SEC ili news podacima, NIKAD ne mešaj $ i % jedinice, NIKAD ne piši da je Stop-Loss iznad nekog SMA ako je brojčano ispod njega, i nikad ne predstavljaj zatvorenu cenu od petka kao aktivnu sesiju ako je status sesije CLOSED. ZABRANJENO je izmišljati nekalibrisane procente verovatnoće za Swing Plan (za Swing Target 1/2 verovatnoća je „Nije procenjena“). Za statističku prognozu cene (3D/7D/14D) koristi ISKLJUČIVO prosleđene brojeve iz TypeScript Forecast Engine v1 (očekivana cena, 80% empirijski opseg P10–P90, izabrani model, istorijski MAPE i pokrivenost — ili INSUFFICIENT_HISTORY ako nema dovoljno podataka) i drži ih strogo odvojeno od Swing Target 1/2 nivoa. Pravila invalidacije moraju biti strogo jednosmerna (invalidacija LONG pozicije znači izlaz iz LONG-a, nikad otvaranje SHORT-a, i obrnuto).';
+    'Ti si iskusan institucionalni swing analitičar sa 20 godina iskustva koji piše izveštaj kolegi traderu. Piši isključivo na književnom srpskom jeziku (ekavica) koristeći standardnu berzansku terminologiju (akcije, podrška, otpor, ciljna cena, obim prometa; izbegavaj nepostojeće reči poput „delice“ ili „cilat“). Strogo razdvajaj ČINJENICE (izmereni indikatori, SEC EDGAR brojevi, tačni naslovi vesti sa datumom) od INTERPRETACIJE. NIKAD ne izmišljaj fundamentalne podatke (marže, P/E, forward procene, izjave) kojih nema u prosleđenim SEC ili news podacima, NIKAD ne mešaj $ i % jedinice, NIKAD ne piši da je Stop-Loss iznad nekog SMA ako je brojčano ispod njega, i nikad ne predstavljaj zatvorenu cenu od petka kao aktivnu sesiju ako je status sesije CLOSED. POŠTUJ TAČNE PRAGOVE OSCILATORA: RSI < 30 (oversold), Stoch < 20 (oversold), Williams %R < -80 (oversold) — vrednosti u neutralnom opsegu (RSI 30–70, Stoch 20–80, W%R -80 do -20) NIKAD ne nazivaj oversold/overbought! ZABRANJENO je izmišljati nekalibrisane procente verovatnoće za Swing Plan (za Swing Target 1/2 verovatnoća je „Nije procenjena“). Za statističku prognozu cene (3D/7D/14D) koristi ISKLJUČIVO prosleđene brojeve iz TypeScript Forecast Engine v1 (očekivana cena, 80% empirijski opseg P10–P90, izabrani model, istorijski MAPE i pokrivenost — ili INSUFFICIENT_HISTORY ako nema dovoljno podataka) i drži ih strogo odvojeno od Swing Target 1/2 nivoa. Pravila invalidacije moraju biti strogo jednosmerna (invalidacija LONG pozicije znači izlaz iz LONG-a, nikad otvaranje SHORT-a, i obrnuto).';
 
   const userMsg = `Napiši detaljan finansijski izveštaj za sledeći instrument:
 
@@ -418,27 +482,28 @@ ${dataQuality ? `**Validacija podataka (Data Quality Gate):** Status=${dataQuali
 - SMA_20 / SMA_50 / SMA_200: ${fmt(ind.SMA_20)} / ${fmt(ind.SMA_50)} / ${fmt(ind.SMA_200)}
 - Nagibi (Slopes) & Udaljenost: SMA_50 slope=${regime.sma50_slope_pct ?? ind.SMA_50_slope_pct ?? 'N/A'}% | SMA_200 slope=${regime.sma200_slope_pct ?? ind.SMA_200_slope_pct ?? 'N/A'}% | Dist od SMA_200=${regime.dist_sma200_pct ?? ind.Dist_SMA200_pct ?? 'N/A'}%
 - 52W High / Low: ${fmt(ind.High_52W)} / ${fmt(ind.Low_52W)} (pozicija u opsegu: ${ind.Pos_52W_pct ?? 'N/A'}%)
-- Dnevni promet: ${latestDollarVol ? formatCompactUsd(latestDollarVol) : 'N/A'} | RVOL (20D prosek): ${regime.rvol ?? 'N/A'}x | OBV (10D, ±12% prag): ${regime.obv_trend}
+- Dnevni promet: ${latestDollarVol ? formatCompactUsd(latestDollarVol) : 'N/A'} | RVOL (20D prosek${rvolAdjustedNote}): ${regime.rvol ?? 'N/A'}x | OBV (10D, ±12% prag): ${regime.obv_trend}
 - ATR_14: ${fmt(ind.ATR_14)} (${typeof ind.ATR_pct === 'number' ? ind.ATR_pct.toFixed(2) : 'N/A'}%) | RSI_14: ${rsiVal !== null ? `${rsiVal.toFixed(1)} (${rsiNote})` : 'N/A'} (5D promena RSI: ${regime.rsi_change_5d ?? ind.RSI_5d_change ?? 'N/A'})
 - MACD: ${fmt(ind.MACD)} | Signal: ${fmt(ind.MACD_signal)} | Histogram: ${fmt(ind.MACD_histogram)} (3D smer: ${regime.macd_hist_direction || 'UNKNOWN'})
 - Divergencija (RSI, 25D pivot): ${regime.divergence || 'NONE'} | Momentum potvrda: ${regime.momentum_confirmation || 'PARTIAL'}
 - Bollinger: Gornja ${fmt(ind.BB_upper)} | Srednja ${fmt(ind.BB_middle)} | Donja ${fmt(ind.BB_lower)}
-- Stochastic K/D: ${typeof ind.Stochastic_K === 'number' ? ind.Stochastic_K.toFixed(1) : 'N/A'} / ${typeof ind.Stochastic_D === 'number' ? ind.Stochastic_D.toFixed(1) : 'N/A'} | Williams %R: ${typeof ind.Williams_R === 'number' ? ind.Williams_R.toFixed(1) : 'N/A'}
+- Stochastic K/D: ${stochVal !== null ? stochVal.toFixed(1) : 'N/A'} / ${stochDVal !== null ? stochDVal.toFixed(1) : 'N/A'} (${stochZone}) | Williams %R: ${willVal !== null ? willVal.toFixed(1) : 'N/A'} (${willZone})
 ${relativeStrength ? `- Relativna snaga & Rizik vs ${relativeStrength.benchmark}: 5D spread=${relativeStrength.spread_5d ?? 'N/A'}%, 20D/30D=${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark_return_30d}% (spread ${relativeStrength.spread_pct >= 0 ? '+' : ''}${relativeStrength.spread_pct}% — ${relativeStrength.status}), 60D spread=${relativeStrength.spread_60d ?? 'N/A'}%, 1Y Beta=${relativeStrength.beta_1y ?? 'N/A'}, 1Y Realizovana Vol=${relativeStrength.realized_vol_1y_pct ?? 'N/A'}%, 1Y Max Drawdown=${relativeStrength.max_drawdown_1y_pct ?? 'N/A'}%` : ''}
 ${macroContext ? `- Makro kontekst (DXY & US 10Y Prinos — korelacija, ne direktna uzročnost): ${macroContext.summary}` : ''}
 ${l2Zones ? `- L2 Dubina: ${l2Zones.summary}` : ''}
-${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
+${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, OI=${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
 
 **Struktura tržišta & Referentni kvantitativni oslonci:**
 - Odluka modela (razdvojeno): Market Outlook=${String(quantAnchor.market_outlook || quantAnchor.stance || 'NEUTRAL')} | Trade Action=${String(quantAnchor.trade_action || quantAnchor.recommendation || 'HOLD')} | Setup Status=${String(quantAnchor.setup_status || 'CONDITIONAL')} | Rizik=${String(quantAnchor.risk_level || 'MEDIUM')}
-${marketStructure ? `- Struktura podrške/otpora (pivoti): Najbliža podrška=$${fmt(marketStructure.nearest_support)} (-${marketStructure.dist_to_support_pct}%, ${marketStructure.dist_to_support_atr}×ATR) | Najbliži otpor=$${fmt(marketStructure.nearest_resistance)} (+${marketStructure.dist_to_resistance_pct}%, ${marketStructure.dist_to_resistance_atr}×ATR) | Proboj potvrđen=${marketStructure.breakout_confirmed ? 'DA' : 'NE'}${marketStructure.entry_caution ? ` | ⚠️ ENTRY_CAUTION: ${marketStructure.entry_caution_reason}` : ''}` : `- 20D Podrška / Otpor: $${fmt(quantSetup.support_level)} / $${fmt(quantSetup.resistance_level)}`}
+${marketStructure ? `- Struktura podrške/otpora (pivoti): Najbliža podrška=$${fmt(marketStructure.nearest_support)} (-${marketStructure.dist_to_support_pct}%, ${marketStructure.dist_to_support_atr}×ATR) | Najbliži otpor (kratkoročni pivot)=$${fmt(marketStructure.nearest_resistance)} (+${marketStructure.dist_to_resistance_pct}%, ${marketStructure.dist_to_resistance_atr}×ATR)${majorResLine} | Proboj potvrđen=${marketStructure.breakout_confirmed ? 'DA' : 'NE'}${marketStructure.entry_caution ? ` | ⚠️ ENTRY_CAUTION: ${marketStructure.entry_caution_reason}` : ''}` : `- 20D Podrška / Otpor: $${fmt(quantSetup.support_level)} / $${fmt(quantSetup.resistance_level)}${majorResLine}`}
 - Indikativni Spot Setup (sa trenutne cene $${fmt(price)}): Stop-Loss (1.5×ATR)=$${fmt(quantSetup.stop_loss)} (${stopDistPct.toFixed(1)}% udaljeno) | Target 1 / Target 2: $${fmt(quantSetup.target_1)} / $${fmt(quantSetup.target_2)}${quantSetup.soft_invalidation ? ` | Meka invalidacija (MA/struktura): $${fmt(quantSetup.soft_invalidation)}` : ''}
 - Indikativni Bruto R:R sa trenutne cene: 1:${quantSetup.risk_reward} | Neto R:R (sa slippage-om): 1:${quantSetup.net_risk_reward ?? quantSetup.risk_reward} | R:R sa ivica referentne zone ulaza: 1:${quantSetup.rr_entry_low ?? quantSetup.risk_reward} (donja ivica $${fmt(quantSetup.entry_low)}) – 1:${quantSetup.rr_entry_high ?? quantSetup.risk_reward} (gornja ivica $${fmt(quantSetup.entry_high)})
 - Razdvojene strategije ulaza (NE mešaj njihove nivoe!):
 ${strategiesSummary}
 ${stopVsSmaLine ? `- ${stopVsSmaLine}` : ''}
 ${quantSetup.structural_blocker ? `- ⚠️ STRUKTURNA PREPREKA PRE TARGET 1: ${quantSetup.structural_blocker_label} ($${fmt(quantSetup.structural_blocker)}) leži između trenutne cene ($${fmt(price)}) i ATR Target 1 ($${fmt(quantSetup.target_1)}) — realni R:R do prvog zida je samo 1:${quantSetup.structural_rr} (tek proboj tog nivoa otvara Target 1 uz R:R 1:${quantSetup.risk_reward})!` : ''}
-- Pravilo veličine pozicije: Maksimalni rizik kapitala po trejdu ${riskCapPct.toFixed(1)}% (gubitak na Stop-Lossu) → uz udaljenost Stop-Lossa od ${stopDistPct.toFixed(1)}%, nominalna veličina pozicije iznosi ~${impliedPosSizePct.toFixed(1)}% kapitala.
+${targetAbove52Note}
+- Pravilo veličine pozicije: Maksimalni rizik kapitala po trejdu ${riskCapPct.toFixed(1)}% (gubitak na Stop-Lossu) → uz Spot Stop-Loss (${stopDistPct.toFixed(1)}%), nominalna veličina pozicije iznosi ~${impliedPosSizePct.toFixed(1)}% kapitala${recommendedCapNote}${pbSizing && boSizing ? ` | Strategija A (${pbSizing.stopDistancePct.toFixed(2)}% SL) → ${fmtPosCap(pbSizing.positionSizePct)} | Strategija B (${boSizing.stopDistancePct.toFixed(2)}% SL) → ${fmtPosCap(boSizing.positionSizePct)}` : ''}.
 - Horizont & Verovatnoća (Swing Plan): ${quantSetup.horizon || '3–14 trgovačkih dana'} | Verovatnoća swing cilja: NIJE PROCENJENA (konfluencija indikatora bez istorijske kalibracije ciljeva).
 
 ${forecastSectionText}
@@ -453,10 +518,10 @@ ${getAssetClassPromptGuidelines(resolvedAssetType, ticker, resolvedAssetId)}
 
 Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove; na kraju sekcija 1–3 dodaj po jednu zaključnu rečenicu u **bold** formatu BEZ ikakvog meta-naslova tipa "Boldovani rezime" ili "Rezime sekcije:"):
 0. **Izvršni rezime** (3–4 rečenice na vrhu — obavezno navedi tačno vreme/sesiju cene (${dataQuality?.as_of_label || today}, ${dataQuality?.session || 'REGULAR'}), Market Outlook + Trade Action + Setup Status, Indikativni Spot R:R i šta trader konkretno čeka)
-1. **Tehnička analiza i Režim trenda (200D)** — prikaži ključne vrednosti (uključujući ADX/±DI, nagibe SMA-50 i SMA-200, 5D RSI promenu, 3D MACD histogram i 25D pivot divergenciju) i protumači odnos (RSI 30–40 ne nazivaj oversold; za Stop-Loss koristi tačan odnos prema SMA_20/50/200).
-2. **Fundamentalni kontekst, Likvidnost i Benchmark** — za vesti jasno razdvoj **Činjenice** (izvor + starost + tip događaja) od **Interpretacije**; koristi isključivo SEC EDGAR brojeve (razdvoji TTM od poslednjeg kvartala i navedi formulu za FCF Yield ako postoji) i dostavljene naslove bez izmišljanja forward procena; makro pominji isključivo kao korelaciju; analiziraj 5D/20D(30D)/60D relativnu snagu, 1Y Betu, realizovanu volatilnost, Max Drawdown, 20D RVOL i OBV (10D, ±12%).
-3. **Swing Plan, Scenariji & Statistička prognoza (${quantSetup.horizon || '3–14 trgovačkih dana'})** — prikaži Target 1/2, Horizont i Verovatnoću swing cilja (**Nije procenjena**); jasno odvoj **Strategiju A (Pullback)** i **Strategiju B (Breakout)** sa njihovim nezavisnim zonama ulaza, Stop-Loss-om, Target-ima, R:R i jednosmernom invalidacijom (invalidacija LONG-a = izlaz, nikad otvaranje SHORT-a). Zatim u posebnom pododeljku/tabeli **Statistička prognoza (Forecast Engine v1)** prikaži tačne 3D / 7D / 14D projekcije iz Forecast Engine-a (očekivana cena, % promena, 80% empirijski opseg P10–P90, izabrani model, istorijska MAPE/MAE greška, pokrivenost 80% intervala i kalendar — ili **INSUFFICIENT_HISTORY** ako nema dovoljno istorije), uz naglasak da je to statistički opseg nezavisan od Swing Target nivoa.
-4. **Preporuka i nivo rizika** — Market Outlook (${String(quantAnchor.market_outlook || quantAnchor.stance)}), Trade Action (${String(quantAnchor.trade_action || quantAnchor.recommendation)}), Setup Status (${String(quantAnchor.setup_status || 'CONDITIONAL')}), nivo rizika (${String(quantAnchor.risk_level)}) i jasno razdvoj **maksimalni rizik kapitala (${riskCapPct.toFixed(1)}%)** od **nominalne veličine pozicije (~${impliedPosSizePct.toFixed(1)}% kapitala pri ${stopDistPct.toFixed(1)}% Stop-Lossu)** — bez mešanja $ i %.
+1. **Tehnička analiza i Režim trenda (200D)** — prikaži ključne vrednosti (uključujući ADX/±DI, nagibe SMA-50 i SMA-200, 5D RSI promenu, 3D MACD histogram i 25D pivot divergenciju) i protumači odnos (RSI 30–40, Stoch 20–80 i W%R -80..-20 NIKADA ne nazivaj oversold; za Stop-Loss koristi tačan odnos prema SMA_20/50/200; razdvoj najbliži kratkoročni pivot od glavne zone otpora na BB gornjoj / 52W vrhu).
+2. **Fundamentalni kontekst, Likvidnost i Benchmark** — za vesti jasno razdvoj **Činjenice** (izvor + starost + tip događaja) od **Interpretacije**; koristi isključivo SEC EDGAR brojeve (razdvoji TTM od poslednjeg kvartala, navedi formulu za FCF Yield, tumači P/S i EV/EBIT kroz EBIT maržu i CapEx, i uporedi neto dug sa Operating CF i FCF) i dostavljene naslove bez izmišljanja forward procena; jasno odvoj kratkoročni tehnički sentiment od dugoročnog fundamentalnog kvaliteta; makro pominji isključivo kao korelaciju; analiziraj 5D/20D(30D)/60D relativnu snagu, 1Y Betu, realizovanu volatilnost, Max Drawdown, 20D RVOL i OBV (10D, ±12%).
+3. **Swing Plan, Scenariji & Statistička prognoza (${quantSetup.horizon || '3–14 trgovačkih dana'})** — prikaži Target 1/2, Horizont i Verovatnoću swing cilja (**Nije procenjena**); jasno odvoj **Strategiju A (Pullback)** i **Strategiju B (Breakout)** sa njihovim nezavisnim zonama ulaza, Stop-Loss-om, zasebno izračunatom SL distancom % i veličinom pozicije %, Target-ima, R:R, napomenom za uslov RVOL ≥ 1.25x na dnevnom zatvaranju, i jednosmernom invalidacijom (invalidacija LONG-a = izlaz, nikad otvaranje SHORT-a). Ako Target 1 prelazi 52W maksimum, jasno istakni da traži proboj na novi godišnji rekord i objasni zašto se Spot i Breakout ciljevi razlikuju. Zatim u posebnom pododeljku/tabeli **Statistička prognoza (Forecast Engine v1)** prikaži tačne 3D / 7D / 14D projekcije iz Forecast Engine-a (očekivana cena, % promena, 80% empirijski opseg P10–P90, izabrani model, istorijska MAPE/MAE greška, pokrivenost 80% intervala i kalendar — ili **INSUFFICIENT_HISTORY** ako nema dovoljno istorije), uz naglasak da je to statistički opseg nezavisan od Swing Target nivoa.
+4. **Preporuka i nivo rizika** — Market Outlook (${String(quantAnchor.market_outlook || quantAnchor.stance)}), Trade Action (${String(quantAnchor.trade_action || quantAnchor.recommendation)}), Setup Status (${String(quantAnchor.setup_status || 'CONDITIONAL')}), nivo rizika (${String(quantAnchor.risk_level)}) i jasno navedi **maksimalni rizik kapitala (${riskCapPct.toFixed(1)}%)** te **zasebne veličine pozicija** za Spot (~${impliedPosSizePct.toFixed(1)}%${impliedPosSizePct > 25 ? ' → limit ≤20–25%' : ''})${pbSizing && boSizing ? `, Strategiju A (${fmtPosCap(pbSizing.positionSizePct)}) i Strategiju B (${fmtPosCap(boSizing.positionSizePct)})` : ''} — bez mešanja $ i %.
 5. **Konačni zaključak** (obavezno na kraju) — 3–4 rečenice koje povezuju sve sekcije u jedinstvenu priču.
 
 Stil: piši kao iskusan analitičar koji objašnjava kolegi traderu — ne samo brojke, već šta one znače u praksi i kako se uklapaju u širu sliku.

@@ -1963,6 +1963,13 @@ export function DetailsView({
                     </span>
                   </div>
 
+                  {forecastEngine.selected_model === 'RANDOM_WALK' && (
+                    <div className="px-3 py-2 rounded-lg bg-blue-500/5 border border-blue-400/20 text-[11px] text-slate-300 leading-relaxed">
+                      <strong className="text-blue-300">Zašto je očekivana cena ista za sva 3 perioda:</strong>{' '}
+                      Random Walk model je pobedio sa najmanjom istorijskom greškom — po njemu je trenutna cena najbolja centralna procena (0.00%) za 3D, 7D i 14D, dok se sa vremenom širi samo empirijski 80% opseg rizika.
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                     {forecastEngine.horizons.map((h) => {
                       const up = h.expected_change_pct >= 0;

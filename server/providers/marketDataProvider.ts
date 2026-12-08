@@ -1,5 +1,6 @@
 import { marketCache } from '../cacheManager.ts';
-import type { PriceHistoryPoint } from '../store.ts';
+import { sliceTrailingOneYear } from '../quant/calculator.ts';
+import { DailyHistoryService, type PriceHistoryPoint } from '../store.ts';
 import {
   formatChartDate,
   type DataQualityInfo,
@@ -15,6 +16,17 @@ export interface MarketMetaSnapshot {
   currency: string;
   source: string;
   adjustment: DataQualityInfo['adjustment'];
+}
+
+export interface SyncHistoryDeps {
+  fetchCrypto?: (assetId: string, days: number) => Promise<PriceHistoryPoint[]>;
+  fetchYahoo?: (
+    ticker: string,
+    days: number
+  ) => Promise<{ history: PriceHistoryPoint[]; meta: MarketMetaSnapshot | null }>;
+  nowMs?: () => number;
+  deltaTtlMs?: number;
+  deltaDays?: number;
 }
 
 export function inferUsMarketSession(nowMs = Date.now(), asOfTs = 0): DataQualityInfo['session'] {
@@ -316,7 +328,7 @@ export const CryptoDataProvider = {
     const mapped = BINANCE_COIN_MAP[assetId.toLowerCase()];
     const symbol = mapped ? mapped.symbol : `${assetId.toUpperCase()}USDT`;
     const interval = days <= 7 ? '4h' : '1d';
-    const limit = days <= 7 ? 42 : Math.min(Math.max(days, 255), 1000);
+    const limit = days <= 7 ? 42 : days <= 60 ? Math.max(days, 21) : Math.min(Math.max(days, 255), 1000);
 
     const klines = await CryptoDataProvider.fetchJson<Array<[number, string, string, string, string, string]>>(
       'https://api.binance.com/api/v3/klines',
@@ -605,7 +617,7 @@ export const MultiAssetDataProvider = {
               ? '6mo'
               : days >= 60
                 ? '3mo'
-                : days >= 30
+                : days >= 14
                   ? '1mo'
                   : '7d';
     const chart = await fetchYahooChart(ticker, range, '1d');
@@ -658,27 +670,139 @@ export const MultiAssetDataProvider = {
     return res.history;
   },
 
+  async syncDailyHistoryWithMeta(
+    assetId: string,
+    assetType = 'crypto',
+    days = 7,
+    force = false,
+    deps?: SyncHistoryDeps
+  ): Promise<{ history: PriceHistoryPoint[]; meta: MarketMetaSnapshot | null }> {
+    const resolved = MultiAssetDataProvider.resolveAsset(assetId, assetType);
+    const now = deps?.nowMs ? deps.nowMs() : Date.now();
+    const isCrypto = resolved.asset_type === 'crypto';
+
+    const fetchRaw = async (
+      reqDays: number
+    ): Promise<{ history: PriceHistoryPoint[]; meta: MarketMetaSnapshot | null }> => {
+      if (isCrypto) {
+        const history = deps?.fetchCrypto
+          ? await deps.fetchCrypto(resolved.asset_id, reqDays)
+          : await CryptoDataProvider.getPriceHistory(resolved.asset_id, reqDays);
+        const lastTs =
+          history.length > 0 && typeof history[history.length - 1].ts === 'number'
+            ? Number(history[history.length - 1].ts)
+            : now;
+        return {
+          history,
+          meta: {
+            as_of_ts: lastTs,
+            session: '24/7',
+            currency: 'USD',
+            source: 'Binance / CoinGecko',
+            adjustment: 'UNADJUSTED',
+          },
+        };
+      }
+      return deps?.fetchYahoo
+        ? deps.fetchYahoo(resolved.asset_id, reqDays)
+        : MultiAssetDataProvider._getYahooHistoryWithMeta(resolved.asset_id, reqDays);
+    };
+
+    // Bypass SQLite daily store for short intraday queries (e.g. 7D 4h crypto chart)
+    if (days <= 7) {
+      return fetchRaw(days);
+    }
+
+    const stored = DailyHistoryService.getBars(resolved.asset_id, resolved.asset_type);
+    const storedMeta = (stored.meta as MarketMetaSnapshot | null) ?? null;
+    const deltaTtlMs = force ? 0 : (deps?.deltaTtlMs ?? 3 * 60 * 1000);
+    const hasCoveredHistory = stored.bars.length >= 20 && stored.coveredDays >= days;
+
+    // Serve straight from SQLite if recently synced within delta TTL
+    if (!force && hasCoveredHistory && stored.lastSyncedTs > 0 && now - stored.lastSyncedTs <= deltaTtlMs) {
+      return {
+        history: stored.bars.slice(-days),
+        meta: storedMeta,
+      };
+    }
+
+    // Incremental delta sync when full baseline already exists in SQLite
+    if (hasCoveredHistory) {
+      const deltaDays = deps?.deltaDays ?? 30;
+      const deltaBundle = await fetchRaw(deltaDays).catch(() => ({ history: [] as PriceHistoryPoint[], meta: null }));
+
+      if (deltaBundle.history.length > 0) {
+        const splitOrAdjusted = DailyHistoryService.hasScaleMismatch(stored.bars, deltaBundle.history, 2.5);
+        if (splitOrAdjusted) {
+          const fullBundle = await fetchRaw(days).catch(() => ({ history: [] as PriceHistoryPoint[], meta: null }));
+          if (fullBundle.history.length > 0) {
+            DailyHistoryService.upsertBars(resolved.asset_id, resolved.asset_type, fullBundle.history, {
+              replaceAll: true,
+              coveredDays: days,
+              meta: fullBundle.meta as unknown as Record<string, unknown> | null,
+              nowMs: now,
+            });
+            const refreshed = DailyHistoryService.getBars(resolved.asset_id, resolved.asset_type, days);
+            return {
+              history: refreshed.bars,
+              meta: ((refreshed.meta as MarketMetaSnapshot | null) || fullBundle.meta) ?? null,
+            };
+          }
+        } else {
+          const mergedMeta = deltaBundle.meta || storedMeta;
+          DailyHistoryService.upsertBars(resolved.asset_id, resolved.asset_type, deltaBundle.history, {
+            replaceAll: false,
+            meta: mergedMeta as unknown as Record<string, unknown> | null,
+            nowMs: now,
+          });
+          const refreshed = DailyHistoryService.getBars(resolved.asset_id, resolved.asset_type, days);
+          return {
+            history: refreshed.bars,
+            meta: ((refreshed.meta as MarketMetaSnapshot | null) || mergedMeta) ?? null,
+          };
+        }
+      }
+
+      // Graceful fallback to existing SQLite bars if delta network fetch fails
+      return {
+        history: stored.bars.slice(-days),
+        meta: storedMeta,
+      };
+    }
+
+    // Cold start or deeper lookback expansion (e.g. Screener 260d -> Telemetry 750d)
+    const fullBundle = await fetchRaw(days).catch(() => ({ history: [] as PriceHistoryPoint[], meta: null }));
+    if (fullBundle.history.length > 0) {
+      DailyHistoryService.upsertBars(resolved.asset_id, resolved.asset_type, fullBundle.history, {
+        replaceAll: true,
+        coveredDays: days,
+        meta: fullBundle.meta as unknown as Record<string, unknown> | null,
+        nowMs: now,
+      });
+      const refreshed = DailyHistoryService.getBars(resolved.asset_id, resolved.asset_type, days);
+      return {
+        history: refreshed.bars,
+        meta: ((refreshed.meta as MarketMetaSnapshot | null) || fullBundle.meta) ?? null,
+      };
+    }
+
+    if (stored.bars.length > 0) {
+      return {
+        history: stored.bars.slice(-days),
+        meta: storedMeta,
+      };
+    }
+
+    return fullBundle;
+  },
+
   async getHistoryWithMeta(
     assetId: string,
     assetType = 'crypto',
-    days = 7
+    days = 7,
+    force = false
   ): Promise<{ history: PriceHistoryPoint[]; meta: MarketMetaSnapshot | null }> {
-    const resolved = MultiAssetDataProvider.resolveAsset(assetId, assetType);
-    if (resolved.asset_type === 'crypto') {
-      const history = await CryptoDataProvider.getPriceHistory(resolved.asset_id, days);
-      const lastTs = history.length > 0 && history[history.length - 1].ts ? Number(history[history.length - 1].ts) : Date.now();
-      return {
-        history,
-        meta: {
-          as_of_ts: lastTs,
-          session: '24/7',
-          currency: 'USD',
-          source: 'Binance / CoinGecko',
-          adjustment: 'UNADJUSTED',
-        },
-      };
-    }
-    return MultiAssetDataProvider._getYahooHistoryWithMeta(resolved.asset_id, days);
+    return MultiAssetDataProvider.syncDailyHistoryWithMeta(assetId, assetType, days, force);
   },
 
   async getRelativeStrength(
@@ -711,19 +835,20 @@ export const MultiAssetDataProvider = {
     const ret5 = calcRet(assetHistory, bars5);
     const ret60 = calcRet(assetHistory, bars60);
 
-    // 1Y Realized Volatility & Max Drawdown on assetHistory
+    // 1Y Realized Volatility & Max Drawdown strictly over trailing 1Y window (252 trading / 365 calendar days)
+    const oneYearAssetHist = sliceTrailingOneYear(assetHistory, normType);
     const dailyRetsAsset: number[] = [];
-    let peak = assetHistory[0].price || 0;
+    let peak = oneYearAssetHist[0]?.price || 0;
     let maxDd = 0;
-    for (let i = 0; i < assetHistory.length; i++) {
-      const px = assetHistory[i].price;
+    for (let i = 0; i < oneYearAssetHist.length; i++) {
+      const px = oneYearAssetHist[i].price;
       if (px > peak) peak = px;
       if (peak > 0) {
         const dd = ((px - peak) / peak) * 100;
         if (dd < maxDd) maxDd = dd;
       }
-      if (i > 0 && assetHistory[i - 1].price > 0 && px > 0) {
-        dailyRetsAsset.push((px - assetHistory[i - 1].price) / assetHistory[i - 1].price);
+      if (i > 0 && oneYearAssetHist[i - 1].price > 0 && px > 0) {
+        dailyRetsAsset.push((px - oneYearAssetHist[i - 1].price) / oneYearAssetHist[i - 1].price);
       }
     }
     const annualFactor = normType === 'crypto' ? 365 : 252;
@@ -735,12 +860,13 @@ export const MultiAssetDataProvider = {
       realizedVol1y = Number((Math.sqrt(variance * annualFactor) * 100).toFixed(1));
     }
 
-    const cacheKey = isNonBtcCrypto ? 'bench_hist_btc_v2' : 'bench_hist_sp500_v2';
+    const cacheKey = isNonBtcCrypto ? 'bench_hist_btc_v3' : 'bench_hist_sp500_v3';
     let benchHist = marketCache.get<PriceHistoryPoint[]>(cacheKey);
     if (!benchHist) {
-      benchHist = isNonBtcCrypto
-        ? await CryptoDataProvider.getPriceHistory('bitcoin', 260)
-        : await MultiAssetDataProvider._getYahooHistory('^GSPC', 260);
+      const benchBundle = isNonBtcCrypto
+        ? await MultiAssetDataProvider.getHistoryWithMeta('bitcoin', 'crypto', 365)
+        : await MultiAssetDataProvider.getHistoryWithMeta('^GSPC', 'index', 370);
+      benchHist = benchBundle.history;
       if (benchHist.length >= 15) {
         marketCache.set(cacheKey, benchHist, 3600);
       }
@@ -753,12 +879,13 @@ export const MultiAssetDataProvider = {
     const benchRet5 = calcRet(benchHist, bars5);
     const benchRet60 = calcRet(benchHist, bars60);
 
-    // 1Y Beta calculation on aligned tail returns
+    // 1Y Beta calculation on aligned trailing 1Y returns
     let beta1y: number | null = null;
-    const minLen = Math.min(assetHistory.length, benchHist.length);
+    const oneYearBenchHist = sliceTrailingOneYear(benchHist, isNonBtcCrypto ? 'crypto' : 'index');
+    const minLen = Math.min(oneYearAssetHist.length, oneYearBenchHist.length);
     if (minLen >= 30) {
-      const aSlice = assetHistory.slice(-minLen);
-      const bSlice = benchHist.slice(-minLen);
+      const aSlice = oneYearAssetHist.slice(-minLen);
+      const bSlice = oneYearBenchHist.slice(-minLen);
       const aRets: number[] = [];
       const bRets: number[] = [];
       for (let i = 1; i < minLen; i++) {
@@ -1081,12 +1208,9 @@ export const MultiAssetDataProvider = {
     return MultiAssetDataProvider._getYahooAssetDetails(resolved.asset_id, resolved.asset_type);
   },
 
-  async getPriceHistory(assetId: string, assetType = 'crypto', days = 7): Promise<PriceHistoryPoint[]> {
-    const resolved = MultiAssetDataProvider.resolveAsset(assetId, assetType);
-    if (resolved.asset_type === 'crypto') {
-      return CryptoDataProvider.getPriceHistory(resolved.asset_id, days);
-    }
-    return MultiAssetDataProvider._getYahooHistory(resolved.asset_id, days);
+  async getPriceHistory(assetId: string, assetType = 'crypto', days = 7, force = false): Promise<PriceHistoryPoint[]> {
+    const res = await MultiAssetDataProvider.getHistoryWithMeta(assetId, assetType, days, force);
+    return res.history;
   },
 
   async getDiscoveryAssets(

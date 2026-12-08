@@ -14,7 +14,13 @@ import {
   type SwingTradeSetup,
   type TrendRegime,
 } from '../types.ts';
-import { buildQuantitativeAnalysis, buildStablecoinMetrics } from './calculator.ts';
+import {
+  buildQuantitativeAnalysis,
+  buildStablecoinMetrics,
+  calcStrategyPositionSizing,
+  describeStochasticZone,
+  describeWilliamsRZone,
+} from './calculator.ts';
 
 function fmtSecCompact(v: number | null | undefined): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return 'N/A';
@@ -235,7 +241,10 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
 
   let structuralDetail = `**${trendRegime}**`;
   if (trendRegime === 'TRANSITION') {
-    structuralDetail = `**TRANSITION (Prelazna faza)** (cena je između SMA_50/SMA_200 ili nagib SMA_200 od ${sma200Slope ?? 'N/A'}% još ne potvrđuje pun trend)`;
+    structuralDetail =
+      sma200 !== null && price > sma200 && (sma200Slope === null || sma200Slope >= -0.25)
+        ? `**TRANSITION (Prelazna faza)** (dugoročno iznad SMA_200, ali kratkoročno bez jakog trenda / blago slabljenje uz ADX=${adx14 ?? 'N/A'}, +DI=${plusDi ?? 'N/A'} vs -DI=${minusDi ?? 'N/A'})`
+        : `**TRANSITION (Prelazna faza)** (cena je između SMA_50/SMA_200 ili nagib SMA_200 od ${sma200Slope ?? 'N/A'}% još ne potvrđuje pun trend)`;
   } else if (trendRegime === 'RANGE') {
     structuralDetail = `**RANGE (Bočno kretanje)** (ADX=${adx14 ?? 'N/A'} ukazuje na odsustvo snažnog usmerenog trenda)`;
   } else if (trendRegime === 'STRONG_UPTREND') {
@@ -388,14 +397,31 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
       );
     }
   }
+  const rvolAdjTag = ind.RVOL_intraday_adjusted === 1 ? ' (intraday normalizovan za protekli deo sesije)' : '';
   if (rvol !== null) {
     contextInsights.push(
-      `**Volumen & Tok:** RVOL=${rvol.toFixed(2)}x (20D prosek) uz 10D OBV=${obvTrend} (${rvol >= 1.25 ? 'natprosečna institucionalna participacija' : 'bez volumen ekstrema'}).`
+      `**Volumen & Tok:** RVOL=${rvol.toFixed(2)}x (20D prosek${rvolAdjTag}) uz 10D OBV=${obvTrend} (${rvol >= 1.25 ? 'natprosečna institucionalna participacija' : 'bez volumen ekstrema; uslov RVOL ≥ 1.25x za breakout važi na zatvaranju'}).`
     );
   }
   if (secFundamentals) {
+    const fcfBase = secFundamentals.ttm_free_cash_flow ?? secFundamentals.free_cash_flow;
+    const ocfBase = secFundamentals.operating_cash_flow;
+    const netDebtVal = secFundamentals.net_debt;
+    const totDebtVal = secFundamentals.total_debt;
+    const cashVal = secFundamentals.cash_and_equivalents;
+    let debtRemark = '';
+    if (typeof netDebtVal === 'number') {
+      const cashPct = typeof cashVal === 'number' && typeof totDebtVal === 'number' && totDebtVal > 0 ? Math.round((cashVal / totDebtVal) * 100) : null;
+      if (netDebtVal <= 0) {
+        debtRemark = ' (neto gotovinska pozicija — snažan i likvidan bilans)';
+      } else if (typeof fcfBase === 'number' && fcfBase > 0 && netDebtVal / fcfBase < 1.0) {
+        debtRemark = ` (nizak leveridž: ${(netDebtVal / fcfBase).toFixed(2)}× FCF-a${cashPct !== null ? `, gotovina pokriva ~${cashPct}% duga` : ''})`;
+      } else if (typeof ocfBase === 'number' && ocfBase > 0 && netDebtVal / ocfBase < 1.5) {
+        debtRemark = ` (zdrav bilans: ${(netDebtVal / ocfBase).toFixed(2)}× Operating CF-a < 1.5×${cashPct !== null ? `, gotovina pokriva ~${cashPct}% duga` : ''})`;
+      }
+    }
     contextInsights.push(
-      `**Činjenica (SEC EDGAR ${secFundamentals.latest_form || ''} od ${secFundamentals.as_of_filing_date || 'N/A'}):** Prihod ${fmtSecCompact(secFundamentals.revenue)}, EBIT ${fmtSecCompact(secFundamentals.operating_income)} (marža ${secFundamentals.operating_margin_pct ?? 'N/A'}%), FCF ${fmtSecCompact(secFundamentals.free_cash_flow)}, Neto dug ${fmtSecCompact(secFundamentals.net_debt)}.`
+      `**Činjenica (SEC EDGAR ${secFundamentals.latest_form || ''} od ${secFundamentals.as_of_filing_date || 'N/A'}):** Prihod ${fmtSecCompact(secFundamentals.revenue)}, EBIT ${fmtSecCompact(secFundamentals.operating_income)} (marža ${secFundamentals.operating_margin_pct ?? 'N/A'}%), Operating CF ${fmtSecCompact(ocfBase)}, CapEx ${fmtSecCompact(secFundamentals.capex)}, FCF ${fmtSecCompact(fcfBase)}, Neto dug ${fmtSecCompact(netDebtVal)}${debtRemark}.`
     );
   }
   if (macroContext) {
@@ -408,7 +434,7 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   const liquidityLine =
     assetType === 'crypto'
       ? `- **Dubina tržišta / L2:** ${l2Summary}`
-      : `- **Likvidnost & 52W pozicija:** ${latestDollarVol ? `Dnevni promet ~${formatCompactUsd(latestDollarVol)} (RVOL ${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'})` : `RVOL ${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'}`}${pos52 !== null ? ` · Cena je na **${pos52}%** 52W opsega (${fmtDollar(low52)} – ${fmtDollar(high52)})` : ''}`;
+      : `- **Likvidnost & 52W pozicija:** ${latestDollarVol ? `Dnevni promet ~${formatCompactUsd(latestDollarVol)} (RVOL ${rvol !== null ? `${rvol.toFixed(2)}x${rvolAdjTag}` : 'N/A'})` : `RVOL ${rvol !== null ? `${rvol.toFixed(2)}x${rvolAdjTag}` : 'N/A'}`}${pos52 !== null ? ` · Cena je na **${pos52}%** 52W opsega (${fmtDollar(low52)} – ${fmtDollar(high52)})` : ''}`;
 
   const rsLine = relativeStrength
     ? `- **Relativna snaga vs ${relativeStrength.benchmark}:** 5D spread ${relativeStrength.spread_5d ?? 'N/A'}% · 20D/30D ${ticker} ${relativeStrength.asset_return_30d >= 0 ? '+' : ''}${relativeStrength.asset_return_30d}% vs ${relativeStrength.benchmark_return_30d >= 0 ? '+' : ''}${relativeStrength.benchmark_return_30d}% (spread ${relativeStrength.spread_pct >= 0 ? '+' : ''}${relativeStrength.spread_pct}% — ${relativeStrength.status}) · 60D spread ${relativeStrength.spread_60d ?? 'N/A'}%${typeof relativeStrength.beta_1y === 'number' ? ` · 1Y Beta ${relativeStrength.beta_1y} · Vol ${relativeStrength.realized_vol_1y_pct ?? 'N/A'}% · MaxDD ${relativeStrength.max_drawdown_1y_pct ?? 'N/A'}%` : ''}`
@@ -486,7 +512,11 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   const stopDistPctAbs = Math.max(0.1, Math.abs(slPct));
   const suggestedRiskCap = atrPct !== null && atrPct >= 6 ? 0.5 : riskLevel === 'HIGH' ? 0.5 : 1.0;
   const impliedExposurePct = Number(((suggestedRiskCap / stopDistPctAbs) * 100).toFixed(1));
-  const sizingRule = `Ograničiti maksimalni rizik po trejdu na **${suggestedRiskCap}% kapitala** do Stop-Loss-a (${fmtDollar(setup.stop_loss)}, udaljen ${stopDistPctAbs.toFixed(1)}%), što odgovara nominalnoj veličini pozicije od **~${impliedExposurePct}% kapitala**.`;
+  const pbSizing = pb ? calcStrategyPositionSizing(pb.entry_low, pb.entry_high, pb.stop_loss, suggestedRiskCap) : null;
+  const boSizing = bo ? calcStrategyPositionSizing(bo.entry_low, bo.entry_high, bo.stop_loss, suggestedRiskCap) : null;
+  const fmtPosCap = (pct: number) =>
+    pct > 25 ? `~${pct}% (limit ≤20–25% portfolija)` : `~${pct}% kapitala`;
+  const sizingRule = `Ograničiti maksimalni rizik po trejdu na **${suggestedRiskCap}% kapitala**: Spot (${stopDistPctAbs.toFixed(1)}% SL do ${fmtDollar(setup.stop_loss)}) → **${fmtPosCap(impliedExposurePct)}**${pbSizing && boSizing ? ` | Strategija A (${pbSizing.stopDistancePct.toFixed(2)}% SL) → **${fmtPosCap(pbSizing.positionSizePct)}** | Strategija B (${boSizing.stopDistancePct.toFixed(2)}% SL) → **${fmtPosCap(boSizing.positionSizePct)}**` : ''}.`;
 
   const cleanPoly = String(poly || '').trim();
   const polyLine =
@@ -509,8 +539,8 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
           ? `Preporučeno je strpljivo čekanje (**${tradeAction}**) — ili kroz Pullback strategiju (${fmtDollar(pb.entry_low)}–${fmtDollar(pb.entry_high)}, R:R 1:${pb.risk_reward}) ili tek nakon potvrđenog proboja iznad ${fmtDollar(setup.resistance_level)} (Breakout R:R 1:${bo.risk_reward}).`
           : `Preporučeno je strpljivo čekanje (**${tradeAction}**) do jasnijeg R:R odnosa.`;
 
-  const strategiesBlock = pb && bo
-    ? `- **${pb.label} (${pb.status}):** Zona ulaza ${fmtDollar(pb.entry_low)} – ${fmtDollar(pb.entry_high)} | Stop-Loss ${fmtDollar(pb.stop_loss)} | Target 1/2: ${fmtDollar(pb.target_1)} / ${fmtDollar(pb.target_2)} | Bruto R:R **1:${pb.risk_reward}** (neto 1:${pb.net_risk_reward})\n  - *Uslov:* ${pb.condition}\n  - *Invalidacija:* ${pb.invalidation}\n- **${bo.label} (${bo.status}):** Zona ulaza ${fmtDollar(bo.entry_low)} – ${fmtDollar(bo.entry_high)} | Stop-Loss ${fmtDollar(bo.stop_loss)} | Target 1/2: ${fmtDollar(bo.target_1)} / ${fmtDollar(bo.target_2)} | Bruto R:R **1:${bo.risk_reward}** (neto 1:${bo.net_risk_reward})\n  - *Uslov:* ${bo.condition}\n  - *Invalidacija:* ${bo.invalidation}`
+  const strategiesBlock = pb && bo && pbSizing && boSizing
+    ? `- **${pb.label} (${pb.status}):** Zona ulaza ${fmtDollar(pb.entry_low)} – ${fmtDollar(pb.entry_high)} | Stop-Loss ${fmtDollar(pb.stop_loss)} (SL distanca ${pbSizing.stopDistancePct.toFixed(2)}% → Pozicija ${fmtPosCap(pbSizing.positionSizePct)}) | Target 1/2: ${fmtDollar(pb.target_1)} / ${fmtDollar(pb.target_2)} | Bruto R:R **1:${pb.risk_reward}** (neto 1:${pb.net_risk_reward})\n  - *Uslov:* ${pb.condition}\n  - *Invalidacija:* ${pb.invalidation}\n- **${bo.label} (${bo.status}):** Zona ulaza ${fmtDollar(bo.entry_low)} – ${fmtDollar(bo.entry_high)} | Stop-Loss ${fmtDollar(bo.stop_loss)} (SL distanca ${boSizing.stopDistancePct.toFixed(2)}% → Pozicija ${fmtPosCap(boSizing.positionSizePct)}) | Target 1/2: ${fmtDollar(bo.target_1)} / ${fmtDollar(bo.target_2)} | Bruto R:R **1:${bo.risk_reward}** (neto 1:${bo.net_risk_reward})\n  - *Uslov:* ${bo.condition}\n  - *Invalidacija:* ${bo.invalidation}`
     : '';
 
   const forecastBlock = (() => {
@@ -547,11 +577,11 @@ ${dataHeaderLine} | **Trenutna/Referentna cena:** ${fmtDollar(price)} (${change 
 - **ADX (14) & Smer:** ADX=${adx14 ?? 'N/A'} | +DI=${plusDi ?? 'N/A'} / -DI=${minusDi ?? 'N/A'}
 - **SMA_20 / SMA_50 / SMA_200:** ${fmtDollar(ind.SMA_20)} / ${fmtDollar(ind.SMA_50)} (nagib ${sma50Slope ?? 'N/A'}%) / ${fmtDollar(ind.SMA_200)} (nagib ${sma200Slope ?? 'N/A'}%)
 - **52W Opseg (High / Low):** ${fmtDollar(high52)} / ${fmtDollar(low52)}${pos52 !== null ? ` (trenutno na ${pos52}% opsega)` : ''}
-- **Volumen & Tok:** RVOL (20D)=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} | OBV (10D, ±12% prag)=${obvTrend}
+- **Volumen & Tok:** RVOL (20D${rvolAdjTag})=${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'} | OBV (10D, ±12% prag)=${obvTrend}
 - **ATR (14):** ${fmtDollar(ind.ATR_14)} (${fmtOsc(atrPct, 2)}%) | **RSI_14:** ${fmtOsc(ind.RSI_14)} (${rsiLabel}${rsiChange5d !== null ? `, 5DΔ ${rsiChange5d >= 0 ? '+' : ''}${rsiChange5d}` : ''})
 - **MACD:** ${fmtPrice(ind.MACD)} | **Signal:** ${fmtPrice(ind.MACD_signal)} | **Histogram:** ${fmtPrice(ind.MACD_histogram)} (3D: ${macdHistDir})
 - **Bollinger Bands:** Gornja ${fmtDollar(bbUp)} | Srednja ${fmtDollar(bbMid)} | Donja ${fmtDollar(bbLow)}
-- **Stochastic K/D:** ${fmtOsc(ind.Stochastic_K)} / ${fmtOsc(ind.Stochastic_D)} | **Williams %R:** ${fmtOsc(ind.Williams_R)} | **Divergencija (25D pivot):** ${divergence}
+- **Stochastic K/D:** ${fmtOsc(ind.Stochastic_K)} / ${fmtOsc(ind.Stochastic_D)} (${describeStochasticZone(stochK)}) | **Williams %R:** ${fmtOsc(ind.Williams_R)} (${describeWilliamsRZone(willR)}) | **Divergencija (25D pivot):** ${divergence}
 - **Poslednjih 10 perioda:** ${seriesFormatted}
 
 **Šta govore indikatori (Tumačenje):**
@@ -576,9 +606,9 @@ ${headsBlock}
 ## 3. Swing Plan & Scenariji (${setup.horizon})
 - **Tip postavke:** ${setupType} (Kvalitet: **${setup.setup_quality || 'N/A'}**)
 - **Horizont & Verovatnoća:** ${setup.horizon} | Verovatnoća: **Nije procenjena** *(model koristi konfluenciju indikatora bez istorijske kalibracije)*
-- **Strukturna Podrška / Otpor:** ${fmtDollar(setup.support_level)} (${setup.dist_to_support_atr ?? 'N/A'}×ATR ispod) / ${fmtDollar(setup.resistance_level)} (${setup.dist_to_resistance_atr ?? 'N/A'}×ATR iznad)${setup.breakout_confirmed ? ' · ✅ Proboj potvrđen' : ''}
+- **Strukturna Podrška / Otpor:** ${fmtDollar(setup.support_level)} (${setup.dist_to_support_atr ?? 'N/A'}×ATR ispod) / Najbliži pivot ${fmtDollar(setup.resistance_level)} (${setup.dist_to_resistance_atr ?? 'N/A'}×ATR iznad)${bbUp !== null || high52 !== null ? ` · Glavna zona otpora: ${[bbUp !== null ? `BB ${fmtDollar(bbUp)}` : '', high52 !== null ? `52W vrh ${fmtDollar(high52)}` : ''].filter(Boolean).join(' / ')}` : ''}${setup.breakout_confirmed ? ' · ✅ Proboj potvrđen' : ''}
 - **Indikativni Spot Setup (${fmtDollar(price)}):** Stop-Loss ${fmtDollar(setup.stop_loss)} (${slPct.toFixed(2)}%) · Target 1 / Target 2: **${fmtDollar(setup.target_1)}** (${t1Pct >= 0 ? '+' : ''}${t1Pct.toFixed(2)}%) / **${fmtDollar(setup.target_2)}** · **Indikativni Bruto R:R: 1:${setup.risk_reward}** (Neto: 1:${setup.net_risk_reward ?? setup.risk_reward})
-${strategiesBlock ? `${strategiesBlock}\n` : ''}${rrQualityNote ? `- **Ocena R:R kvaliteta & Upozorenje:** ${rrQualityNote}\n` : ''}${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}- **Okidač za ulaz:** ${triggerRule}
+${strategiesBlock ? `${strategiesBlock}\n` : ''}${rrQualityNote ? `- **Ocena R:R kvaliteta & Upozorenje:** ${rrQualityNote}\n` : ''}${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}${high52 !== null && (setup.target_1 > high52 || (bo && bo.target_1 > high52)) ? `- **Napomena o novom rekordu:** Target 1 nivoi iznad ${fmtDollar(high52)} zahtevaju potvrđen proboj 52W maksimuma (Spot ciljevi polaze od trenutne cene, a Breakout ciljevi od zone proboja).\n` : ''}- **Okidač za ulaz:** ${triggerRule} (Breakout uslov RVOL ≥ 1.25x odnosi se na dnevno zatvaranje)
 - **Alternativni scenario:** ${altScenario}
 - **Invalidacija:** ${invalidationRule}${forecastBlock}
 
