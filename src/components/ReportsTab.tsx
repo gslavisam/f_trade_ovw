@@ -45,7 +45,7 @@ export function ReportsTab({ dashboardContext }: ReportsTabProps) {
         setReports(clean);
         saveLocalReports(clean);
       } else {
-        setError('Greška pri učitavanju izveštaja.');
+        setError(`Greška pri učitavanju izveštaja (HTTP ${res.status}).`);
       }
     } catch (err) {
       setError(`Greška: ${err instanceof Error ? err.message : String(err)}`);
