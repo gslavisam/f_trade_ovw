@@ -53,6 +53,8 @@ export function buildTradingViewUrl(
   return `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}`;
 }
 
+export const RTH_ANALYZER_URL = 'https://rth-analyzer.vercel.app/';
+
 export function getNewsImpactTag(item: {
   sentiment?: string;
   event_type?: string;

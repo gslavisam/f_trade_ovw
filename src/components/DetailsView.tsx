@@ -32,7 +32,7 @@ import {
   saveCachedChartHistory,
   upsertLocalTracked,
 } from '../utils/localPersistence.ts';
-import { buildTradingViewUrl, getNewsImpactTag } from '../utils/tradingView.ts';
+import { buildTradingViewUrl, getNewsImpactTag, RTH_ANALYZER_URL } from '../utils/tradingView.ts';
 
 interface DetailsViewProps {
   asset: MarketAsset;
@@ -684,6 +684,17 @@ export function DetailsView({
           >
             <ExternalLink className="w-3.5 h-3.5 text-blue-400" />
             <span>TradingView</span>
+          </a>
+
+          <a
+            href={RTH_ANALYZER_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Otvori RTH Analyzer (Market Profile / VAH / VAL / POC) u novom tabu"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
+            <span>RTH Analyzer</span>
           </a>
 
           <button
