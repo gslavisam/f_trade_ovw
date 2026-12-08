@@ -16,7 +16,7 @@ Vraća operativni status API-ja i informacije o aktivnom SQLite skladištu (`per
   "service": "Crypto-Pulse API",
   "storage": {
     "engine": "sqlite",
-    "path": "/app/applet/data/market_pulse.db",
+    "path": "data/market_pulse.db",
     "persistent": true
   }
 }
@@ -33,7 +33,7 @@ Vraća 4 globalne KPI kartice prilagođene klasi imovine (`crypto | stock | inde
 Vraća rangiranu listu top instrumenata za zadatu klasu (`crypto` sa CoinGecko/Binance, ostale klase sa Yahoo Finance), objedinjenu sa korisnički dodatim instrumentima iz `watchlist_instruments` (`is_custom: true`). Keširano 60s.
 
 ### `GET /api/market/screener?asset_type=crypto&limit=10&force=1`
-Deterministički **Swing Screener** endpoint (bez LLM poziva i bez trošenja AI tokena). Za celu listu instrumenata računa 200D `trend_regime`, `RSI(14)`, `rsi_caution` (`OVERSOLD_SELL` / `OVERBOUGHT_BUY`), `RVOL`, `OBV`, `ATR%`, `recommendation` (`BUY/SELL/HOLD`), `risk_reward` (spot), `best_rr` (najbolja ivica ulazne zone), `rr_meets_2` (`>= 1:2.0`), `dist_to_entry_pct`, `target_pct`, `in_entry_zone`, `target_2`, `model_confidence` i `earnings_alert`, koristeći živi makro kontekst za `index`/`commodity`. Keširano 180s (parametar `force=1` zaobilazi keš).
+Deterministički **Swing Screener** endpoint (bez LLM poziva i bez trošenja AI tokena). Za celu listu instrumenata računa 200D `trend_regime` (`STRONG_UPTREND`, `UPTREND`, `TRANSITION`, `RANGE`, `DOWNTREND`, `STRONG_DOWNTREND`, `STABLECOIN`), `adx14`, `data_quality_status`, `market_outlook` (`BULLISH | NEUTRAL | BEARISH`), `trade_action` (`BUY | WAIT | HOLD | REDUCE | SELL`), `setup_status` (`CONFIRMED | CONDITIONAL | INVALIDATED | INSUFFICIENT_DATA`), `setup_quality`, `entry_caution`, `RSI(14)`, `rsi_caution` (`OVERSOLD_SELL` / `OVERBOUGHT_BUY`), `RVOL`, `OBV`, `ATR%`, `recommendation`, `risk_reward` (strukturni spot), `net_risk_reward`, `best_rr` (najbolja ivica ulazne zone), `rr_meets_2` (`>= 1:2.0`), `dist_to_entry_pct`, `target_pct`, `in_entry_zone`, `target_2`, `is_stablecoin`, `stablecoin_metrics` i `earnings_alert`, koristeći živi makro kontekst za `index`/`commodity`/`stock`. Keširano 180s (parametar `force=1` zaobilazi keš).
 
 ### `GET /api/market/discover?asset_type=crypto&mode=trending`
 Otkrivanje tržišnih prilika za `InstrumentPickerModal`. Podržani režimi (`mode`): `trending`, `most_traded` i `movers`. Keširano 120s.
@@ -57,17 +57,17 @@ Objedinjena pretraga instrumenata preko predefinisanih alijasa, Yahoo Finance pr
 Detalji pojedinačnog instrumenta (trenutna cena, 24h promena, volumen, market cap, ikona).
 
 ### `GET /api/asset/:assetId/history?days=30&asset_type=crypto&force=1`
-Vraća niz OHLCV tačaka (`date`, `price`, `open`, `high`, `low`, `volume`). Podržava bilo koji opseg (`7`, `30`, `90`, `200`). Keširano 12h u `PriceHistoryCacheService` (`force=1` zaobilazi keš).
+Vraća niz OHLCV tačaka (`date`, `ts`, `price`, `open`, `high`, `low`, `volume`) iz SQLite `daily_price_bars` uz automatski delta sync. Podržava bilo koji opseg (`7`, `30`, `90`, `200`, `750`). Keširano 12h u `PriceHistoryCacheService` + 3m delta TTL (`force=1` zaobilazi keš).
 
 ### `GET /api/asset/:assetId/telemetry?asset_type=crypto&name=Solana&ticker=SOL&force=1`
-Centralna telemetrijska ruta za `DetailsView` i `ExplorePanel`. Paralelno prikuplja 200D istoriju, indikatore, `trade_setup`, `trend_regime`, `rvol`, `obv_trend`, `l2_zones`, `futures`, `relative_strength`, `macro_context` (`DXY` & `US 10Y` za `index`/`commodity`), deduplirane vesti sa `age_label`, `earnings_alert` i Polymarket opklade. Keširano 300s (`force=1` osvežava sve žive izvore).
+Centralna telemetrijska ruta za `DetailsView` i `ExplorePanel`. Paralelno prikuplja do 750D istoriju, indikatore (`ADX`, nagibi `SMA-50/200`, intraday RVOL, 25D divergencija), `data_quality`, `market_structure`, `trade_setup` (uključujući `pullback_strategy` / `breakout_strategy`), `sec_fundamentals` (za akcije: TTM, poslednji kvartal, `one_time_gain_anomaly`, `filing_date_check`), `tradingview_consensus`, `forecast_engine` (3D/7D/14D), `signal_explanation`, `l2_zones`, `futures`, `relative_strength`, `macro_context` (`DXY` & `US 10Y`), klasifikovane vesti sa `age_label` i `event_type`, `earnings_alert` i Polymarket opklade. Keširano 300s (`force=1` osvežava sve žive izvore).
 
 ---
 
 ## 3. AI Analiza & Kontekstualni Chat
 
 ### `POST /api/ai/analysis`
-Izvršava swing sintezu (LLM sa smernicama po klasi imovine ili kvantitativni fallback), povezuje 200D indikatore, `trade_setup` (uključujući `rr_entry_low`, `rr_entry_high` i `soft_invalidation`), `l2_zones`, `futures`, `relative_strength` i usklađenu 7D prognozu. Keširano 420s po bucket-u cene (opciono `force: true` zaobilazi keš cene, vesti, L2/Futures, makro i LLM odgovora).
+Izvršava swing sintezu (LLM JSON sinteza + zaključana deterministička odluka i strukturni nivoi iz `buildQuantitativeAnalysis`), povezuje 200D+ indikatore, `data_quality`, `market_structure`, `trade_setup` (`rr_entry_low`, `rr_entry_high`, `net_risk_reward`, `soft_invalidation`, `pullback_strategy`, `breakout_strategy`), `sec_fundamentals`, `tradingview_consensus`, `l2_zones`, `futures`, `relative_strength`, `signal_explanation` i usklađenu 7D prognozu. Keširano 420s po bucket-u cene (opciono `force: true` zaobilazi keš cene, vesti, SEC/TV, L2/Futures, makro i LLM odgovora).
 
 **Request Body:**
 ```json
@@ -77,23 +77,31 @@ Izvršava swing sintezu (LLM sa smernicama po klasi imovine ili kvantitativni fa
   "asset_type": "stock",
   "current_price": 145.20,
   "change_24h": 1.85,
-  "history": []
+  "history": [],
+  "force": false
 }
 ```
 
 **Ključna polja odgovora:**
 ```json
 {
-  "news_sentiment": { "score": "POSITIVE", "headline": "..." },
+  "news_sentiment": { "score": "BULLISH", "headline": "..." },
   "stance": "BULLISH",
-  "summary": "...",
-  "catalysts": ["..."],
+  "market_outlook": "BULLISH",
+  "trade_action": "BUY",
+  "setup_status": "CONFIRMED",
+  "setup_quality": "ACCEPTABLE_RR",
   "recommendation": "BUY",
   "risk_level": "MEDIUM",
   "trend_regime": "UPTREND",
   "rvol": 1.42,
   "obv_trend": "AKUMULACIJA",
   "earnings_alert": false,
+  "horizon_label": "3–14 trgovačkih dana",
+  "probability_status": "NOT_ESTIMATED",
+  "data_quality": { "status": "VERIFIED", "bars_count": 260, "session": "REGULAR" },
+  "market_structure": { "nearest_support": 137.40, "nearest_resistance": 162.80, "entry_caution": false },
+  "signal_explanation": { "why_signal": "...", "what_changes": "...", "main_risk": "..." },
   "relative_strength": {
     "benchmark": "S&P 500",
     "asset_return_30d": 12.4,
@@ -109,27 +117,30 @@ Izvršava swing sintezu (LLM sa smernicama po klasi imovine ili kvantitativni fa
   },
   "trade_setup": {
     "direction": "LONG",
-    "horizon": "3–14 dana",
+    "horizon": "3–14 trgovačkih dana",
     "entry_ref": 145.20,
     "entry_low": 143.60,
     "entry_high": 145.90,
-    "stop_loss": 138.10,
-    "target_1": 156.50,
-    "target_2": 163.10,
-    "risk_reward": 1.59,
-    "rr_entry_low": 2.35,
-    "rr_entry_high": 1.36,
+    "stop_loss": 136.10,
+    "target_1": 162.80,
+    "target_2": 174.20,
+    "risk_reward": 1.93,
+    "net_risk_reward": 1.89,
+    "rr_entry_low": 2.56,
+    "rr_entry_high": 1.72,
     "soft_invalidation": 142.10,
     "atr14": 4.71,
     "atr_pct": 3.24,
     "support_level": 137.40,
-    "resistance_level": 157.90
+    "resistance_level": 162.80,
+    "pullback_strategy": { "name": "PULLBACK", "status": "CONDITIONAL", "risk_reward": 2.45 },
+    "breakout_strategy": { "name": "BREAKOUT", "status": "CONDITIONAL", "risk_reward": 2.10 }
   }
 }
 ```
 
 ### `POST /api/chat`
-Kontekstualni AI kopilot za panel **Istražite**.
+Kontekstualni AI kopilot za panel **Istražite** (automatski obogaćen telemetrijom uključujući `SEC EDGAR`, `SMA`, `ADX`, `L2`, `Futures`, vesti i Polymarket).
 
 **Request Body:**
 ```json
@@ -194,7 +205,7 @@ Briše praćenu poziciju iz SQLite baze.
 ## 5. Finansijski Izveštaji (`analysis_reports` u SQLite)
 
 ### `POST /api/analysis/run`
-Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L2/Futures, vesti, Polymarket, dinamičke smernice po klasi imovine, LLM sa auto-nastavkom i `isCompleteReport` validacijom ili kvantitativni fallback) i opcionalno čuva izveštaj u bazu (`save: true`). Keširano 15 min po tikeru (opciono `force: true` zaobilazi keš i vuče sveže podatke).
+Pokreće puni `FinancialAgentService` pipeline (**Opcija 1**): prikuplja sve žive izvore (200D+ indikatore, strukturni `R:R`, `SEC EDGAR` TTM & anomalije, `TradingView Konsenzus`, `Forecast Engine v1` 3D/7D/14D, vesti, Polymarket), opciono poziva uski AI JSON za narativno obogaćenje vesti/anomalija uz sanitizaciju ekavice/datuma, sklapa kompletan `0–5` izveštaj preko `buildQuantitativeReport` i po potrebi čuva u bazu (`save: true`). Keširano 15 min po tikeru (`force: true` zaobilazi keš i vuče sveže podatke).
 
 **Request Body:**
 ```json
@@ -206,6 +217,20 @@ Pokreće puni `FinancialAgentService` pipeline (200D indikatori, RVOL/OBV, RS, L
   "force": false
 }
 ```
+
+**Odgovor:**
+```json
+{
+  "instrument_name": "Gold Futures",
+  "asset_type": "commodity",
+  "ticker": "GC=F",
+  "current_price": 2685.40,
+  "report": "# Finansijski Izveštaj: Gold Futures (GC=F) ...",
+  "ai_provider": "quantitative-engine + ai-json",
+  "saved_report": { "id": 12, "created_at": "2026-12-08 22:00:00" }
+}
+```
+*(Ako nijedan AI ključ nije podešen ili JSON poziv ne uspe, `ai_provider` je `"quantitative-engine"` i izveštaj se isporučuje kompletan bez gubitka funkcionalnosti.)*
 
 ### `GET /api/analysis`
 Lista svih sačuvanih izveštaja (sa `preview` odsečkom od 200 karaktera).

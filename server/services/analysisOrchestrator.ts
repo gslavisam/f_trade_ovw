@@ -1,12 +1,11 @@
 import {
   callChatCompletion,
   callJsonCompletion,
-  callReportWithContinuations,
   getProviderCandidates,
 } from '../ai/llmRouter.ts';
 import {
-  buildFinancialReportPrompts,
   buildMarketAnalysisMessages,
+  buildReportNarrativeEnrichmentMessages,
 } from '../ai/promptBuilder.ts';
 import {
   CryptoDataProvider,
@@ -34,7 +33,7 @@ import {
 } from '../quant/calculator.ts';
 import { marketCache } from '../cacheManager.ts';
 import { runForecastEngine } from '../quant/forecastEngine.ts';
-import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
+import { buildQuantitativeReport, sanitizeNarrativeEnrichment } from '../quant/reportBuilder.ts';
 import {
   AssetIndicatorCacheService,
   type PriceHistoryPoint,
@@ -45,6 +44,7 @@ import {
   type MacroContextInfo,
   type MarketAssetItem,
   type MarketOutlook,
+  type ReportNarrativeEnrichment,
   type RssHeadlineItem,
   type ScreenerItem,
   type SetupStatus,
@@ -947,7 +947,6 @@ export const FinancialAgentService = {
       secFundamentals: secFund,
     });
     const quantSetup = quantAnchor.trade_setup as SwingTradeSetup;
-    const quantForecast = quantAnchor.forecast as { expected: number; bull: number; bear: number; confidence: number };
     const stableMetrics = (quantAnchor.stablecoin_metrics as ReturnType<typeof buildStablecoinMetrics> | null) ?? null;
     const forecastEngine = runForecastEngine({
       history: marketData.history || [],
@@ -955,7 +954,6 @@ export const FinancialAgentService = {
       currentPrice: price,
       isStablecoin: isStable,
     });
-    const latestDollarVol = typeof ind.Latest_Dollar_Vol === 'number' ? ind.Latest_Dollar_Vol : null;
     const heads = (newsResult.headlines || [])
       .slice(0, 8)
       .map(
@@ -966,80 +964,61 @@ export const FinancialAgentService = {
     const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
 
     let usedProvider = 'quantitative-engine';
-    let reportText = '';
+    let narrativeEnrichment: ReportNarrativeEnrichment | null = null;
 
-    if (getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
-      const { systemMsg, userMsg } = buildFinancialReportPrompts({
+    if (!isStable && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
+      const enrichMessages = buildReportNarrativeEnrichmentMessages({
         instrumentName,
         ticker,
         assetType: normalized,
-        resolvedAssetType: resolved.asset_type,
-        resolvedAssetId: resolved.asset_id,
         today,
         price,
         change,
-        series,
-        ind,
-        regime: {
-          ...regime,
-          trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
-        },
-        relativeStrength,
-        l2Zones,
-        futures,
-        quantAnchor,
-        quantSetup,
-        quantForecast,
-        latestDollarVol,
-        newsResult,
+        trendRegime: regime.trend_regime,
+        marketOutlook: String(quantAnchor.market_outlook || quantAnchor.stance || 'NEUTRAL'),
+        tradeAction: String(quantAnchor.trade_action || quantAnchor.recommendation || 'HOLD'),
+        setupStatus: String(quantAnchor.setup_status || 'CONDITIONAL'),
+        riskReward: quantSetup.risk_reward,
         heads,
-        polyResult: String(polyResult),
-        macroContext,
-        marketStructure,
-        dataQuality,
+        newsSentimentCategory: newsResult.sentiment_category || 'NEUTRAL',
         secFundamentals: secFund,
-        tradingviewConsensus: tvConsensus,
-        forecastEngine,
-        isStablecoin: isStable,
-        stablecoinMetrics: stableMetrics,
       });
 
-      const llmReport = await callReportWithContinuations(systemMsg, userMsg);
-      if (llmReport) {
-        reportText = llmReport.reportText;
-        usedProvider = llmReport.usedProvider;
+      const rawJson = await callJsonCompletion(enrichMessages);
+      narrativeEnrichment = sanitizeNarrativeEnrichment(rawJson);
+      if (narrativeEnrichment) {
+        usedProvider = 'quantitative-engine + ai-json';
       }
     }
 
-    if (!reportText) {
-      reportText = buildQuantitativeReport({
-        instrumentName,
-        ticker,
-        assetType: normalized,
-        price,
-        change,
-        series,
-        ind,
-        trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
-        rvol: regime.rvol,
-        obvTrend: regime.obv_trend,
-        relativeStrength,
-        futures,
-        orderBookZones: l2Zones,
-        l2Summary: l2Zones ? l2Zones.summary : 'L2 Order Book je dostupan samo za kripto parove.',
-        news: newsResult,
-        poly: String(polyResult),
-        macroContext,
-        marketStructure,
-        dataQuality,
-        secFundamentals: secFund,
-        tradingviewConsensus: tvConsensus,
-        regimeDetail: regime,
-        forecastEngine,
-        isStablecoin: isStable,
-        stablecoinMetrics: stableMetrics,
-      });
-    }
+    const reportText = buildQuantitativeReport({
+      instrumentName,
+      ticker,
+      assetType: normalized,
+      price,
+      change,
+      series,
+      ind,
+      trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength,
+      futures,
+      orderBookZones: l2Zones,
+      l2Summary: l2Zones ? l2Zones.summary : 'L2 Order Book je dostupan samo za kripto parove.',
+      news: newsResult,
+      poly: String(polyResult),
+      macroContext,
+      marketStructure,
+      dataQuality,
+      secFundamentals: secFund,
+      tradingviewConsensus: tvConsensus,
+      regimeDetail: regime,
+      forecastEngine,
+      narrativeEnrichment,
+      isStablecoin: isStable,
+      stablecoinMetrics: stableMetrics,
+    });
 
     return {
       instrument_name: instrumentName,

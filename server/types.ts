@@ -19,6 +19,8 @@ export type NewsEventType =
   | 'LITIGATION'
   | 'MA_DEAL'
   | 'ANALYST'
+  | 'DIVIDEND'
+  | 'CORPORATE'
   | 'SEC_FILING'
   | 'MACRO'
   | 'MARKET_MOVE'
@@ -107,6 +109,8 @@ export interface SecFilingItem {
   filing_date: string;
   description?: string;
   url?: string;
+  days_ago?: number;
+  is_future_dated?: boolean;
 }
 
 export interface SecQuarterMetrics {
@@ -142,8 +146,22 @@ export interface SecEdgarFundamentals {
   free_cash_flow?: number | null;
   ttm_revenue?: number | null;
   ttm_operating_income?: number | null;
+  ttm_net_income?: number | null;
   ttm_free_cash_flow?: number | null;
   ttm_period_label?: string;
+  one_time_gain_anomaly?: {
+    detected: boolean;
+    net_income: number;
+    operating_income: number;
+    period_label: string;
+    note: string;
+  } | null;
+  filing_date_check?: {
+    checked_against: string;
+    all_filings_past_or_today: boolean;
+    future_dated_count: number;
+    note: string;
+  } | null;
   latest_quarter?: SecQuarterMetrics | null;
   shares_outstanding?: number | null;
   computed_market_cap?: number | null;
@@ -319,6 +337,17 @@ export interface ForecastEngineResult {
   }>;
   horizons: HorizonForecastResult[];
   note: string;
+}
+
+export interface ReportNarrativeEnrichment {
+  daily_driver_summary: string;
+  anomaly_commentary?: string | null;
+  signal_conflict_synthesis: string;
+  key_news_catalysts: Array<{
+    headline_topic: string;
+    impact: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+    why_it_matters: string;
+  }>;
 }
 
 export interface ScreenerItem extends MarketAssetItem {

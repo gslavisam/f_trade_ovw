@@ -292,6 +292,7 @@ export const SecEdgarProvider = {
 
     const netIncAnnual = pickLatestFact(gaap, ['NetIncomeLoss'], 'USD', 'annual');
     const netIncQuarter = pickLatestFact(gaap, ['NetIncomeLoss'], 'USD', 'quarter');
+    const netIncTtm = computeTtmFromQuarters(gaap, ['NetIncomeLoss'], 'USD');
 
     const epsAnnual = pickLatestFact(gaap, ['EarningsPerShareDiluted'], 'USD/shares', 'annual');
     const epsQuarter = pickLatestFact(gaap, ['EarningsPerShareDiluted'], 'USD/shares', 'quarter');
@@ -383,6 +384,7 @@ export const SecEdgarProvider = {
     // TTM (only when valid 4-quarter sum exists and is at least as recent as annual)
     const ttmRevVal = revTtm && (!revAnnual?.end || revTtm.latestEnd >= revAnnual.end) ? revTtm.val : null;
     const ttmEbitVal = ebitTtm && (!ebitAnnual?.end || ebitTtm.latestEnd >= ebitAnnual.end) ? ebitTtm.val : null;
+    const ttmNetVal = netIncTtm && (!netIncAnnual?.end || netIncTtm.latestEnd >= netIncAnnual.end) ? netIncTtm.val : null;
     const ttmFcfVal =
       ocfTtm && capexTtm && ocfTtm.latestEnd === capexTtm.latestEnd
         ? ocfTtm.val - Math.abs(capexTtm.val)
@@ -437,6 +439,38 @@ export const SecEdgarProvider = {
     const valuationPeriodLabel =
       valuationBasis === 'TTM' && ttmPeriodLabel ? ttmPeriodLabel : annualLabel;
 
+    const basisNetForAnomaly = ttmNetVal ?? netIncAnnual?.val ?? null;
+    const basisEbitForAnomaly = ttmEbitVal ?? ebitVal ?? null;
+    let oneTimeGainAnomaly: SecEdgarFundamentals['one_time_gain_anomaly'] = null;
+    if (
+      basisNetForAnomaly !== null &&
+      basisEbitForAnomaly !== null &&
+      basisEbitForAnomaly > 0 &&
+      basisNetForAnomaly > basisEbitForAnomaly * 1.05
+    ) {
+      const lbl = ttmNetVal !== null && ttmPeriodLabel ? ttmPeriodLabel : annualLabel;
+      oneTimeGainAnomaly = {
+        detected: true,
+        net_income: basisNetForAnomaly,
+        operating_income: basisEbitForAnomaly,
+        period_label: lbl,
+        note: `Neto dobit (${formatCompactUsd(basisNetForAnomaly)}) prelazi operativnu dobit EBIT (${formatCompactUsd(basisEbitForAnomaly)}) u ${lbl} — ukazuje na značajne jednokratne/neoperativne dobitke (npr. investicije), pa P/E može delovati veštački nizak.`,
+      };
+    } else if (
+      latestQuarter?.net_income &&
+      latestQuarter?.operating_income &&
+      latestQuarter.operating_income > 0 &&
+      latestQuarter.net_income > latestQuarter.operating_income * 1.35
+    ) {
+      oneTimeGainAnomaly = {
+        detected: true,
+        net_income: latestQuarter.net_income,
+        operating_income: latestQuarter.operating_income,
+        period_label: `${latestQuarter.form} ${latestQuarter.fiscal_period_end}`,
+        note: `U kvartalu ${latestQuarter.fiscal_period_end} neto dobit (${formatCompactUsd(latestQuarter.net_income)}) znatno premašuje EBIT (${formatCompactUsd(latestQuarter.operating_income)}) — prisutni su jednokratni neoperativni dobici.`,
+      };
+    }
+
     const base: SecEdgarFundamentals = {
       ticker: cleanTicker,
       cik: mapped.cik,
@@ -458,8 +492,10 @@ export const SecEdgarProvider = {
       free_cash_flow: fcfVal,
       ttm_revenue: ttmRevVal,
       ttm_operating_income: ttmEbitVal,
+      ttm_net_income: ttmNetVal,
       ttm_free_cash_flow: ttmFcfVal,
       ttm_period_label: ttmPeriodLabel,
+      one_time_gain_anomaly: oneTimeGainAnomaly,
       latest_quarter: latestQuarter,
       shares_outstanding: shares?.val ?? null,
       recent_filings: recentFilings,
@@ -476,8 +512,37 @@ export const SecEdgarProvider = {
     return SecEdgarProvider._enrichWithPrice(base, currentPrice);
   },
 
-  _enrichWithPrice(base: SecEdgarFundamentals, currentPrice: number): SecEdgarFundamentals {
-    const out = { ...base };
+  _enrichWithPrice(base: SecEdgarFundamentals, currentPrice: number, referenceDateIso?: string): SecEdgarFundamentals {
+    const todayIso = referenceDateIso || new Date().toISOString().slice(0, 10);
+    const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+    let futureCount = 0;
+    const validatedFilings = (base.recent_filings || []).map((f) => {
+      const filedMs = f.filing_date ? Date.parse(`${f.filing_date}T00:00:00Z`) : NaN;
+      const daysAgo = Number.isFinite(filedMs) && Number.isFinite(todayMs)
+        ? Math.round((todayMs - filedMs) / 86400000)
+        : undefined;
+      const isFuture = Boolean(f.filing_date && f.filing_date > todayIso);
+      if (isFuture) futureCount++;
+      return {
+        ...f,
+        days_ago: daysAgo,
+        is_future_dated: isFuture,
+      };
+    });
+
+    const out: SecEdgarFundamentals = {
+      ...base,
+      recent_filings: validatedFilings,
+      filing_date_check: {
+        checked_against: todayIso,
+        all_filings_past_or_today: futureCount === 0,
+        future_dated_count: futureCount,
+        note:
+          futureCount === 0
+            ? `Svi SEC datumi prijava su verifikovani u kodu zaključno sa ${todayIso} (nema budućih datuma).`
+            : `Upozorenje koda: ${futureCount} prijava ima datum posle ${todayIso}.`,
+      },
+    };
     if (currentPrice > 0 && out.shares_outstanding && out.shares_outstanding > 0) {
       const mcap = currentPrice * out.shares_outstanding;
       out.computed_market_cap = Math.round(mcap);

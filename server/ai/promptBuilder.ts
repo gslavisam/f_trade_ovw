@@ -401,7 +401,7 @@ Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove, be
 
   const secRev = secFundamentals?.ttm_revenue ?? secFundamentals?.revenue;
   const secEbit = secFundamentals?.ttm_operating_income ?? secFundamentals?.operating_income;
-  const secNet = secFundamentals?.net_income;
+  const secNet = secFundamentals?.ttm_net_income ?? secFundamentals?.net_income;
   const secOcf = secFundamentals?.operating_cash_flow;
   const secCapex = secFundamentals?.capex;
   const secFcf = secFundamentals?.ttm_free_cash_flow ?? secFundamentals?.free_cash_flow;
@@ -437,7 +437,9 @@ Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove, be
 - Prihod (${secFundamentals.valuation_basis || 'FILING'}): ${fmtSecCompact(secRev)} | Operativni profit (EBIT): ${fmtSecCompact(secEbit)} (marža ${secFundamentals.operating_margin_pct ?? 'N/A'}%) | Neto dobit: ${fmtSecCompact(secNet)} | EPS (diluted): ${secFundamentals.eps_diluted ?? 'N/A'}
 - Cash: ${fmtSecCompact(secFundamentals.cash_and_equivalents)} | Ukupan dug: ${fmtSecCompact(secFundamentals.total_debt)} | Neto dug: ${fmtSecCompact(secFundamentals.net_debt)}
 - Operativni CF: ${fmtSecCompact(secOcf)} | CapEx: ${fmtSecCompact(secCapex)} | Free Cash Flow (FCF): ${fmtSecCompact(secFcf)}
-${secQ ? `- Poslednji samostalni kvartal (${secQ.form} kraj ${secQ.fiscal_period_end}): Prihod=${fmtSecCompact(secQ.revenue)}, EBIT=${fmtSecCompact(secQ.operating_income)} (${secQ.operating_margin_pct ?? 'N/A'}%), FCF=${fmtSecCompact(secQ.free_cash_flow)}` : ''}
+${secQ ? `- Poslednji samostalni kvartal (${secQ.form} kraj ${secQ.fiscal_period_end}): Prihod=${fmtSecCompact(secQ.revenue)}, EBIT=${fmtSecCompact(secQ.operating_income)} (${secQ.operating_margin_pct ?? 'N/A'}%), Neto dobit=${fmtSecCompact(secQ.net_income)}, FCF=${fmtSecCompact(secQ.free_cash_flow)}` : ''}
+${secFundamentals.one_time_gain_anomaly?.detected ? `- ⚠️ ANOMALIJA JEDNOKRATNIH STAVKI (kod): ${secFundamentals.one_time_gain_anomaly.note}` : ''}
+${secFundamentals.filing_date_check ? `- Provera datuma SEC prijava (kod): ${secFundamentals.filing_date_check.note}` : ''}
 - Valuacija na osnovu cene: P/S=${secFundamentals.price_to_sales ?? 'N/A'}x | EV/EBIT=${secFundamentals.ev_to_ebit ?? 'N/A'}x | FCF Yield=${secFundamentals.fcf_yield_pct ?? 'N/A'}%${secFundamentals.fcf_yield_formula ? ` (Formula: ${secFundamentals.fcf_yield_formula})` : ''}${leverageContextNote}${marginCapexNote}
 - Poslednje SEC prijave: ${secFundamentals.recent_filings.slice(0, 4).map((f) => `${f.form} (${f.filing_date})`).join(', ') || 'N/A'}`
     : '**SEC EDGAR Fundamenti:** Nije primenljivo ili nedostupno za ovaj instrument (bez izmišljanja fundamentalnih brojki).';
@@ -484,7 +486,7 @@ ${rows}
         ? ` [Strong Buy ${c.strong_buy}, Buy ${c.buy}, Hold ${c.hold}, Underperform ${c.underperform}, Sell ${c.sell}]`
         : '';
       parts.push(
-        `Wall Street Analyst Rating=${formatTradingViewLabel(tradingviewConsensus.analyst_rating_label)} (mark=${tradingviewConsensus.analyst_rating_mark ?? 'N/A'}, ${tradingviewConsensus.analyst_total} analitičara${dist})`
+        `Wall Street Analyst Rating=${formatTradingViewLabel(tradingviewConsensus.analyst_rating_label)} (ocena=${tradingviewConsensus.analyst_rating_mark ?? 'N/A'}/5.0 gde je 1=Strong Buy a 5=Strong Sell, ${tradingviewConsensus.analyst_total} analitičara${dist})`
       );
     }
     if (tradingviewConsensus.price_target_avg) {
@@ -568,4 +570,74 @@ export function isCompleteReport(text: string): boolean {
   const hasS4 = /(?:^|\n)\s*#{0,4}\s*4\.\s+/m.test(t);
   const hasS5 = /(?:^|\n)\s*#{0,4}\s*5\.\s+|Konačni zaključak/im.test(t);
   return hasS3 && hasS4 && hasS5;
+}
+
+export function buildReportNarrativeEnrichmentMessages(params: {
+  instrumentName: string;
+  ticker: string;
+  assetType: string;
+  today: string;
+  price: number;
+  change: number;
+  trendRegime: string;
+  marketOutlook: string;
+  tradeAction: string;
+  setupStatus: string;
+  riskReward: number;
+  heads: string[];
+  newsSentimentCategory: string;
+  secFundamentals?: SecEdgarFundamentals | null;
+}): Array<{ role: 'system' | 'user'; content: string }> {
+  const {
+    instrumentName,
+    ticker,
+    assetType,
+    today,
+    price,
+    change,
+    trendRegime,
+    marketOutlook,
+    tradeAction,
+    setupStatus,
+    riskReward,
+    heads,
+    newsSentimentCategory,
+    secFundamentals,
+  } = params;
+
+  const secRev = secFundamentals?.ttm_revenue ?? secFundamentals?.revenue;
+  const secEbit = secFundamentals?.ttm_operating_income ?? secFundamentals?.operating_income;
+  const secNet = secFundamentals?.ttm_net_income ?? secFundamentals?.net_income;
+
+  const systemMsg = `Ti si precizan kvantni analitičar. Današnji datum: ${today}.
+Piši ISKLJUČIVO na književnom srpskom jeziku (ekavica — nikad ijekavica poput „cijena“, „dionica“, „prosječna“, „udjelom“, „promjena“).
+Sve brojke, tehnički nivoi, R:R i odluka (${marketOutlook} / ${tradeAction} / ${setupStatus}) već su zaključani u kodu — NE menjaj ih i NE računaj nove.
+Pravila:
+1. Ne izmišljaj datume niti upozoravaj na "buduće" datume SEC prijava — datumi su već verifikovani u kodu.
+2. Isplata ili najava dividende NIJE izvor gap rizika. Vesti starije od 2 nedelje nisu kratkoročni gap katalizator.
+3. Vrati ISKLJUČIVO čisti JSON bez markdown ograda sa sledećim poljima:
+{
+  "daily_driver_summary": "1–2 rečenice koje objašnjavaju glavni aktuelni pokretač iz dostavljenih vesti i dnevnog kretanja cene.",
+  "anomaly_commentary": "1 rečenica o eventualnoj fundamentalnoj anomaliji (npr. jednokratna dobit > EBIT) ili prazan string ako nema anomalije.",
+  "signal_conflict_synthesis": "1–2 rečenice sinteze zašto je odluka ${marketOutlook}/${tradeAction} kada se tehnički i fundamentalni/news signali razilaze.",
+  "key_news_catalysts": [
+    {"headline_topic": "Kratka tema vesti", "impact": "BULLISH|BEARISH|NEUTRAL", "why_it_matters": "Jedna rečenica zašto je bitno za ${ticker}."}
+  ]
+}`;
+
+  const secLine = secFundamentals
+    ? `SEC EDGAR (${secFundamentals.valuation_period_label || secFundamentals.latest_form || 'filing'}): Prihod=${fmtSecCompact(secRev)}, EBIT=${fmtSecCompact(secEbit)}, Neto dobit=${fmtSecCompact(secNet)}${secFundamentals.one_time_gain_anomaly?.detected ? ` | ANOMALIJA: ${secFundamentals.one_time_gain_anomaly.note}` : ''}`
+    : 'SEC EDGAR: N/A';
+
+  const userMsg = `Instrument: ${instrumentName} (${ticker}, ${assetType})
+Cena: $${price.toFixed(price < 1.5 ? 4 : 2)} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)
+Zaključana odluka koda: Režim=${trendRegime} | Market Outlook=${marketOutlook} | Trade Action=${tradeAction} | Setup Status=${setupStatus} | Spot R:R=1:${riskReward}
+${secLine}
+Sentiment vesti: ${newsSentimentCategory}
+Naslovi: ${JSON.stringify(heads.slice(0, 6))}`;
+
+  return [
+    { role: 'system', content: systemMsg },
+    { role: 'user', content: userMsg },
+  ];
 }

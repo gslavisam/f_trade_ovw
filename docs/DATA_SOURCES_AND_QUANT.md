@@ -1,6 +1,6 @@
 # Izvori podataka, kvantitativni model i AI mehanizam
 
-Ovaj dokument detaljno objašnjava koje žive izvore podataka **Market Pulse AI** koristi, kako se sirovi podaci pretvaraju u tehničke i swing parametre, kako se računaju R:R ivice i meka invalidacija i kako funkcioniše otporni AI lanac.
+Ovaj dokument detaljno objašnjava koje žive izvore podataka **Market Pulse AI** koristi, kako se sirovi podaci pretvaraju u tehničke i strukturne swing parametre, kako rade **SEC EDGAR**, **TradingView Konsenzus**, **Forecast Engine v1** i **Opcija 1** za izveštaje.
 
 ---
 
@@ -9,115 +9,108 @@ Ovaj dokument detaljno objašnjava koje žive izvore podataka **Market Pulse AI*
 | Izvor | Tip podataka | Gde se koristi | Napomena |
 | :--- | :--- | :--- | :--- |
 | **CoinGecko REST API (`/api/v3`)** | Cene, Market Cap, 24h volumen, BTC dominacija, pretraga kripta, discovery (`trending`, `volume_desc`) | Kripto lista, globalne kartice, pretraga, discovery | Automatski prelazi na Binance 24hr ticker ako CoinGecko vrati rate limit |
-| **Binance Spot REST (`/api/v3/klines`)** | Dnevni i 4h OHLCV podaci (do 365 svećica) | Grafikon svećica i 200D indikatori za kripto | Primarni izvor za svećice i volumene kripto parova |
-| **Binance L2 Order Book (`/api/v3/depth?limit=200`)** | 200 nivoa bid/ask knjige naloga | `Indikatori & L2`, AI analiza, Chat | Računa kumulativnu `±2%` i `±5%` USD dubinu i grupisane zidove |
+| **Binance Spot REST (`/api/v3/klines`)** | Dnevni i 4h OHLCV podaci (do 750 svećica) | Grafikon svećica, 200D+ indikatori, Forecast Engine v1 | Perzistira se u SQLite (`daily_price_bars`) uz delta sync |
+| **Binance L2 Order Book (`/api/v3/depth?limit=200`)** | 200 nivoa bid/ask knjige naloga | `Indikatori & L2`, AI analiza, Chat, Izveštaji | Računa kumulativnu `±2%` i `±5%` USD dubinu i grupisane zidove |
 | **Binance Futures (`fapi.binance.com`)** | `premiumIndex` (Funding Rate, Mark Price) i `openInterest` | `Indikatori & L2`, AI analiza, Izveštaji | Otkriva pregrejane long/short pozicije |
-| **Yahoo Finance Chart & Screener (`v8/chart`, `v1/screener`, `v1/trending`)** | Dnevni OHLCV podaci do 1 godine (`range=1y`), trenutna cena, volumen, market movers | Akcije, indeksi, robe, S&P 500 (`^GSPC`) benchmark, Swing Screener | Radi bez API ključa; koristi se za 200D proseke i `52W High/Low` |
-| **Yahoo Finance Makro (`DX-Y.NYB`, `^TNX`)** | Živa vrednost US Dollar Index-a i US 10Y prinosa (1D i 20D promena) | Indeksi i robe (`Indikatori & L2`, quant scoring, AI promptovi i izveštaji) | Keširano 10 min; sprečava nagađanje modela o makro okruženju |
+| **Yahoo Finance Chart & Screener (`v8/chart`, `v1/screener`, `v1/trending`)** | Dnevni OHLCV podaci (do `750` dana, `1y` strogi 52W prozor), trenutna cena, volumen, market movers | Akcije, indeksi, robe, S&P 500 (`^GSPC`) benchmark, Swing Screener, Forecast Engine | Radi bez API ključa; koristi delta sync (30D) i split-detection reset |
+| **Yahoo Finance Makro (`DX-Y.NYB`, `^TNX`)** | Živa vrednost US Dollar Index-a i US 10Y prinosa (1D i 20D promena) | Akcije, indeksi i robe (`Indikatori & L2`, quant scoring, izveštaji) | Keširano 10 min; opisuje se isključivo kao korelacija |
 | **Yahoo Finance Search (`v1/finance/search`)** | Pretraga tikera po imenu ili simbolu | Globalna pretraga i `InstrumentPickerModal` | Kombinuje se sa CoinGecko pretragom |
-| **Yahoo Finance Ticker RSS (`feeds.finance.yahoo.com`)** | Vesti vezane direktno za ticker akcije/indeksa/robe | Vesti, ponderisani sentiment, Earnings prozor | Spaja se sa Google News RSS-om i deduplira |
-| **Google News RSS (`news.google.com/rss`)** | Široki tržišni naslovi prilagođeni klasi imovine | Sve klase imovine | Upit se automatski prilagođava (`cryptocurrency price`, `stock earnings market`, `stock market index`, `commodity futures price`) |
+| **SEC EDGAR (`data.sec.gov`)** | Zvanični XBRL `companyfacts` i `submissions` (`10-K`, `10-Q`, `8-K`, `20-F`, `40-F`, `6-K`) | Akcije (`stock`): `DetailsView`, AI analiza, Izveštaji | Godišnji, **TTM** (prihod, EBIT, neto dobit, OCF, CapEx, FCF), poslednji kvartal, `P/S`, `EV/EBIT`, `FCF Yield`, detekcija jednokratnih dobitaka i provera datuma prijava |
+| **TradingView Scanner (`scanner.tradingview.com`)** | Tehnički konsenzus (MA + Oscilatori), Wall Street Analyst Rating (`1.0–5.0` skala), distribucija analitičara i 1Y ciljne cene | `DetailsView`, telemetrija, Izveštaji | Bira primarnu US berzu (`NYSE`/`NASDAQ`/`AMEX`), keširano 15 min |
+| **Yahoo Finance Ticker RSS & Google News RSS** | Vesti za ticker i šire tržišne naslove | `Vesti & Polymarket`, ponderisani sentiment, `Earnings prozor (<72h)` | Filtrira quote-page spam i klasifikuje 12 tipova događaja |
 | **CoinDesk / TheBlock / CoinTelegraph RSS** | Specijalizovane kripto vesti | Vesti i katalizatori za kripto | Filtrira naslove koji pominju izabrani kripto instrument |
-| **Polymarket CLOB (`clob.polymarket.com/markets`)** | Tržišta predikcija i verovatnoće | `Vesti & Polymarket`, AI analiza | Automatski izbacuje sportske/irelevantne/istekle opklade i boduje finansijske |
+| **Polymarket CLOB (`clob.polymarket.com/markets`)** | Tržišta predikcija i verovatnoće | `Vesti & Polymarket`, AI analiza, Izveštaji | Automatski izbacuje sportske/irelevantne/istekle opklade i boduje finansijske |
 | **Alternative.me (`api.alternative.me/fng/`)** | Fear & Greed indeks (0–100) | Kripto globalni pregled | Mera tržišnog raspoloženja |
 
 ---
 
-## 2. Normalizacija i alijasi (`MultiAssetDataProvider.resolveAsset`)
+## 2. Normalizacija, Data Quality Gate & Delta Sync
 
-Korisnički upiti i simboli se automatski mapiraju u standardizovane parove i klase (`server/providers/marketDataProvider.ts`):
-- Predefinisani alijasi (npr. `btc -> crypto/bitcoin`, `zlato / gold -> commodity/GC=F`, `nafta / oil -> commodity/CL=F`, `sp500 -> index/^GSPC`, `nvda -> stock/NVDA`).
-- Pravila po prefiksu/sufiksu: simboli koji počinju sa `^` tretiraju se kao `index`, simboli sa `=F` kao `commodity`.
-- Za kripto istoriju i L2 dubinu koristi se `BINANCE_COIN_MAP` (npr. `bitcoin -> BTCUSDT`, `solana -> SOLUSDT`, `ripple -> XRPUSDT`) ili fallback `${ASSET}USDT`.
-
----
-
-## 3. Kvantitativna obrada (200D horizont)
-
-Pre poziva bilo kog AI modela, backend računa kompletnu matricu indikatora u `computeFullIndicators` (`server/quant/calculator.ts`):
-
-### Trend i struktura (200D)
-- **`SMA_20`, `EMA_20`**: Kratkoročni trend i dinamička podrška/otpor.
-- **`SMA_50`, `SMA_200`**: Srednjoročni i dugoročni trend na osnovu 200+ dnevnih svećica (`1y` na Yahoo Finance, do `365d` na Binance-u).
-- **`Trend Režim` (`UPTREND | DOWNTREND | SIDEWAYS`)**:
-  - `UPTREND`: Cena iznad `SMA_50` i `SMA_50 >= SMA_200 * 0.99`.
-  - `DOWNTREND`: Cena ispod `SMA_50` i `SMA_50 <= SMA_200 * 1.01`.
-  - `SIDEWAYS`: Konsolidacija ili presek proseka.
-- **`High_52W` / `Low_52W` / `Pos_52W_pct`**: Godišnji maksimum, minimum i procentualna pozicija cene unutar godišnjeg raspona.
-
-### Momentum, volatilnost i volumen
-- **`RSI_14`**: 14-periodni Relative Strength Index (Wilder smoothing).
-- **`MACD (12, 26, 9)`**: `MACD`, `MACD_signal` i `MACD_histogram`.
-- **`Bollinger Bands (20, 2σ)`**: `BB_upper`, `BB_middle`, `BB_lower`.
-- **`Stochastic %K / %D (14)`** i **`Williams %R (14)`**.
-- **`ATR(14)` i `ATR %`**: Prosečni dnevni raspon volatilnosti za postavljanje realnih Stop-Loss i Target nivoa.
-- **`RVOL` (Relative Volume)**: Odnos poslednjeg dnevnog volumena prema 20-dnevnom proseku (`>= 1.25x` potvrđuje snagu pokreta).
-- **`OBV Tok (10D)`**: Neto usmereni volumen u poslednjih 10 dana (`> +12%` = `AKUMULACIJA`, `< -12%` = `DISTRIBUCIJA`, inače `NEUTRALNO`).
-
-### Specifični tržišni signali
-1. **Kumulativne L2 zone (`getOrderBookZones`)**:
-   - Sabira USD vrednost naloga unutar `±2%` i `±5%` od mid cene.
-   - Računa **`imbalance_2pct`** (`(Bid_2% - Ask_2%) / (Bid_2% + Ask_2%) * 100`).
-   - Grupisanjem cena u zone od `0.5%` pronalazi najjači **Support zid** i **Resistance zid** u USD vrednosti.
-2. **Binance Futures (`getBinanceFuturesMetrics`)**:
-   - Meri 8-časovni **Funding Rate (%)** i **Open Interest (USD)**.
-   - Označava pregrejanost (`LONG_CROWDED` ako je funding `>= +0.04%`, `SHORT_CROWDED` ako je `<= -0.02%`, inače `NEUTRAL`).
-3. **Relativna snaga 30D (`getRelativeStrength`)**:
-   - Za altkoine meri 30-dnevni prinos naspram **BTC**.
-   - Za akcije, robe, BTC i ostale indekse meri 21-trgovački / 30-kalendarski prinos naspram **S&P 500 (`^GSPC`)**.
-   - Označava status: `OUTPERFORM` (spread `>= +2%`), `UNDERPERFORM` (`<= -2%`) ili `INLINE`.
-4. **Vesti: svežina i Earnings upozorenje (`getNewsAndSentiment`)**:
-   - Svaka vest dobija starost (`age_label`, npr. `pre 3h`) iz XML `<pubDate>` polja.
-   - Težina vesti u proračunu sentimenta opada sa starošću: `<24h` = `2.0x`, `24–72h` = `1.2x`, `>72h` = `0.5x`.
-   - Naslovi iz više izvora se dedupliraju i filtriraju od spama/klikbejta.
-   - Za akcije (`stock`), sveži naslovi mlađi od 72h koji pominju `earnings`, `quarterly results`, `Q1-Q4`, `EPS` ili `guidance` aktiviraju **`earnings_alert: true`** baner u interfejsu i podižu nivo rizika.
+- **Alijasi (`MultiAssetDataProvider.resolveAsset`)**: Predefinisani alijasi (npr. `btc -> crypto/bitcoin`, `zlato / gold -> commodity/GC=F`, `nafta / oil -> commodity/CL=F`, `sp500 -> index/^GSPC`, `nvda -> stock/NVDA`), plus prefiks `^` za indekse i sufiks `=F` za robe.
+- **Data Quality Gate (`evaluateDataQuality`)**:
+  - Određuje sesiju tržišta (`REGULAR`, `PRE`, `POST`, `CLOSED`, `24/7`) bez nepoznatih stanja za US berze.
+  - Ako nedostaje cena, `< 50` svećica ili `< 200` dana za `SMA_200`, postavlja `status: 'INSUFFICIENT_DATA'` i blokira `BUY`/`SELL` signale.
+- **Trajni SQLite Delta Sync (`syncDailyHistoryWithMeta`)**: Prvi put povlači `750` dana, zatim u okviru `3 min` TTL-a ne zove mrežu, a nakon toga vuče samo `30D` delta svećice. Ukoliko detektuje neslaganje razmere cena (npr. stock split), automatski resetuje i povlači punih `750` dana.
 
 ---
 
-## 4. Swing Trade Plan, R:R ivice & Meka invalidacija
+## 3. Kvantitativna obrada (`server/quant/calculator.ts`)
 
-Funkcija `calcSwingTradeSetup` (`server/quant/calculator.ts`) izračunava plan trgovanja za horizont **3–14 dana**:
-- **Podrška / Otpor (20D)**: Prosek 20-dnevnog swing ekstrema i Bollinger granice.
-- **Zona ulaza i MA poravnanje (`soft_invalidation`)**:
-  - Osnovna zona oko trenutne cene (`-0.35×ATR` do `+0.15×ATR` za `LONG`, obrnuto za `SHORT`).
-  - **Meka invalidacija**: Najbliži pokretni prosek (`SMA_20` / `SMA_50`) između trenutne cene i Stop-Loss-a uzima se kao nivo meke invalidacije strukture.
-  - **Klemovanje ivica zone ulaza**: Kod `SHORT` setup-a gornja granica ulaza (`entry_high`) se automatski ograničava ispod otpora meke invalidacije (`< soft_invalidation`), a kod `LONG` setup-a donja granica ulaza (`entry_low`) ostaje iznad podrške meke invalidacije (`> soft_invalidation`) kako zona ulaza nikada ne bi presekla nivo koji poništava scenario.
-- **Stop-Loss**: `1.5 × ATR(14)` od referentne cene.
-- **Target 1 / Target 2**: `2.4 × ATR(14)` i `3.8 × ATR(14)`.
-- **Deterministički R:R na svim tačkama ulaza**:
-  - `risk_reward`: R:R sa trenutne cene (osnovno `1:1.6` pri baznom ATR-u).
-  - `rr_entry_low` i `rr_entry_high`: Egzaktni R:R izračunat na donjoj i gornjoj ivici referentne zone ulaza i prosleđen direktno u AI promptove kako model ne bi odokativno procenjivao R:R aritmetiku.
-  - `structural_blocker` & `structural_rr`: Automatski detektuje ako `52W dno` (za `SHORT`) ili `52W maksimum` (za `LONG`) leži između trenutne cene i ATR `Target 1`, računajući stvarni R:R do prvog zida u UI-ju i u izveštajima (uz eksplicitno poređenje Stop-Loss-a sa `SMA_20/50/200` i razdvajanje rizika po trejdu od nominalne veličine pozicije).
-- **Kalkulator pozicije (u UI-ju)**: Za uneti kapital (`$`) i rizik (`0.5% / 1% / 2%`) izračunava tačan broj jedinica/akcija:
-  $$\text{Veličina pozicije} = \frac{\text{Kapital} \times \text{Rizik\%}}{|\text{Ulaz} - \text{StopLoss}|}$$
+Pre poziva AI sloja, backend računa kompletnu matricu indikatora u `computeFullIndicators`:
 
-Da se `7D Projekcija cene` i `Swing Trade Plan` nikada ne bi međusobno kontradiktovali, `reconcileForecastWithSetup` usklađuje očekivanu 7D cenu sa pravcem stava (`stance`) i `Target 1 / Stop-Loss` sidrima i ograničava je unutar `[0.65×cena, 1.55×cena]`.
+### Trend i 7 strukturnih režima (`deriveMarketRegimeContext`)
+- **`SMA_20`, `EMA_20`, `SMA_50`, `SMA_200`** uz **20D nagibe (`SMA_50_slope_pct`, `SMA_200_slope_pct`)** i udaljenost od `SMA_200`.
+- **`ADX(14)`, `+DI(14)`, `-DI(14)`** (Wilder smoothing) za merenje jačine trenda.
+- **7 režima (`TrendRegime`)**:
+  - `STRONG_UPTREND`: cena iznad `SMA_50` i `SMA_200`, poravnati proseci, `ADX >= 24`, `+DI >= -DI` i rastući `SMA_50`.
+  - `UPTREND`: cena iznad `SMA_50` i `SMA_200` bez punog poravnanja/ADX praga.
+  - `TRANSITION`: cena između `SMA_50` i `SMA_200`, ili suprotstavljeni nagibi (`SMA_200` opada iznad sebe) / slaba potvrda uz `ADX < 18–22`.
+  - `RANGE`: bočna konsolidacija (`ADX < 18` bez jasne diverzije proseka).
+  - `DOWNTREND` / `STRONG_DOWNTREND`: silazna struktura ispod `SMA_50` i `SMA_200`.
+  - `STABLECOIN`: aktivira se za USD-pegged parove (`USDT`, `USDC` itd.) i isključuje smerni swing trejding.
+- **`High_52W` / `Low_52W` / `Pos_52W_pct`**: Računa se strogo na poslednjoj **1Y (252 trgovačka / 365 kalendarskih dana)** podseriji (`sliceTrailingOneYear`), čak i kada istorija ima `750` dana za Forecast Engine.
+
+### Momentum, volatilnost i tok novca
+- **`RSI_14` i `RSI_5d_change`**: Wilder RSI sa strogim pragovima (`< 30` oversold, `30–70` neutralno/slabije/jače, `> 70` overbought; u `STRONG_UPTREND` vrednost `> 70` ne aktivira automatski bearish kaznu).
+- **`MACD (12, 26, 9)` & `MACD_hist_dir_code`**: Meri vrednost histograma i 3-dnevni smer (`RISING`, `FALLING`, `FLAT`) kako bi razlikovao aktivni pad od popuštanja pritiska pada.
+- **`Stochastic %K/%D (14)`** (`< 20` oversold, `> 80` overbought), **`Williams %R (14)`** (`< -80` oversold, `> -20` overbought) i **25D pivot divergencija** (`BULLISH` / `BEARISH` / `NONE`).
+- **`ATR(14)` i `ATR %`**: Prosečni dnevni raspon volatilnosti.
+- **`RVOL` (intraday normalizovan)**: Tokom aktivne US regularne sesije (`getUsRegularSessionProgress`), delimični dnevni volumen se skalira proteklim delom sesije (`RVOL_intraday_adjusted = 1`) umesto da lažno prikazuje nizak RVOL.
+- **`OBV Tok (10D, ±12% prag)`**: `AKUMULACIJA`, `DISTRIBUCIJA` ili `NEUTRALNO`.
+
+### Relativna snaga, Vesti i SEC EDGAR
+1. **Relativna snaga (`5D / 30D / 60D` + 1Y profil rizika)**: Za altkoine vs **BTC**, za ostale instrumente vs **S&P 500 (`^GSPC`)**, uključujući `1Y Beta`, realizovanu volatilnost i `1Y Max Drawdown`.
+2. **Klasifikacija vesti (`classifyNewsEventType`)**: Svaki naslov dobija starost (`age_label`), težinu (`<24h` = `2.0x`, `24–72h` = `1.2x`, `>72h` = `0.5x`) i preciznu kategoriju: `EARNINGS`, `GUIDANCE`, `REGULATORY`, `LITIGATION`, `MA_DEAL` (samo pravi M&A termini, ne opšta reč `deal`), `ANALYST`, `DIVIDEND` (odvojeno od analitičara i isključeno iz gap upozorenja), `CORPORATE`, `SEC_FILING`, `MACRO`, `MARKET_MOVE`, `GENERAL`.
+3. **SEC EDGAR (`secEdgarProvider.ts`)**:
+   - Računa **TTM** (poslednja 4 uzastopna kvartala) za prihod, `EBIT`, `NetIncomeLoss`, `Operating CF`, `CapEx` i `FCF`, uz poslednji samostalni kvartal (`latest_quarter`) i eksplicitnu `FCF Yield` formulu.
+   - **`one_time_gain_anomaly`**: Automatski upozorava ako neto dobit prelazi `EBIT` za `> 5%` u TTM/FY (ili `> 35%` u poslednjem kvartalu), što ukazuje na jednokratne neoperativne dobitke.
+   - **`filing_date_check`**: Proverava datume svih SEC prijava (`days_ago`, `is_future_dated`) u kodu zaključno sa današnjim danom.
 
 ---
 
-## 5. Dinamičke AI smernice po klasi imovine (`promptBuilder.ts`)
+## 4. Strukturni Swing Plan, R:R i Pravila odluke
 
-I Swing Pregled (`buildMarketAnalysisMessages`) i Finansijski Izveštaj (`buildFinancialReportPrompts`) ubacuju specifični blok instrukcija (`getAssetClassPromptGuidelines`) u zavisnosti od klase instrumenta:
+Funkcija `calcSwingTradeSetup` i `buildQuantitativeAnalysis` (`server/quant/calculator.ts`) zamenile su fiksne ATR umnoške stvarnom tržišnom strukturom:
 
-- **Kripto (`crypto`)**: Obavezno tumačenje Binance Futures `Funding Rate` i `Open Interest` (procena *long/short squeeze* rizika), analiza L2 zidova likvidnosti, upozorenje na 24/7 volatilnost, kao i različit benchmark za **BTC** (S&P 500 / makro rizik) vs **altkoine** (rotacija kapitala u odnosu na BTC).
-- **Akcije (`stock`)**: Obavezna provera `earnings` / korporativnog prozora uz upozorenje na **overnight gap rizik** na otvaranju berze, plus razdvajanje kompanijskih fundamenata (marže, smernice) od opšteg kretanja preko 30D relativne snage vs S&P 500.
-- **Indeksi (`index`)**: Fokus na makro režim (kamate, inflacija, prinosi, likvidnost, risk-on/risk-off), niži ATR i tretiranje proboja `SMA_50`/`SMA_200` kao sistemskog tržišnog signala.
-- **Robe / Futures (`commodity`)**: Korelacija sa američkim dolarom (`DXY`) i realnim prinosima, zalihe/sezonalnost/geopolitika i naglasak na ugrađenu polugu (*leverage*) i *rollover* rizik futures ugovora.
+- **Strukturni Stop-Loss & Ciljevi (`Target 1 / Target 2`)**:
+  - `computeMarketStructure` izvlači najbliže swing pivote iz poslednjih 90 svećica, `SMA_50`, `SMA_200`, `High_52W` i `Low_52W`.
+  - **Stop-Loss**: Sidri se iza najbliže strukturne podrške (za `LONG`) ili otpora (za `SHORT`, uključujući `SMA_20`), uz `0.35×ATR` bafer i bezbedne granice (`0.85×ATR` do `2.6×ATR`).
+  - **Target 1 / Target 2**: Vezuju se direktno za najbliži sledeći strukturni otpor / podršku (`>= 0.85×ATR` udaljen, uključujući `52W High/Low` i `SMA_200`), tako da je `R:R` realna mera tržišnog prostora (ne fiksna konstanta). ATR projekcija se koristi samo kada nema prepreka (npr. proboj iznad `52W` maksimuma).
+- **Razdvojene Strategije A i B (`Pullback` vs `Breakout`)**:
+  - **Strategija A (Pullback)**: Široka minimalno `0.45×ATR` na zoni podrške/otpora, sa nezavisnim `stop_loss`, `target_1/2`, `stop_distance_pct` i `position_size_pct`.
+  - **Strategija B (Breakout / Breakdown)**: Aktivira se tek po potvrđenom dnevnom zatvaranju izvan otpora/podrške uz `RVOL >= 1.25x`.
+  - Invalidacije su strogo jednosmerne (invalidacija `LONG` pozicije znači izlaz, nikad automatski `SHORT`).
+- **Pravila odluke (bez kontradikcija)**:
+  - `Market Outlook` (`BULLISH | NEUTRAL | BEARISH`), `Trade Action` (`BUY | WAIT | HOLD | REDUCE | SELL`) i `Setup Status` (`CONFIRMED | CONDITIONAL | INVALIDATED | INSUFFICIENT_DATA`) su strogo razdvojeni.
+  - **Zaštita u `TRANSITION`**: Ako je režim `TRANSITION`, cena iznad `SMA_200`, a kratkoročni momentum raste (`RSI_5d_change >= 3` i `MACD_hist` raste ili snažan dnevni rast), outlook ne može biti `BEARISH`.
+  - **Zabrana `BUY`/`SELL` + `CONDITIONAL` kontradikcije**: `BUY` ili `SELL` se izdaju samo kada su ispunjeni svi uslovi i `R:R >= 1.5` bez `ENTRY_CAUTION` (`Setup Status = CONFIRMED`); u `RANGE` režimu, pri `RSI < 30` za short ili kod slabog strukturnog `R:R (< 1.5)`, sistem spušta akciju na `HOLD`, `WAIT` ili `REDUCE` (`CONDITIONAL`).
 
 ---
 
-## 6. Multi-Provider AI lanac, validacija i Kvantitativni Fallback
+## 5. Statistički Forecast Engine v1 (`server/quant/forecastEngine.ts`)
 
-`getProviderCandidates()` u `server/ai/llmRouter.ts` dinamički gradi prioritetnu listu provajdera na osnovu `ACTIVE_AI_PROVIDER` i dostupnih ključeva:
+Potpuno odvojen od Swing Target nivoa, **Forecast Engine v1** koristi `simple-statistics` za rolling out-of-sample evaluaciju na `200+` (`EXPERIMENTAL`) odnosno `500+` (`FULL`) dnevnih opažanja:
+- Poredi 3 modela: `RANDOM_WALK`, `EXPONENTIAL_SMOOTHING (SES α=0.25)` i `REGULARIZED_TREND_REGRESSION (Damped)` na osnovu istorijske `MAPE` greške.
+- Daje projekciju za **3D, 7D i 14D** (trgovački ili kalendarski dani), uz empirijski **80% opseg (`P10–P90`)** i stvarnu izmerenu istorijsku pokrivenost intervala.
 
-1. **OpenRouter** (`baidu/ernie-5.5-flash-preview:free` → `nvidia/nemotron-3.5-super-vl:free` → `openrouter/free`, ili lista iz `OPENROUTER_MODEL`) sa `reasoning: { effort: 'low' }` kako modeli sa razmišljanjem ne bi potrošili budžet tokena pre završetka izveštaja
-2. **Groq** (`GROQ_MODEL` ili `groq/compound`, npr. `openai/gpt-oss-120b`)
-3. **Google Gemini** (`gemini-2.5-flash` preko OpenAI-kompatibilnog endpointa)
-4. **OpenAI** (`gpt-4o-mini`)
-5. **Z.AI** (`glm-4-flash`)
-6. **LM Studio** (lokalni offline server na `LMSTUDIO_BASE_URL`)
+---
 
-### Otpornost na prekide i skraćene izveštaje
-- **Timeout & brzi fallback**: Klijenti koriste `maxRetries: 0` i vremensko ograničenje `AI_REQUEST_TIMEOUT_MS` (podrazumevano `35s` lokalno, `22s` na Vercel-u).
-- **Auto-nastavljanje i provera kompletnosti (`isCompleteReport`)**: Izveštaji se traže sa `max_tokens: 8192`; ako model vrati `finish_reason === 'length'`, router automatski nastavlja generisanje do 4 koraka. Pre prihvatanja izveštaja, `isCompleteReport()` proverava minimalnu dužinu (`>= 1200` karaktera) i prisustvo sekcija `3`, `4` i `5. Konačni zaključak` — nepotpuni fragmenti se odbacuju i odmah se pokušava sledeći model/provajder.
-- **Deterministički fallback**: Ako nijedan AI ključ nije podešen ili svi provajderi otkažu, sistem **bez pada aplikacije** generiše kompletan odgovor preko `buildQuantitativeAnalysis`, `buildQuantitativeReport` (sve sekcije `0–5` sa boldovanim rezimeima) i živog kvantitativnog chat engine-a.
+## 6. Opcija 1 za Izveštaje & Multi-Provider AI lanac
+
+### Arhitektura izveštaja (Opcija 1)
+Umesto prepuštanja celog Markdown teksta i odluka LLM-u:
+1. **Deterministički sloj (`buildQuantitativeReport`)** uvek generiše kompletan Markdown izveštaj (`0–5` + **Forecast Engine v1** tabela), garantujući 100% poklapanje brojeva, zona, R:R i preporuke, na čistoj ekavici.
+2. **Uski JSON AI sloj (`buildReportNarrativeEnrichmentMessages`)** poziva se opciono (kada postoje AI ključevi i podaci su validni) samo za strukturisano obogaćenje (`daily_driver_summary`, `anomaly_commentary`, `signal_conflict_synthesis`, `key_news_catalysts`).
+3. **`sanitizeNarrativeEnrichment` i `normalizeEkavicaText`** validiraju JSON odgovor u kodu, uklanjaju ijekavske oblike i odbacuju eventualne halucinirane tvrdnje o budućim SEC datumima.
+
+### Multi-Provider AI lanac (`server/ai/llmRouter.ts`)
+`getProviderCandidates()` gradi prioritetni lanac iz `ACTIVE_AI_PROVIDER` / `AI_PROVIDER_ORDER` i dostupnih ključeva (podrazumevani redosled):
+1. **Anthropic** (`ANTHROPIC_MODEL`, podrazumevano `claude-haiku-5-5` → `claude-sonnet-5-5` → `claude-haiku-4-5-20251001`, direktno na `/v1/messages`)
+2. **OpenRouter** (`OPENROUTER_MODEL`, podrazumevano `nvidia/nemotron-3.5-super-vl:free` → `nvidia/nemotron-3.5-lightning:free` → `openrouter/free`, uz `reasoning: { enabled: false }` za JSON/chat pozive)
+3. **Groq** (`GROQ_MODEL`, podrazumevano `openai/gpt-oss-120b` → `llama-3.3-70b-versatile`)
+4. **Google Gemini** (`gemini-2.5-flash`)
+5. **OpenAI** (`gpt-4o-mini`)
+6. **Z.AI** (`glm-4-flash`)
+7. **LM Studio** (lokalni offline server na `LMSTUDIO_BASE_URL`)
+
+Klijenti koriste `maxRetries: 0` i timeout `AI_REQUEST_TIMEOUT_MS` (podrazumevano `45000 ms` lokalno, `22000 ms` na Vercelu). Ako nijedan provajder nije podešen ili ne vrati validan JSON, `buildQuantitativeReport` automatski isporučuje kompletan izveštaj bez AI zavisnosti.

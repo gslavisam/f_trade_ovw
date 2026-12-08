@@ -14,11 +14,13 @@ export function classifyNewsEventType(title: string): NewsEventType {
   if (/\b(earnings|quarterly results|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|eps|revenue beat)\b/i.test(t)) return 'EARNINGS';
   if (/\b(guidance|outlook|forecast|raises forecast|cuts forecast|warns on)\b/i.test(t)) return 'GUIDANCE';
   if (/\b(lawsuit|sue|sued|litigation|antitrust|settlement|court|investigation|probe)\b/i.test(t)) return 'LITIGATION';
-  if (/\b(sec|fda|usda|ftc|doj|regulatory|regulation|tariff|tariffs|ban|restriction|sanction)\b/i.test(t)) return 'REGULATORY';
-  if (/\b(acquire|acquisition|merger|buyout|deal|partnership|joint venture)\b/i.test(t)) return 'MA_DEAL';
-  if (/\b(upgrade|upgraded|downgrade|downgraded|price target|analyst|overweight|underweight|buyback|dividend)\b/i.test(t)) return 'ANALYST';
+  if (/\b(sec|fda|usda|ftc|doj|regulatory|regulation|tariff|tariffs|ban|restriction|sanction|congress|lawmaker|legislation|ai safety)\b/i.test(t)) return 'REGULATORY';
+  if (/\b(dividend|dividends|ex-dividend|quarterly payout|payout ratio)\b/i.test(t)) return 'DIVIDEND';
+  if (/\b(acquire|acquisition|merger|buyout|takeover|joint venture|billion deal|million deal|partnership deal|m&a)\b/i.test(t)) return 'MA_DEAL';
+  if (/\b(upgrade|upgraded|downgrade|downgraded|price target|analyst|overweight|underweight)\b/i.test(t)) return 'ANALYST';
+  if (/\b(buyback|share repurchase|partnership|restructuring|board|ceo|cfo)\b/i.test(t)) return 'CORPORATE';
   if (/\b(fed|fomc|cpi|inflation|interest rate|yield|treasury|gdp|jobs report|opec)\b/i.test(t)) return 'MACRO';
-  if (/\b(surge|plunge|rally|selloff|sell-off|breakout|drop|tumble|all-time high|52-week)\b/i.test(t)) return 'MARKET_MOVE';
+  if (/\b(surge|plunge|rally|selloff|sell-off|breakout|drop|tumble|jump|jumps|all-time high|52-week)\b/i.test(t)) return 'MARKET_MOVE';
   return 'GENERAL';
 }
 
@@ -438,7 +440,7 @@ export async function getNewsAndSentiment(assetName: string, assetType = 'crypto
     return new RegExp(`\\b${escaped}\\b`, 'i').test(textLower);
   };
   const earningsRegex = /\b(quarterly results|10-q|10-k|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|reports?\s+(?:q[1-4]\s+)?earnings|upcoming earnings|ahead of earnings|earnings call|guidance|revenue beat)\b/i;
-  const retrospectiveEarningsRegex = /\b(since last earnings|since earnings|after its latest earnings)\b/i;
+  const retrospectiveEarningsRegex = /\b(since last earnings|since earnings|after its latest earnings|dividend|ex-dividend|weeks ago|months ago)\b/i;
 
   const rawItems: Array<{ title: string; link?: string; source?: string; pub_ts?: number; age_label?: string; defaultSource: string }> = [];
   await Promise.all([

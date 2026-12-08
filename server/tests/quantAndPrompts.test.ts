@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildFinancialReportPrompts,
+  buildReportNarrativeEnrichmentMessages,
   getAssetClassPromptGuidelines,
   isCompleteReport,
 } from '../ai/promptBuilder.ts';
@@ -32,7 +33,11 @@ import {
   parseTradingViewScannerRow,
   pickBestTradingViewStockSymbol,
 } from '../providers/tradingViewProvider.ts';
-import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
+import {
+  buildQuantitativeReport,
+  normalizeEkavicaText,
+  sanitizeNarrativeEnrichment,
+} from '../quant/reportBuilder.ts';
 import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
 import { isStablecoinAsset } from '../types.ts';
@@ -67,7 +72,7 @@ function makeHistory(count: number, startPrice: number, dailyDrift: number, volu
 }
 
 describe('calcSwingTradeSetup', () => {
-  it('computes exact LONG R:R edges and clamps entry_low above nearest SMA support', () => {
+  it('computes structural LONG stop/target & exact R:R edges and clamps entry_low above nearest SMA support', () => {
     const setup = calcSwingTradeSetup({
       price: 100,
       stance: 'BULLISH',
@@ -77,22 +82,23 @@ describe('calcSwingTradeSetup', () => {
         SMA_20: 98.5,
         SMA_50: 95,
         Swing_Low_20: 93,
-        Swing_High_20: 106,
+        Swing_High_20: 112,
         BB_lower: 94,
-        BB_upper: 105,
+        BB_upper: 112.5,
       },
     });
 
     assert.equal(setup.direction, 'LONG');
-    assert.equal(setup.stop_loss, 94);
-    assert.equal(setup.target_1, 109.6);
-    assert.equal(setup.target_2, 115.2);
+    // Stop anchored below structural SMA_50 (95 - 0.35*4 = 93.6) and Target 1 anchored to Swing_High_20 (112)
+    assert.equal(setup.stop_loss, 93.6);
+    assert.equal(setup.target_1, 112);
+    assert.ok(setup.target_2 > setup.target_1);
     assert.equal(setup.soft_invalidation, 98.5);
     assert.ok(setup.entry_low > 98.5, `Expected entry_low (${setup.entry_low}) > SMA20 soft invalidation (98.5)`);
     assert.ok(setup.rr_entry_low !== undefined && setup.rr_entry_high !== undefined);
     assert.ok(setup.rr_entry_low > setup.risk_reward && setup.risk_reward > setup.rr_entry_high);
 
-    const expectedCurrentRR = Number(((109.6 - 100) / (100 - 94)).toFixed(2));
+    const expectedCurrentRR = Number(((112 - 100) / (100 - 93.6)).toFixed(2));
     assert.equal(setup.risk_reward, expectedCurrentRR);
   });
 
@@ -188,7 +194,7 @@ describe('computeFullIndicators, deriveMarketRegimeContext & buildQuantitativeAn
     assert.ok(forecast.bear < lastPx && lastPx < forecast.expected && forecast.expected < forecast.bull);
   });
 
-  it('detects DOWNTREND + DISTRIBUCIJA + earnings risk -> HIGH risk SELL', () => {
+  it('detects DOWNTREND + DISTRIBUCIJA + earnings risk -> HIGH risk REDUCE/HOLD when RSI is deeply oversold (<30) and SELL when momentum has room', () => {
     const hist = makeHistory(200, 300, -0.004, 'down');
     const lastPx = hist[hist.length - 1].price;
     const ind = computeFullIndicators(hist);
@@ -197,7 +203,7 @@ describe('computeFullIndicators, deriveMarketRegimeContext & buildQuantitativeAn
     assert.equal(regime.trend_regime, 'STRONG_DOWNTREND');
     assert.equal(regime.obv_trend, 'DISTRIBUCIJA');
 
-    const quant = buildQuantitativeAnalysis({
+    const quantOversold = buildQuantitativeAnalysis({
       assetName: 'Alphabet Inc.',
       ticker: 'GOOG',
       assetType: 'stock',
@@ -226,10 +232,54 @@ describe('computeFullIndicators, deriveMarketRegimeContext & buildQuantitativeAn
       premiumNews: [],
     });
 
-    assert.equal(quant.stance, 'BEARISH');
-    assert.equal(quant.recommendation, 'SELL');
-    assert.equal(quant.risk_level, 'HIGH');
-    const forecast = quant.forecast as { expected: number; bull: number; bear: number };
+    assert.equal(quantOversold.market_outlook, 'BEARISH');
+    assert.equal(quantOversold.trade_action, 'REDUCE');
+    assert.equal(quantOversold.setup_status, 'CONDITIONAL');
+    assert.equal(quantOversold.risk_level, 'HIGH');
+
+    // Now test confirmed SHORT SELL when RSI is not oversold (>= 30) and room exists below price
+    const indBearValid = {
+      ...ind,
+      RSI_14: 38.5,
+      Low_52W: Number((lastPx * 0.72).toFixed(2)),
+      Swing_Low_20: Number((lastPx * 0.78).toFixed(2)),
+      BB_lower: Number((lastPx * 0.85).toFixed(2)),
+    };
+    const quantSell = buildQuantitativeAnalysis({
+      assetName: 'Alphabet Inc.',
+      ticker: 'GOOG',
+      assetType: 'stock',
+      price: lastPx,
+      change24h: -2.4,
+      fullIndicators: indBearValid,
+      trendRegime: 'STRONG_DOWNTREND',
+      rvol: 1.5,
+      obvTrend: 'DISTRIBUCIJA',
+      newsSentimentData: {
+        overall_sentiment: 0.22,
+        sentiment_category: 'NEGATIVE',
+        headlines: [{ text: 'Alphabet misses cloud guidance ahead of earnings', sentiment: 'negative' }],
+        earnings_alert: true,
+        earnings_headline: 'Alphabet ahead of earnings call',
+      },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: {
+        benchmark: 'S&P 500',
+        asset_return_30d: -11.2,
+        benchmark_return_30d: 1.5,
+        spread_pct: -12.7,
+        status: 'UNDERPERFORM',
+      },
+      premiumNews: [],
+    });
+
+    assert.equal(quantSell.stance, 'BEARISH');
+    assert.equal(quantSell.trade_action, 'SELL');
+    assert.equal(quantSell.recommendation, 'SELL');
+    assert.equal(quantSell.setup_status, 'CONFIRMED');
+    assert.equal(quantSell.risk_level, 'HIGH');
+    const forecast = quantSell.forecast as { expected: number; bull: number; bear: number };
     assert.ok(forecast.expected < lastPx);
   });
 
@@ -485,12 +535,12 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
     assert.match(report, /\*\*Makro kontekst \(DXY & US 10Y Prinos — korelacija\):\*\*/);
   });
 
-  it('evaluates Screener best_rr and rr_meets_2 deterministically across LONG and SHORT setups', () => {
+  it('evaluates Screener best_rr and rr_meets_2 deterministically across LONG and SHORT structural setups', () => {
     const longSetup = calcSwingTradeSetup({
       price: 100,
       stance: 'BULLISH',
       recommendation: 'BUY',
-      indicators: { ATR_14: 4, SMA_20: 97, Swing_Low_20: 93, Swing_High_20: 106 },
+      indicators: { ATR_14: 4, SMA_20: 97, Swing_Low_20: 94, Swing_High_20: 112 },
     });
     const bestLongRr = Math.max(longSetup.risk_reward, longSetup.rr_entry_low ?? longSetup.risk_reward);
     assert.ok(bestLongRr >= 2.0, `Expected LONG entry edge best_rr (${bestLongRr}) >= 2.0`);
@@ -499,10 +549,20 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
       price: 255,
       stance: 'BEARISH',
       recommendation: 'SELL',
-      indicators: { ATR_14: 9, SMA_20: 259, Swing_Low_20: 245, Swing_High_20: 268 },
+      indicators: { ATR_14: 9, SMA_20: 259, Swing_Low_20: 230, Swing_High_20: 268 },
     });
     const bestShortRr = Math.max(shortSetup.risk_reward, shortSetup.rr_entry_high ?? shortSetup.risk_reward);
     assert.ok(bestShortRr >= 2.0, `Expected SHORT entry edge best_rr (${bestShortRr}) >= 2.0`);
+
+    // Tight ceiling (104.5) should yield low structural R:R (< 1.5), NOT hardcoded 1.60
+    const cappedLong = calcSwingTradeSetup({
+      price: 100,
+      stance: 'BULLISH',
+      recommendation: 'BUY',
+      indicators: { ATR_14: 4, SMA_20: 97, Swing_Low_20: 93, Swing_High_20: 104.5 },
+    });
+    assert.equal(cappedLong.target_1, 104.5);
+    assert.ok(cappedLong.risk_reward < 1.2, `Expected capped structural RR < 1.2, got ${cappedLong.risk_reward}`);
   });
 
   it('derives dist_to_entry_pct, target_pct, in_entry_zone, target_2, and extreme RSI cautions', () => {
@@ -566,7 +626,7 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
     assert.equal(inZoneMetrics.rsi_caution, null);
   });
 
-  it('flags 52W structural_blocker and embeds Stop-vs-SMA, RSI 30-40, and risk-vs-exposure into prompts and fallback', () => {
+  it('anchors Target 1 directly to 52W floor and embeds Stop-vs-SMA, RSI 30-40, and risk-vs-exposure into prompts and fallback', () => {
     const ind: Record<string, number | null> = {
       ATR_14: 13.02,
       ATR_pct: 9.38,
@@ -588,9 +648,9 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
       indicators: ind,
     });
 
-    assert.equal(setup.structural_blocker, 124.5);
-    assert.equal(setup.structural_blocker_label, '52W dno');
-    assert.ok(typeof setup.structural_rr === 'number' && setup.structural_rr < 1.0, `Expected structural_rr < 1.0, got ${setup.structural_rr}`);
+    // Target 1 directly anchors to 52W Low ($124.50) rather than fantasy 2.4xATR below it
+    assert.equal(setup.target_1, 124.5);
+    assert.ok(setup.risk_reward < 1.0, `Expected structural R:R to 52W low < 1.0, got ${setup.risk_reward}`);
 
     const { userMsg } = buildFinancialReportPrompts({
       instrumentName: 'NVIDIA Corporation',
@@ -607,7 +667,7 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
       relativeStrength: null,
       l2Zones: null,
       futures: null,
-      quantAnchor: { recommendation: 'SELL', stance: 'BEARISH', risk_level: 'HIGH' },
+      quantAnchor: { recommendation: 'HOLD', stance: 'BEARISH', market_outlook: 'BEARISH', trade_action: 'REDUCE', setup_status: 'CONDITIONAL', risk_level: 'HIGH' },
       quantSetup: setup,
       quantForecast: { expected: 112, bull: 158.34, bear: 89.33, confidence: 64 },
       latestDollarVol: 47_455_057_151,
@@ -618,7 +678,6 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
 
     assert.match(userMsg, /NIJE još oversold jer je >= 30/);
     assert.match(userMsg, /ISPOD SMA_200 \(\$201\.77/);
-    assert.match(userMsg, /STRUKTURNA PREPREKA PRE TARGET 1: 52W dno \(\$124\.50\)/);
     assert.match(userMsg, /nominalna veličina pozicije iznosi/);
 
     const fallback = buildQuantitativeReport({
@@ -642,7 +701,7 @@ describe('Live Macro Context (DXY & US 10Y) and Screener R:R edge logic', () => 
 
     assert.equal(isCompleteReport(fallback), true);
     assert.match(fallback, /RVOL \(20D\)/);
-    assert.match(fallback, /Realni R:R do prvog zida iznosi samo \*\*1:0\.73\*\*/);
+    assert.match(fallback, /direktno vezan za \*\*52W dno \(\$124\.50\)\*\*/);
   });
 });
 
@@ -1922,6 +1981,220 @@ describe('TradingView Scanner Consensus & Wall Street Analyst Targets', () => {
     assert.equal(isCompleteReport(fallback), true);
     assert.match(fallback, /\*\*TradingView & Wall Street Konsenzus \(NYSE:MGA\):\*\*/);
     assert.match(fallback, /1Y Target Prosek \*\*\$71\.76\*\*/);
+  });
+});
+
+describe('Report Quality Audit & Option 1 Architecture', () => {
+  it('prevents BEARISH outlook in TRANSITION above SMA_200 when short-term momentum is rising (MSFT rule)', () => {
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Microsoft Corporation',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      price: 476.88,
+      change24h: 3.99,
+      fullIndicators: {
+        SMA_20: 493.98,
+        SMA_50: 514.94,
+        SMA_200: 447.89,
+        ATR_14: 16.13,
+        ATR_pct: 3.38,
+        RSI_14: 42.3,
+        RSI_5d_change: 8.1,
+        MACD: -8.5,
+        MACD_signal: -10.2,
+        MACD_histogram: -1.4,
+        MACD_hist_dir_code: 1,
+        ADX_14: 21.0,
+        Low_52W: 349.2,
+        High_52W: 559.15,
+        Swing_Low_20: 446.13,
+        Swing_High_20: 505.0,
+      },
+      trendRegime: 'TRANSITION',
+      rvol: 0.96,
+      obvTrend: 'NEUTRALNO',
+      newsSentimentData: {
+        overall_sentiment: 0.5,
+        sentiment_category: 'NEUTRAL',
+        headlines: [],
+      },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: {
+        benchmark: 'S&P 500',
+        asset_return_30d: -4.2,
+        benchmark_return_30d: 1.5,
+        spread_pct: -5.7,
+        status: 'UNDERPERFORM',
+      },
+      premiumNews: [],
+    });
+
+    assert.notEqual(quant.market_outlook, 'BEARISH');
+    assert.equal(quant.market_outlook, 'NEUTRAL');
+    assert.notEqual(quant.trade_action, 'SELL');
+    const setup = quant.trade_setup as ReturnType<typeof calcSwingTradeSetup>;
+    assert.ok(setup.pullback_strategy);
+    assert.ok(
+      setup.pullback_strategy.entry_high - setup.pullback_strategy.entry_low >= setup.atr14 * 0.4,
+      'Pullback zone width should be meaningful (>= 0.4xATR)'
+    );
+  });
+
+  it('never emits SELL + CONDITIONAL contradiction and blocks SELL in RANGE or weak R:R (GOOGL rule)', () => {
+    const quantRange = buildQuantitativeAnalysis({
+      assetName: 'Alphabet Inc.',
+      ticker: 'GOOGL',
+      assetType: 'stock',
+      price: 280.06,
+      change24h: -1.6,
+      fullIndicators: {
+        SMA_20: 282,
+        SMA_50: 307,
+        SMA_200: 333,
+        ATR_14: 11.2,
+        ATR_pct: 4.0,
+        RSI_14: 44.0,
+        ADX_14: 16.9,
+        MACD_histogram: -1.8,
+        MACD_hist_dir_code: -1,
+        Low_52W: 260.69,
+        High_52W: 404.47,
+        Swing_Low_20: 260.69,
+        Swing_High_20: 305.0,
+      },
+      trendRegime: 'RANGE',
+      rvol: 0.73,
+      obvTrend: 'DISTRIBUCIJA',
+      newsSentimentData: {
+        overall_sentiment: 0.35,
+        sentiment_category: 'NEGATIVE',
+        headlines: [],
+      },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+    });
+
+    assert.notEqual(quantRange.trade_action, 'SELL');
+    assert.equal(quantRange.setup_status, 'CONDITIONAL');
+    const setup = quantRange.trade_setup as ReturnType<typeof calcSwingTradeSetup>;
+    assert.equal(setup.target_1, 260.69);
+  });
+
+  it('classifies dividend and Cramer deal headlines accurately and checks SEC filing dates & one-time gain anomalies in code', () => {
+    assert.equal(classifyNewsEventType('Microsoft declares quarterly cash dividend of $0.83'), 'DIVIDEND');
+    assert.notEqual(classifyNewsEventType('Jim Cramer: What is the deal with mega-cap tech?'), 'MA_DEAL');
+    assert.equal(classifyNewsEventType('Microsoft completes $69B Activision acquisition deal'), 'MA_DEAL');
+
+    const sec = SecEdgarProvider._enrichWithPrice(
+      {
+        ticker: 'GOOGL',
+        cik: '0001652044',
+        entity_name: 'Alphabet Inc.',
+        latest_form: '10-K',
+        revenue: 402_840_000_000,
+        ttm_revenue: 471_100_000_000,
+        operating_income: 129_000_000_000,
+        ttm_operating_income: 157_000_000_000,
+        net_income: 132_200_000_000,
+        ttm_net_income: 170_000_000_000,
+        operating_margin_pct: 33.3,
+        one_time_gain_anomaly: {
+          detected: true,
+          net_income: 170_000_000_000,
+          operating_income: 157_000_000_000,
+          period_label: 'TTM',
+          note: 'Neto dobit prelazi EBIT zbog jednokratnih investicionih dobitaka.',
+        },
+        shares_outstanding: 12_200_000_000,
+        recent_filings: [
+          { form: '8-K', filing_date: '2026-11-05' },
+          { form: '10-Q', filing_date: '2026-10-28' },
+        ],
+        source: 'SEC EDGAR',
+      },
+      280.06,
+      '2026-12-08'
+    );
+
+    assert.equal(sec.filing_date_check?.all_filings_past_or_today, true);
+    assert.equal(sec.filing_date_check?.future_dated_count, 0);
+    assert.equal(sec.recent_filings[0].is_future_dated, false);
+    assert.equal(sec.recent_filings[0].days_ago, 33);
+    assert.equal(sec.one_time_gain_anomaly?.detected, true);
+  });
+
+  it('sanitizes ijekavica and injects Option 1 JSON narrative enrichment into buildQuantitativeReport', () => {
+    assert.equal(
+      normalizeEkavicaText('Prosječna cijena dionice sa udjelom promjene.'),
+      'Prosečna cena akcije sa udelom promene.'
+    );
+
+    // Strips hallucinated future-date SEC claims cleanly
+    const cleaned = sanitizeNarrativeEnrichment({
+      daily_driver_summary: 'Prosječna cijena je skočila zbog AI predloga zakona u Kongresu.',
+      anomaly_commentary: 'Prijave su datirane posle 08.12.2026.',
+      signal_conflict_synthesis: 'Režim je TRANSITION, pa je NEUTRAL opravdan dok se ne probije SMA-20.',
+      key_news_catalysts: [
+        { headline_topic: 'AI bezbednost', impact: 'BULLISH', why_it_matters: 'Pokrenuo jutarnji rast dionice.' },
+      ],
+    });
+
+    assert.ok(cleaned);
+    assert.match(cleaned.daily_driver_summary, /Prosečna cena/);
+    assert.equal(cleaned.anomaly_commentary, null);
+    assert.match(cleaned.key_news_catalysts[0].why_it_matters, /akcije/);
+
+    const hist = makeHistory(210, 450, 0.0005, 'flat');
+    const price = hist[hist.length - 1].price;
+    const ind = computeFullIndicators(hist);
+    const regime = deriveMarketRegimeContext(price, ind);
+    const report = buildQuantitativeReport({
+      instrumentName: 'Microsoft Corporation',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      price,
+      change: 3.99,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: 'TRANSITION',
+      rvol: 0.96,
+      obvTrend: 'NEUTRALNO',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih tržišta.',
+      regimeDetail: regime,
+      narrativeEnrichment: cleaned,
+    });
+
+    assert.equal(isCompleteReport(report), true);
+    assert.match(report, /obim blizu 20D proseka/);
+    assert.doesNotMatch(report, /nizak RVOL/i);
+    assert.match(report, /Glavni pokretač iz vesti \(AI JSON\)/);
+    assert.match(report, /Sažetak ključnih katalizatora \(AI JSON\)/);
+
+    const msgs = buildReportNarrativeEnrichmentMessages({
+      instrumentName: 'Microsoft Corporation',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      today: '08.12.2026.',
+      price,
+      change: 3.99,
+      trendRegime: 'TRANSITION',
+      marketOutlook: 'NEUTRAL',
+      tradeAction: 'HOLD',
+      setupStatus: 'CONDITIONAL',
+      riskReward: 1.45,
+      heads: ['[REGULATORY] Brad Smith proposes 5-point AI legislation'],
+      newsSentimentCategory: 'NEUTRAL',
+    });
+    assert.equal(msgs.length, 2);
+    assert.match(msgs[0].content, /dividende NIJE izvor gap rizika/i);
   });
 });
 

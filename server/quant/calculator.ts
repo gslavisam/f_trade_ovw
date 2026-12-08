@@ -902,11 +902,69 @@ export function calcSwingTradeSetup(params: {
   const bbUp = typeof indicators.BB_upper === 'number' ? indicators.BB_upper : swingHigh;
   const sma20 = typeof indicators.SMA_20 === 'number' && indicators.SMA_20 > 0 ? indicators.SMA_20 : null;
   const sma50 = typeof indicators.SMA_50 === 'number' && indicators.SMA_50 > 0 ? indicators.SMA_50 : null;
+  const sma200 = typeof indicators.SMA_200 === 'number' && indicators.SMA_200 > 0 ? indicators.SMA_200 : null;
+  const high52 = typeof indicators.High_52W === 'number' && indicators.High_52W > 0 ? indicators.High_52W : null;
+  const low52 = typeof indicators.Low_52W === 'number' && indicators.Low_52W > 0 ? indicators.Low_52W : null;
 
   const fallbackSup = rnd(Math.max(p * 0.7, Math.min(p * 0.99, (swingLow + bbLow) / 2)));
   const fallbackRes = rnd(Math.min(p * 1.35, Math.max(p * 1.01, (swingHigh + bbUp) / 2)));
   const support = marketStructure?.nearest_support ?? fallbackSup;
   const resistance = marketStructure?.nearest_resistance ?? fallbackRes;
+
+  const dedupeNear = (vals: number[], asc: boolean): number[] => {
+    const sorted = vals
+      .filter((v) => Number.isFinite(v) && v > 0)
+      .sort((a, b) => (asc ? a - b : b - a));
+    const out: number[] = [];
+    for (const v of sorted) {
+      if (out.length === 0 || Math.abs(v - out[out.length - 1]) / p >= 0.006) {
+        out.push(v);
+      }
+    }
+    return out;
+  };
+
+  const structuralSupports = dedupeNear(
+    [
+      ...(marketStructure?.support_levels || []),
+      ...(low52 !== null ? [low52] : []),
+      ...(sma200 !== null ? [sma200] : []),
+      ...(sma50 !== null ? [sma50] : []),
+      swingLow,
+      ...(marketStructure?.support_levels?.length ? [] : [bbLow]),
+    ].filter((v) => Number.isFinite(v) && v < p * 0.996 && v >= p * 0.55),
+    false
+  );
+
+  const structuralResistances = dedupeNear(
+    [
+      ...(marketStructure?.resistance_levels || []),
+      ...(high52 !== null ? [high52] : []),
+      ...(sma200 !== null ? [sma200] : []),
+      ...(sma50 !== null ? [sma50] : []),
+      swingHigh,
+      ...(marketStructure?.resistance_levels?.length ? [] : [bbUp]),
+    ].filter((v) => Number.isFinite(v) && v > p * 1.004 && v <= p * 1.65),
+    true
+  );
+
+  const stopSupCandidates = dedupeNear(
+    [
+      ...structuralSupports,
+      ...(sma20 !== null && sma20 < p * 0.996 ? [sma20] : []),
+    ],
+    false
+  );
+  const stopResCandidates = dedupeNear(
+    [
+      ...structuralResistances,
+      ...(sma20 !== null && sma20 > p * 1.004 ? [sma20] : []),
+    ],
+    true
+  );
+
+  const supTargetCands = structuralSupports.filter((v) => v <= p - atr * 0.85);
+  const resTargetCands = structuralResistances.filter((v) => v >= p + atr * 0.85);
 
   const recUpper = recommendation.toUpperCase();
   const stanceUpper = stance.toUpperCase();
@@ -917,19 +975,33 @@ export function calcSwingTradeSetup(params: {
         ? 'LONG'
         : 'NEUTRAL';
 
-  let entryLow = p - atr * 0.35;
+  let entryLow = p - atr * 0.5;
   let entryHigh = p + atr * 0.15;
-  let stopLoss = p - atr * 1.5;
+  let stopLoss = p - atr * 1.65;
   let target1 = p + atr * 2.4;
   let target2 = p + atr * 3.8;
   let softInvalidation: number | undefined;
 
   if (direction === 'SHORT') {
+    const resStopAnchor = stopResCandidates.find((v) => v >= p + atr * 0.45 && v <= p + atr * 2.4);
+    stopLoss =
+      resStopAnchor !== undefined
+        ? Math.min(p + atr * 2.6, Math.max(p + atr * 0.85, resStopAnchor + atr * 0.35))
+        : p + atr * 1.65;
+
+    if (supTargetCands.length > 0) {
+      target1 = supTargetCands[0];
+      const nextSup = supTargetCands.find((v) => v <= target1 - atr * 0.8);
+      target2 =
+        nextSup ?? Math.max(p * 0.45, target1 - Math.max(atr * 1.4, (p - target1) * 0.65));
+    } else {
+      const baseRisk = Math.max(atr * 1.1, stopLoss - p);
+      target1 = Math.max(p * 0.55, p - Math.max(atr * 2.4, baseRisk * 1.8));
+      target2 = Math.max(p * 0.45, target1 - atr * 1.5);
+    }
+
     entryLow = p - atr * 0.15;
-    entryHigh = p + atr * 0.35;
-    stopLoss = p + atr * 1.5;
-    target1 = Math.max(p * 0.65, p - atr * 2.4);
-    target2 = Math.max(p * 0.5, p - atr * 3.8);
+    entryHigh = Math.min(stopLoss - atr * 0.55, p + atr * 0.5);
 
     const resMAs = [sma20, sma50]
       .filter((v): v is number => v !== null && v > p * 1.002 && v < stopLoss * 0.995)
@@ -947,6 +1019,25 @@ export function calcSwingTradeSetup(params: {
       softInvalidation = resistance;
     }
   } else {
+    const supStopAnchor = stopSupCandidates.find((v) => v <= p - atr * 0.45 && v >= p - atr * 2.4);
+    stopLoss =
+      supStopAnchor !== undefined
+        ? Math.max(p - atr * 2.6, Math.min(p - atr * 0.85, supStopAnchor - atr * 0.35))
+        : p - atr * 1.65;
+
+    if (resTargetCands.length > 0) {
+      target1 = resTargetCands[0];
+      const nextRes = resTargetCands.find((v) => v >= target1 + atr * 0.8);
+      target2 = nextRes ?? target1 + Math.max(atr * 1.4, (target1 - p) * 0.65);
+    } else {
+      const baseRisk = Math.max(atr * 1.1, p - stopLoss);
+      target1 = p + Math.max(atr * 2.4, baseRisk * 1.8);
+      target2 = target1 + atr * 1.5;
+    }
+
+    entryLow = Math.max(stopLoss + atr * 0.55, p - atr * 0.5);
+    entryHigh = p + atr * 0.15;
+
     const supMAs = [sma20, sma50]
       .filter((v): v is number => v !== null && v < p * 0.998 && v > stopLoss * 1.005)
       .sort((a, b) => b - a);
@@ -995,9 +1086,6 @@ export function calcSwingTradeSetup(params: {
   const netRr = calcDirRR(spotDir, entryRefFinal, stopLossFinal, target1Final, true);
   const rrEntryLow = calcDirRR(spotDir, entryLowFinal, stopLossFinal, target1Final, false);
   const rrEntryHigh = calcDirRR(spotDir, entryHighFinal, stopLossFinal, target1Final, false);
-
-  const high52 = typeof indicators.High_52W === 'number' && indicators.High_52W > 0 ? indicators.High_52W : null;
-  const low52 = typeof indicators.Low_52W === 'number' && indicators.Low_52W > 0 ? indicators.Low_52W : null;
 
   let structuralBlocker: number | undefined;
   let structuralBlockerLabel: string | undefined;
@@ -1052,22 +1140,24 @@ export function calcSwingTradeSetup(params: {
   const branchRiskCapPct = atrPct >= 5 ? 0.5 : 1.0;
 
   if (direction === 'SHORT') {
-    const resCands = [sma20, sma50, resistance]
-      .filter((v): v is number => typeof v === 'number' && v > p * 1.002 && v <= p * 1.15);
-    const pbRef = resCands.length > 0 ? Math.min(...resCands) : Math.min(resistance, p + atr * 0.6);
-    const pbLow = rnd(Math.max(p * 1.002, pbRef - atr * 0.25));
-    const pbHigh = rnd(Math.max(pbLow + atr * 0.18, Math.min(resistance, pbRef + atr * 0.25)));
-    const pbStop = rnd(Math.max(pbHigh + atr * 1.05, resistance + atr * 0.65));
+    const resCands = [sma20, sma50, sma200, resistance, ...structuralResistances]
+      .filter((v): v is number => typeof v === 'number' && v >= p + atr * 0.35 && v <= p * 1.18);
+    const pbRef = resCands.length > 0 ? Math.min(...resCands) : Math.min(resistance > p + atr * 0.35 ? resistance : p + atr * 0.9, p + atr * 1.15);
+    const pbLow = rnd(Math.max(p + atr * 0.25, pbRef - atr * 0.25));
+    const pbHigh = rnd(Math.max(pbLow + atr * 0.45, pbRef + atr * 0.25));
+    const pbStop = rnd(Math.max(pbHigh + atr * 0.9, resistance + atr * 0.55));
     const pbMid = (pbLow + pbHigh) / 2;
-    const pbT1 = rnd(Math.max(p * 0.55, Math.min(target1Final, support)));
-    const pbT2 = rnd(Math.max(p * 0.45, Math.min(target2Final, pbT1 - atr * 1.2)));
+    const pbTargetSup = supTargetCands.find((v) => v <= pbLow - atr * 0.8);
+    const pbT1 = rnd(pbTargetSup ?? Math.min(target1Final, support, pbLow - atr * 1.2));
+    const pbNextSup = supTargetCands.find((v) => v <= pbT1 - atr * 0.7);
+    const pbT2 = rnd(Math.max(p * 0.45, pbNextSup ?? pbT1 - atr * 1.2));
     const pbSizing = calcStrategyPositionSizing(pbLow, pbHigh, pbStop, branchRiskCapPct);
     pullbackStrategy = {
       name: 'PULLBACK',
       label: 'Strategija A: Rally-Pullback SHORT (odbijanje od otpora)',
       direction: 'SHORT',
       status: p >= pbLow && p <= pbHigh && !entryCaution ? 'ACTIVE' : 'CONDITIONAL',
-      condition: `Odbitak cene ka zoni otpora $${fmt(pbLow)}–$${fmt(pbHigh)} uz pojavu slabosti bez zatvaranja iznad $${fmt(resistance)}.`,
+      condition: `Odbitak cene ka zoni otpora $${fmt(pbLow)}–$${fmt(pbHigh)} uz pojavu slabosti bez zatvaranja iznad $${fmt(Math.max(resistance, pbHigh))}.`,
       entry_low: pbLow,
       entry_high: pbHigh,
       stop_loss: pbStop,
@@ -1081,11 +1171,13 @@ export function calcSwingTradeSetup(params: {
     };
 
     const bdHigh = rnd(Math.max(0.0001, support * 0.998));
-    const bdLow = rnd(Math.max(0.0001, Math.min(bdHigh - atr * 0.05, support - atr * 0.35)));
-    const bdStop = rnd(support + atr * 1.25);
+    const bdLow = rnd(Math.max(0.0001, Math.min(bdHigh - atr * 0.35, support - atr * 0.45)));
+    const bdStop = rnd(support + atr * 1.15);
     const bdMid = (bdLow + bdHigh) / 2;
-    const bdT1 = rnd(Math.max(0.0001, bdLow - atr * 2.2));
-    const bdT2 = rnd(Math.max(0.0001, bdT1 - atr * 1.4));
+    const bdTargetSup = structuralSupports.find((v) => v <= bdLow - atr * 1.1);
+    const bdT1 = rnd(Math.max(0.0001, bdTargetSup ?? bdLow - atr * 2.2));
+    const bdNextSup = structuralSupports.find((v) => v <= bdT1 - atr * 0.8);
+    const bdT2 = rnd(Math.max(0.0001, bdNextSup ?? bdT1 - atr * 1.4));
     const bdSizing = calcStrategyPositionSizing(bdLow, bdHigh, bdStop, branchRiskCapPct);
     breakoutStrategy = {
       name: 'BREAKOUT',
@@ -1105,23 +1197,24 @@ export function calcSwingTradeSetup(params: {
       invalidation: `Povratak i zatvaranje iznad $${fmt(bdStop)} poništava breakdown SHORT setup i zahteva zatvaranje pozicije.`,
     };
   } else {
-    const supCands = [sma20, sma50, support]
-      .filter((v): v is number => typeof v === 'number' && v > 0 && v < p * 0.996 && v >= p * 0.85);
-    const pbAnchor = supCands.length > 0 ? Math.max(...supCands) : Math.max(support, p - atr * 0.65);
-    const pbLow = rnd(Math.max(0.0001, Math.min(support * 1.003, pbAnchor - atr * 0.2)));
-    const pbHigh = rnd(Math.min(p * 0.994, Math.max(pbLow + atr * 0.15, pbAnchor + atr * 0.25)));
-    const pbStop = rnd(Math.max(0.0001, Math.min(support - atr * 0.65, pbLow - atr * 1.05)));
+    const supCands = [sma20, sma50, sma200, support, ...structuralSupports]
+      .filter((v): v is number => typeof v === 'number' && v > 0 && v <= p - atr * 0.35 && v >= p * 0.82);
+    const pbAnchor = supCands.length > 0 ? Math.max(...supCands) : Math.max(support < p - atr * 0.35 ? support : p - atr * 0.9, p - atr * 1.15);
+    const pbHigh = rnd(Math.min(p - atr * 0.2, pbAnchor + atr * 0.25));
+    const pbLow = rnd(Math.max(0.0001, Math.min(pbAnchor - atr * 0.25, pbHigh - atr * 0.45)));
+    const pbStop = rnd(Math.max(0.0001, Math.min(support - atr * 0.55, pbLow - atr * 0.9)));
     const pbMid = (pbLow + pbHigh) / 2;
-    const pbRisk = Math.max(1e-6, pbMid - pbStop);
-    const pbT1 = rnd(Math.max(target1Final, pbMid + pbRisk * 2.1));
-    const pbT2 = rnd(Math.max(target2Final, pbT1 + atr * 1.2));
+    const pbTargetRes = resTargetCands.find((v) => v >= pbHigh + atr * 0.8);
+    const pbT1 = rnd(pbTargetRes ?? Math.max(target1Final, p + atr * 1.8));
+    const pbNextRes = resTargetCands.find((v) => v >= pbT1 + atr * 0.7);
+    const pbT2 = rnd(pbNextRes ?? pbT1 + atr * 1.2);
     const pbSizing = calcStrategyPositionSizing(pbLow, pbHigh, pbStop, branchRiskCapPct);
     pullbackStrategy = {
       name: 'PULLBACK',
       label: 'Strategija A: Pullback LONG (ulaz na podršci)',
       direction: 'LONG',
       status: p >= pbLow && p <= pbHigh && !entryCaution ? 'ACTIVE' : 'CONDITIONAL',
-      condition: `Povratak cene u zonu podrške $${fmt(pbLow)}–$${fmt(pbHigh)} uz potvrdu odbrane iznad $${fmt(support)}.`,
+      condition: `Povratak cene u zonu podrške $${fmt(pbLow)}–$${fmt(pbHigh)} uz potvrdu odbrane iznad $${fmt(Math.min(support, pbLow))}.`,
       entry_low: pbLow,
       entry_high: pbHigh,
       stop_loss: pbStop,
@@ -1134,13 +1227,14 @@ export function calcSwingTradeSetup(params: {
       invalidation: `Dnevno zatvaranje ispod $${fmt(pbStop)} poništava LONG pullback scenario i aktivira izlaz iz pozicije.`,
     };
 
-    const boLow = rnd(resistance * 1.002);
-    const boHigh = rnd(Math.max(boLow + atr * 0.12, resistance + atr * 0.42));
-    const boStop = rnd(Math.max(0.0001, Math.min(resistance - atr * 0.95, boLow - atr * 1.35)));
+    const boLow = rnd(Math.max(resistance * 1.002, pbHigh + atr * 0.2));
+    const boHigh = rnd(Math.max(boLow + atr * 0.35, resistance + atr * 0.45));
+    const boStop = rnd(Math.max(0.0001, Math.min(resistance - atr * 0.8, boLow - atr * 1.1)));
+    const boTargetRes = structuralResistances.find((v) => v >= boHigh + atr * 1.1);
+    const boT1 = rnd(boTargetRes ?? Math.max(target1Final, boHigh + Math.max(atr * 2.0, (resistance - support) * 0.75)));
+    const boNextRes = structuralResistances.find((v) => v >= boT1 + atr * 0.8);
+    const boT2 = rnd(boNextRes ?? boT1 + atr * 1.4);
     const boMid = (boLow + boHigh) / 2;
-    const boRisk = Math.max(1e-6, boMid - boStop);
-    const boT1 = rnd(Math.max(target1Final, boHigh + atr * 1.9, boMid + boRisk * 2.0));
-    const boT2 = rnd(Math.max(target2Final, boT1 + atr * 1.3));
     const boSizing = calcStrategyPositionSizing(boLow, boHigh, boStop, branchRiskCapPct);
     breakoutStrategy = {
       name: 'BREAKOUT',
@@ -1549,12 +1643,22 @@ export function buildQuantitativeAnalysis(params: {
 
   const macdHist = fullIndicators.MACD_histogram;
   const macd = fullIndicators.MACD;
+  const macdDirCode = fullIndicators.MACD_hist_dir_code;
+  const rsi5dChange = fullIndicators.RSI_5d_change;
   if (typeof macdHist === 'number') {
-    if (macdHist > 0) score += 0.75;
-    else if (macdHist < 0) score -= 0.75;
+    if (macdHist > 0) {
+      score += macdDirCode === -1 ? 0.25 : 0.75;
+    } else if (macdHist < 0) {
+      score -= macdDirCode === 1 ? 0.25 : 0.75;
+    }
   } else if (typeof macd === 'number') {
     if (macd > 0) score += 0.75;
     else if (macd < 0) score -= 0.75;
+  }
+
+  if (typeof rsi5dChange === 'number') {
+    if (rsi5dChange >= 5 && change24h > 0) score += 0.45;
+    else if (rsi5dChange <= -5 && change24h < 0) score -= 0.45;
   }
 
   if (rvol !== null && rvol >= 1.25) {
@@ -1589,10 +1693,39 @@ export function buildQuantitativeAnalysis(params: {
   if (newsCat === 'POSITIVE') score += 1;
   else if (newsCat === 'NEGATIVE') score -= 1;
 
-  const marketOutlook: MarketOutlook =
+  const sma200 = fullIndicators.SMA_200;
+  const aboveSma200 = typeof sma200 === 'number' && sma200 > 0 && price > sma200;
+  const momentumRising =
+    (typeof rsi5dChange === 'number' && rsi5dChange >= 3) &&
+    (macdDirCode === 1 || change24h >= 1.5);
+
+  let marketOutlook: MarketOutlook =
     score >= 1.25 ? 'BULLISH' : score <= -1.25 ? 'BEARISH' : 'NEUTRAL';
+
+  // Rule: Do not classify as BEARISH in TRANSITION when above SMA_200 and short-term momentum is rising
+  if (trendRegime === 'TRANSITION' && aboveSma200 && momentumRising && marketOutlook === 'BEARISH') {
+    marketOutlook = 'NEUTRAL';
+  }
+  // Rule: In RANGE (ADX < 18), avoid premature BEARISH bias unless breaking below SMA_200 on negative impulse
+  if (
+    trendRegime === 'RANGE' &&
+    typeof adx === 'number' &&
+    adx < 18 &&
+    marketOutlook === 'BEARISH' &&
+    !(typeof sma200 === 'number' && sma200 > 0 && price < sma200 && change24h < -1.5 && newsCat === 'NEGATIVE')
+  ) {
+    marketOutlook = 'NEUTRAL';
+  }
+
   const stance = marketOutlook;
-  const baseRec = score >= 2.25 ? 'BUY' : score <= -2.25 ? 'SELL' : 'HOLD';
+  const baseRec =
+    marketOutlook === 'NEUTRAL'
+      ? 'HOLD'
+      : score >= 2.25
+        ? 'BUY'
+        : score <= -2.25
+          ? 'SELL'
+          : 'HOLD';
 
   const tradeSetup = calcSwingTradeSetup({
     price,
@@ -1609,7 +1742,7 @@ export function buildQuantitativeAnalysis(params: {
       ? Math.max(tradeSetup.risk_reward, tradeSetup.rr_entry_high ?? tradeSetup.risk_reward)
       : Math.max(tradeSetup.risk_reward, tradeSetup.rr_entry_low ?? tradeSetup.risk_reward);
 
-  // Separate outlook from execution action & setup status
+  // Separate outlook from execution action & setup status (never emit BUY/SELL + CONDITIONAL contradiction)
   let tradeAction: TradeAction = 'HOLD';
   let recommendation: 'BUY' | 'SELL' | 'HOLD' = baseRec;
   let setupStatus: SetupStatus = 'CONDITIONAL';
@@ -1619,24 +1752,38 @@ export function buildQuantitativeAnalysis(params: {
     recommendation = 'HOLD';
     setupStatus = 'INSUFFICIENT_DATA';
   } else if (baseRec === 'BUY') {
-    if (tradeSetup.entry_caution || bestRr < 1.5 || (typeof tradeSetup.structural_rr === 'number' && tradeSetup.structural_rr < 1.2)) {
+    if (
+      tradeSetup.entry_caution ||
+      bestRr < 1.5 ||
+      (typeof tradeSetup.structural_rr === 'number' && tradeSetup.structural_rr < 1.5)
+    ) {
       tradeAction = 'WAIT';
       recommendation = 'HOLD';
       setupStatus = 'CONDITIONAL';
     } else {
       tradeAction = 'BUY';
       recommendation = 'BUY';
-      setupStatus = bestRr >= 2.0 ? 'CONFIRMED' : 'CONDITIONAL';
+      setupStatus = 'CONFIRMED';
     }
   } else if (baseRec === 'SELL') {
-    if (tradeSetup.entry_caution || (typeof rsi === 'number' && rsi < 28)) {
-      tradeAction = 'REDUCE';
-      recommendation = 'SELL';
+    const effectiveBearRr =
+      typeof tradeSetup.structural_rr === 'number'
+        ? Math.min(bestRr, tradeSetup.structural_rr)
+        : bestRr;
+    if (
+      trendRegime === 'RANGE' ||
+      trendRegime === 'TRANSITION' ||
+      tradeSetup.entry_caution ||
+      (typeof rsi === 'number' && rsi < 30) ||
+      effectiveBearRr < 1.5
+    ) {
+      tradeAction = trendRegime === 'STRONG_DOWNTREND' || trendRegime === 'DOWNTREND' ? 'REDUCE' : 'HOLD';
+      recommendation = 'HOLD';
       setupStatus = 'CONDITIONAL';
     } else {
       tradeAction = 'SELL';
       recommendation = 'SELL';
-      setupStatus = bestRr >= 2.0 ? 'CONFIRMED' : 'CONDITIONAL';
+      setupStatus = 'CONFIRMED';
     }
   } else if (marketOutlook === 'BULLISH') {
     tradeAction = 'WAIT';
