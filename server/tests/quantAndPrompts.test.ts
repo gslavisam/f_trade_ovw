@@ -31,7 +31,11 @@ import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
 import { isStablecoinAsset } from '../types.ts';
 import { DailyHistoryService, type PriceHistoryPoint } from '../store.ts';
-import { buildTradingViewUrl, getNewsImpactTag } from '../../src/utils/tradingView.ts';
+import {
+  buildExternalResearchLinks,
+  buildTradingViewUrl,
+  getNewsImpactTag,
+} from '../../src/utils/tradingView.ts';
 
 function makeHistory(count: number, startPrice: number, dailyDrift: number, volumeTrend: 'up' | 'down' | 'flat'): PriceHistoryPoint[] {
   const out: PriceHistoryPoint[] = [];
@@ -1279,6 +1283,24 @@ describe('Sprint 1 Reliability: Stablecoins, Pullback vs Breakout, P0.2/P0.4/P0.
     assert.equal(getNewsImpactTag({ sentiment: 'negative', event_type: 'MARKET_MOVE' }).label, 'Pritisak na cenu');
     assert.equal(getNewsImpactTag({ sentiment: 'neutral', event_type: 'EARNINGS' }).label, 'Rizik iznenađenja');
     assert.equal(getNewsImpactTag({ sentiment: 'neutral', event_type: 'GENERAL' }).label, 'Informativno');
+
+    const stockLinks = buildExternalResearchLinks('AAPL', 'stock', 'AAPL');
+    assert.equal(stockLinks.find((l) => l.id === 'google_finance')?.url, 'https://www.google.com/finance/?q=AAPL');
+    assert.equal(stockLinks.find((l) => l.id === 'perplexity_finance')?.url, 'https://www.perplexity.ai/finance/AAPL');
+    assert.equal(stockLinks.find((l) => l.id === 'yahoo_finance')?.url, 'https://finance.yahoo.com/quote/AAPL');
+    assert.equal(stockLinks.find((l) => l.id === 'finviz')?.url, 'https://finviz.com/quote.ashx?t=AAPL');
+
+    const cryptoLinks = buildExternalResearchLinks('BTC', 'crypto', 'bitcoin');
+    assert.equal(cryptoLinks.find((l) => l.id === 'google_finance')?.url, 'https://www.google.com/finance/quote/BTC-USD');
+    assert.equal(cryptoLinks.find((l) => l.id === 'coinglass')?.url, 'https://www.coinglass.com/currencies/BTC');
+
+    const indexLinks = buildExternalResearchLinks('^GSPC', 'index', '^GSPC');
+    assert.equal(indexLinks.find((l) => l.id === 'google_finance')?.url, 'https://www.google.com/finance/quote/.INX:INDEXSP');
+    assert.equal(indexLinks.find((l) => l.id === 'yahoo_finance')?.url, 'https://finance.yahoo.com/quote/%5EGSPC');
+
+    const commLinks = buildExternalResearchLinks('GC=F', 'commodity', 'GC=F');
+    assert.equal(commLinks.find((l) => l.id === 'google_finance')?.url, 'https://www.google.com/finance/');
+    assert.equal(commLinks.find((l) => l.id === 'yahoo_finance')?.url, 'https://finance.yahoo.com/quote/GC%3DF');
   });
 });
 

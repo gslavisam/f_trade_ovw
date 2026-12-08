@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
   BarChart3,
   Calculator,
+  ChevronDown,
   ChevronRight,
   Coins,
   Crosshair,
@@ -32,7 +33,12 @@ import {
   saveCachedChartHistory,
   upsertLocalTracked,
 } from '../utils/localPersistence.ts';
-import { buildTradingViewUrl, getNewsImpactTag, RTH_ANALYZER_URL } from '../utils/tradingView.ts';
+import {
+  buildExternalResearchLinks,
+  buildTradingViewUrl,
+  getNewsImpactTag,
+  RTH_ANALYZER_URL,
+} from '../utils/tradingView.ts';
 
 interface DetailsViewProps {
   asset: MarketAsset;
@@ -86,10 +92,30 @@ export function DetailsView({
   const [tracking, setTracking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
+  const [extMenuOpen, setExtMenuOpen] = useState(false);
+  const extMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Position size calculator state
   const [capitalInput, setCapitalInput] = useState<string>('10000');
   const [riskPct, setRiskPct] = useState<number>(1);
+
+  useEffect(() => {
+    if (!extMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (extMenuRef.current && !extMenuRef.current.contains(e.target as Node)) {
+        setExtMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExtMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [extMenuOpen]);
 
   const ticker = (asset.ticker || 'UNK').toUpperCase();
   const assetId = asset.id || asset.name.toLowerCase();
@@ -483,6 +509,7 @@ export function DetailsView({
   const earningsHeadline = analysis?.earnings_headline || telemetry?.earnings_headline;
   const signalExplanation = analysis?.signal_explanation || telemetry?.signal_explanation || null;
   const tvUrl = buildTradingViewUrl(ticker, assetType, assetId);
+  const externalLinks = buildExternalResearchLinks(ticker, assetType, assetId);
   const showMixedTvNote =
     !isStablecoin &&
     (trendRegime === 'RANGE' || trendRegime === 'TRANSITION' || Boolean(tradeSetup?.entry_caution));
@@ -696,6 +723,48 @@ export function DetailsView({
             <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
             <span>RTH Analyzer</span>
           </a>
+
+          <div ref={extMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setExtMenuOpen((v) => !v)}
+              aria-expanded={extMenuOpen}
+              aria-haspopup="menu"
+              title="Dodatni eksterni alati za istraživanje instrumenta"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+            >
+              <Globe className="w-3.5 h-3.5 text-slate-400" />
+              <span>Spoljni linkovi</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${extMenuOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {extMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-1.5 w-64 rounded-xl border border-white/[0.12] bg-[#151a24] shadow-2xl py-1.5 z-50"
+              >
+                {externalLinks.map((item) => (
+                  <a
+                    key={item.id}
+                    role="menuitem"
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setExtMenuOpen(false)}
+                    className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-white/[0.06] transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-100">{item.label}</div>
+                      <div className="text-[11px] text-slate-400 truncate">{item.subtitle}</div>
+                    </div>
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

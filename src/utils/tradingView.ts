@@ -55,6 +55,124 @@ export function buildTradingViewUrl(
 
 export const RTH_ANALYZER_URL = 'https://rth-analyzer.vercel.app/';
 
+export interface ExternalResearchLink {
+  id: 'google_finance' | 'perplexity_finance' | 'yahoo_finance' | 'finviz' | 'coinglass';
+  label: string;
+  subtitle: string;
+  url: string;
+}
+
+export function buildExternalResearchLinks(
+  ticker: string,
+  assetType: string,
+  assetId?: string
+): ExternalResearchLink[] {
+  const t = (ticker || '').trim().toUpperCase();
+  const idRaw = (assetId || '').trim();
+  const id = idRaw.toLowerCase();
+  const type = (assetType || 'crypto').trim().toLowerCase();
+  const cleanStockTicker = t.replace(/^\^/, '') || 'AAPL';
+  const cryptoBase = t.replace(/-(USD|USDT)$/i, '').replace(/USDT$/i, '') || t || 'BTC';
+  const isStable = ['USDT', 'USDC', 'DAI', 'FDUSD', 'TUSD', 'USDE', 'PYUSD'].includes(cryptoBase);
+
+  // Google Finance URL
+  let googleUrl = 'https://www.google.com/finance/';
+  if (type === 'crypto') {
+    googleUrl = `https://www.google.com/finance/quote/${encodeURIComponent(cryptoBase)}-USD`;
+  } else if (type === 'index') {
+    if (t === 'SPX' || t === 'GSPC' || t === '^GSPC' || id === '^gspc' || id === 's-p-500') {
+      googleUrl = 'https://www.google.com/finance/quote/.INX:INDEXSP';
+    } else if (t === 'NDX' || t === '^NDX' || t === 'IXIC' || t === '^IXIC' || id === '^ixic' || id === 'nasdaq-100') {
+      googleUrl = 'https://www.google.com/finance/quote/.IXIC:INDEXNASDAQ';
+    } else if (t === 'DJI' || t === '^DJI' || id === '^dji' || id === 'dow-jones') {
+      googleUrl = 'https://www.google.com/finance/quote/.DJI:INDEXDJX';
+    } else if (t === 'RUT' || t === '^RUT' || id === '^rut' || id === 'russell-2000') {
+      googleUrl = 'https://www.google.com/finance/quote/RUT:INDEXRUSSELL';
+    } else if (t === 'VIX' || t === '^VIX' || id === '^vix') {
+      googleUrl = 'https://www.google.com/finance/quote/VIX:INDEXCBOE';
+    } else if (t === 'GDAXI' || t === '^GDAXI' || id === '^gdaxi') {
+      googleUrl = 'https://www.google.com/finance/quote/DAX:INDEXDB';
+    } else if (t === 'FTSE' || t === '^FTSE' || id === '^ftse') {
+      googleUrl = 'https://www.google.com/finance/quote/UKX:INDEXFTSE';
+    } else if (t === 'N225' || t === '^N225' || id === '^n225') {
+      googleUrl = 'https://www.google.com/finance/quote/NI225:INDEXNIKKEI';
+    }
+  } else if (type === 'stock') {
+    googleUrl = `https://www.google.com/finance/?q=${encodeURIComponent(cleanStockTicker)}`;
+  }
+
+  // Perplexity Finance URL
+  let perplexityUrl = 'https://www.perplexity.ai/finance';
+  if (type === 'stock') {
+    perplexityUrl = `https://www.perplexity.ai/finance/${encodeURIComponent(cleanStockTicker)}`;
+  } else if (type === 'crypto' && !isStable) {
+    perplexityUrl = `https://www.perplexity.ai/finance/${encodeURIComponent(cryptoBase)}-USD`;
+  }
+
+  // Yahoo Finance URL
+  let yahooSymbol = cleanStockTicker;
+  if (type === 'crypto') {
+    yahooSymbol = `${cryptoBase}-USD`;
+  } else if (type === 'index') {
+    if (idRaw.startsWith('^')) yahooSymbol = idRaw.toUpperCase();
+    else if (t === 'SPX' || id === 's-p-500') yahooSymbol = '^GSPC';
+    else if (t === 'NDX' || id === 'nasdaq-100') yahooSymbol = '^NDX';
+    else if (t === 'DJI' || id === 'dow-jones') yahooSymbol = '^DJI';
+    else if (t === 'RUT' || id === 'russell-2000') yahooSymbol = '^RUT';
+    else yahooSymbol = t.startsWith('^') ? t : `^${t}`;
+  } else if (type === 'commodity') {
+    if (idRaw.toUpperCase().includes('=F')) yahooSymbol = idRaw.toUpperCase();
+    else if (t.includes('=F')) yahooSymbol = t;
+    else if (t === 'GOLD' || t === 'XAU' || id === 'gold') yahooSymbol = 'GC=F';
+    else if (t === 'SILVER' || t === 'XAG' || id === 'silver') yahooSymbol = 'SI=F';
+    else if (t === 'WTI' || id === 'wti-crude') yahooSymbol = 'CL=F';
+    else if (t === 'BRENT' || id === 'brent-crude') yahooSymbol = 'BZ=F';
+    else if (t === 'NATGAS' || id === 'natural-gas') yahooSymbol = 'NG=F';
+    else if (t === 'COPPER' || id === 'copper') yahooSymbol = 'HG=F';
+    else yahooSymbol = t;
+  }
+  const yahooUrl = `https://finance.yahoo.com/quote/${encodeURIComponent(yahooSymbol)}`;
+
+  const links: ExternalResearchLink[] = [
+    {
+      id: 'google_finance',
+      label: 'Google Finance',
+      subtitle: 'Brza kvota, poređenje & vesti',
+      url: googleUrl,
+    },
+    {
+      id: 'perplexity_finance',
+      label: 'Perplexity Finance',
+      subtitle: 'AI finansijski rezime & zarade',
+      url: perplexityUrl,
+    },
+    {
+      id: 'yahoo_finance',
+      label: 'Yahoo Finance',
+      subtitle: 'Procene analitičara, opcije & kalendar',
+      url: yahooUrl,
+    },
+  ];
+
+  if (type === 'stock') {
+    links.push({
+      id: 'finviz',
+      label: 'Finviz',
+      subtitle: 'Short float, insideri & multiplikatori',
+      url: `https://finviz.com/quote.ashx?t=${encodeURIComponent(cleanStockTicker)}`,
+    });
+  } else if (type === 'crypto' && !isStable) {
+    links.push({
+      id: 'coinglass',
+      label: 'CoinGlass',
+      subtitle: 'Likvidacije, OI & funding heatmapa',
+      url: `https://www.coinglass.com/currencies/${encodeURIComponent(cryptoBase)}`,
+    });
+  }
+
+  return links;
+}
+
 export function getNewsImpactTag(item: {
   sentiment?: string;
   event_type?: string;
