@@ -12,8 +12,10 @@ import {
   type SecEdgarFundamentals,
   type StablecoinMetrics,
   type SwingTradeSetup,
+  type TradingViewConsensusInfo,
   type TrendRegime,
 } from '../types.ts';
+import { formatTradingViewLabel } from '../providers/tradingViewProvider.ts';
 import {
   buildQuantitativeAnalysis,
   buildStablecoinMetrics,
@@ -55,6 +57,7 @@ export function buildQuantitativeReport(params: {
   marketStructure?: MarketStructureInfo | null;
   dataQuality?: DataQualityInfo | null;
   secFundamentals?: SecEdgarFundamentals | null;
+  tradingviewConsensus?: TradingViewConsensusInfo | null;
   regimeDetail?: {
     adx14?: number | null;
     plus_di?: number | null;
@@ -92,6 +95,7 @@ export function buildQuantitativeReport(params: {
     marketStructure,
     dataQuality,
     secFundamentals,
+    tradingviewConsensus,
     regimeDetail,
     forecastEngine,
     isStablecoin: explicitStable,
@@ -449,6 +453,20 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
     ? `- **SEC EDGAR Fundamenti (${secFundamentals.valuation_period_label || secFundamentals.latest_form || 'filing'}):** Prihod ${fmtSecCompact(secRev)} · EBIT ${fmtSecCompact(secEbit)} (${secFundamentals.operating_margin_pct ?? 'N/A'}%) · FCF ${fmtSecCompact(secFcf)} · Neto dug ${fmtSecCompact(secFundamentals.net_debt)}${secFundamentals.price_to_sales ? ` · P/S ${secFundamentals.price_to_sales}x` : ''}${secFundamentals.ev_to_ebit ? ` · EV/EBIT ${secFundamentals.ev_to_ebit}x` : ''}${typeof secFundamentals.fcf_yield_pct === 'number' ? ` · FCF Yield ${secFundamentals.fcf_yield_pct}%${secFundamentals.fcf_yield_formula ? ` (${secFundamentals.fcf_yield_formula})` : ''}` : ''}${secQ ? `\n- **Poslednji kvartal (${secQ.form} kraj ${secQ.fiscal_period_end}):** Prihod ${fmtSecCompact(secQ.revenue)} · EBIT ${fmtSecCompact(secQ.operating_income)} (${secQ.operating_margin_pct ?? 'N/A'}%) · FCF ${fmtSecCompact(secQ.free_cash_flow)}` : ''}`
     : '';
 
+  const tvConsensusLine = tradingviewConsensus
+    ? (() => {
+        const techPart = `Technicals **${formatTradingViewLabel(tradingviewConsensus.technicals_label)}** (MA: ${formatTradingViewLabel(tradingviewConsensus.ma_label)}, Oscilatori: ${formatTradingViewLabel(tradingviewConsensus.oscillators_label)})`;
+        const analystPart =
+          tradingviewConsensus.analyst_rating_label && tradingviewConsensus.analyst_total
+            ? ` · Analyst Rating **${formatTradingViewLabel(tradingviewConsensus.analyst_rating_label)}** (${tradingviewConsensus.analyst_total} analitičara)`
+            : '';
+        const targetPart = tradingviewConsensus.price_target_avg
+          ? ` · 1Y Target Prosek **${fmtDollar(tradingviewConsensus.price_target_avg)}**${typeof tradingviewConsensus.price_target_upside_pct === 'number' ? ` (${tradingviewConsensus.price_target_upside_pct >= 0 ? '+' : ''}${tradingviewConsensus.price_target_upside_pct}%)` : ''} [raspon ${fmtDollar(tradingviewConsensus.price_target_low)}–${fmtDollar(tradingviewConsensus.price_target_high)}]`
+          : '';
+        return `- **TradingView & Wall Street Konsenzus (${tradingviewConsensus.symbol}):** ${techPart}${analystPart}${targetPart}`;
+      })()
+    : '';
+
   const t1Pct = price > 0 ? ((setup.target_1 - price) / price) * 100 : 0;
   const slPct = price > 0 ? ((setup.stop_loss - price) / price) * 100 : 0;
 
@@ -591,7 +609,7 @@ ${techInsights.join(' ')}
 
 ## 2. Fundamentalni kontekst, Likvidnost i Benchmark
 ${rsLine}
-${secLine ? `${secLine}\n` : ''}${macroContext ? `- **Makro kontekst (DXY & US 10Y Prinos — korelacija):** ${macroContext.summary}\n` : ''}${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${liquidityLine}
+${secLine ? `${secLine}\n` : ''}${tvConsensusLine ? `${tvConsensusLine}\n` : ''}${macroContext ? `- **Makro kontekst (DXY & US 10Y Prinos — korelacija):** ${macroContext.summary}\n` : ''}${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${liquidityLine}
 - **Sentiment vesti:** ${news.sentiment_category || 'NEUTRAL'}${news.earnings_alert ? ` ⚠️ KATALIZATOR / EARNINGS U VESTIMA${news.earnings_headline ? ` (*${news.earnings_headline.slice(0, 90)}*)` : ''}` : ''}
 - **Polymarket:** ${polyLine}
 

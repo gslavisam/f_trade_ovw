@@ -25,6 +25,7 @@ import type {
   MarketAsset,
   PricePoint,
   TrackedSnapshot,
+  TradingViewSignalLabel,
 } from '../types.ts';
 import {
   getCachedAssetDetails,
@@ -72,6 +73,31 @@ function fmtCompactUsd(v: number): string {
   if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
   if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
   return `${sign}$${abs.toFixed(0)}`;
+}
+
+function fmtTvSignalLabel(label?: TradingViewSignalLabel | null): string {
+  switch (label) {
+    case 'STRONG_BUY':
+      return 'Strong Buy';
+    case 'BUY':
+      return 'Buy';
+    case 'SELL':
+      return 'Sell';
+    case 'STRONG_SELL':
+      return 'Strong Sell';
+    default:
+      return 'Neutral';
+  }
+}
+
+function tvSignalColorClass(label?: TradingViewSignalLabel | null): string {
+  if (label === 'STRONG_BUY' || label === 'BUY') {
+    return 'text-emerald-300 bg-emerald-400/10 border-emerald-400/25';
+  }
+  if (label === 'STRONG_SELL' || label === 'SELL') {
+    return 'text-red-400 bg-red-400/10 border-red-400/25';
+  }
+  return 'text-amber-300 bg-amber-400/10 border-amber-400/25';
 }
 
 export function DetailsView({
@@ -510,6 +536,7 @@ export function DetailsView({
   const signalExplanation = analysis?.signal_explanation || telemetry?.signal_explanation || null;
   const tvUrl = buildTradingViewUrl(ticker, assetType, assetId);
   const externalLinks = buildExternalResearchLinks(ticker, assetType, assetId);
+  const tvConsensus = analysis?.tradingview_consensus || telemetry?.tradingview_consensus || null;
   const showMixedTvNote =
     !isStablecoin &&
     (trendRegime === 'RANGE' || trendRegime === 'TRANSITION' || Boolean(tradeSetup?.entry_caution));
@@ -1252,6 +1279,127 @@ export function DetailsView({
               </div>
             </div>
           )}
+
+          {!loading && !error && !isStablecoin && tvConsensus && (() => {
+            const hasAnalyst =
+              (tvConsensus.analyst_total ?? 0) > 0 && Boolean(tvConsensus.analyst_rating_label);
+            const hasTarget =
+              typeof tvConsensus.price_target_avg === 'number' && tvConsensus.price_target_avg > 0;
+            const counts = tvConsensus.analyst_counts;
+            const upside = tvConsensus.price_target_upside_pct;
+            const colCount = 1 + (hasAnalyst ? 1 : 0) + (hasTarget ? 1 : 0);
+
+            return (
+              <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                    <BarChart3 className="w-4 h-4 text-blue-400" />
+                    <span>TradingView Technicals &amp; Wall Street Konsenzus</span>
+                  </div>
+                  <a
+                    href={tvUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400 hover:text-blue-300 transition-colors"
+                  >
+                    <span>{tvConsensus.symbol}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+
+                <div
+                  className={`grid grid-cols-1 gap-2.5 ${
+                    colCount === 3 ? 'md:grid-cols-3' : colCount === 2 ? 'md:grid-cols-2' : ''
+                  }`}
+                >
+                  {/* Technicals Summary */}
+                  <div className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.06] space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>TradingView Technicals</span>
+                      <span className="font-mono text-slate-500">
+                        {tvConsensus.technicals_score >= 0 ? '+' : ''}
+                        {tvConsensus.technicals_score.toFixed(2)}
+                      </span>
+                    </div>
+                    <div>
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded border text-xs font-bold ${tvSignalColorClass(
+                          tvConsensus.technicals_label
+                        )}`}
+                      >
+                        {fmtTvSignalLabel(tvConsensus.technicals_label)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 pt-0.5">
+                      MA: <strong className="text-slate-200">{fmtTvSignalLabel(tvConsensus.ma_label)}</strong> · Oscilatori:{' '}
+                      <strong className="text-slate-200">{fmtTvSignalLabel(tvConsensus.oscillators_label)}</strong>
+                    </div>
+                  </div>
+
+                  {/* Analyst Rating */}
+                  {hasAnalyst && (
+                    <div className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.06] space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Analyst Rating</span>
+                        <span className="font-mono text-slate-300">{tvConsensus.analyst_total} analitičara</span>
+                      </div>
+                      <div>
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded border text-xs font-bold ${tvSignalColorClass(
+                            tvConsensus.analyst_rating_label
+                          )}`}
+                        >
+                          {fmtTvSignalLabel(tvConsensus.analyst_rating_label)}
+                        </span>
+                      </div>
+                      {counts && (
+                        <div className="text-[11px] font-mono text-slate-400 tabular-nums pt-0.5">
+                          SB {counts.strong_buy} · B {counts.buy} · H {counts.hold} · U {counts.underperform} · S {counts.sell}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 1-Year Price Target */}
+                  {hasTarget && tvConsensus.price_target_avg && (
+                    <div className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.06] space-y-1.5 tabular-nums">
+                      <div className="text-[11px] text-slate-400">1-Year Price Target</div>
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-sm font-bold font-mono text-white">
+                          {fmtPrice(tvConsensus.price_target_avg)}
+                        </span>
+                        {typeof upside === 'number' && (
+                          <span
+                            className={`text-xs font-mono font-semibold ${
+                              upside >= 0 ? 'text-emerald-300' : 'text-red-400'
+                            }`}
+                          >
+                            ({upside >= 0 ? '+' : ''}
+                            {upside.toFixed(2)}%)
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        {typeof tvConsensus.price_target_low === 'number' &&
+                        typeof tvConsensus.price_target_high === 'number'
+                          ? `Raspon: ${fmtPrice(tvConsensus.price_target_low)} – ${fmtPrice(tvConsensus.price_target_high)}`
+                          : 'Konsenzus cilj analitičara'}
+                        {typeof tvConsensus.price_target_median === 'number'
+                          ? ` (Med. ${fmtPrice(tvConsensus.price_target_median)})`
+                          : ''}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-slate-500">
+                  {hasTarget
+                    ? '1Y ciljevi analitičara predstavljaju dugoročnu institucionalnu procenu i ne zamenjuju 3–14D swing nivoe.'
+                    : 'Automatski agregat TradingView pokretnih proseka i oscilatora za izabrani simbol.'}
+                </p>
+              </div>
+            );
+          })()}
         </div>
       )}
 

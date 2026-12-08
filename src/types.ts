@@ -290,6 +290,37 @@ export interface SignalExplanation {
   main_risk: string;
 }
 
+export type TradingViewSignalLabel =
+  | 'STRONG_BUY'
+  | 'BUY'
+  | 'NEUTRAL'
+  | 'SELL'
+  | 'STRONG_SELL';
+
+export interface TradingViewConsensusInfo {
+  symbol: string;
+  technicals_score: number;
+  technicals_label: TradingViewSignalLabel;
+  ma_label: TradingViewSignalLabel;
+  oscillators_label: TradingViewSignalLabel;
+  analyst_rating_mark?: number | null;
+  analyst_rating_label?: TradingViewSignalLabel | null;
+  analyst_total?: number | null;
+  analyst_counts?: {
+    strong_buy: number;
+    buy: number;
+    hold: number;
+    underperform: number;
+    sell: number;
+  } | null;
+  price_target_avg?: number | null;
+  price_target_low?: number | null;
+  price_target_median?: number | null;
+  price_target_high?: number | null;
+  price_target_upside_pct?: number | null;
+  source: 'TradingView Scanner';
+}
+
 export type ForecastModelName =
   | 'RANDOM_WALK'
   | 'EXPONENTIAL_SMOOTHING'
@@ -394,6 +425,7 @@ export interface AssetTelemetry {
   stablecoin_metrics?: StablecoinMetrics | null;
   signal_explanation?: SignalExplanation | null;
   forecast_engine?: ForecastEngineResult | null;
+  tradingview_consensus?: TradingViewConsensusInfo | null;
 }
 
 export interface AIAnalysisResult {
@@ -418,6 +450,7 @@ export interface AIAnalysisResult {
   };
   trade_setup?: SwingTradeSetup;
   market_structure?: MarketStructureInfo | null;
+  tradingview_consensus?: TradingViewConsensusInfo | null;
   data_quality?: DataQualityInfo | null;
   sec_fundamentals?: SecEdgarFundamentals | null;
   trend_regime?: TrendRegime;

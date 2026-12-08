@@ -14,6 +14,7 @@ import {
   MultiAssetDataProvider,
 } from '../providers/marketDataProvider.ts';
 import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
+import { TradingViewProvider } from '../providers/tradingViewProvider.ts';
 import {
   getBinanceFuturesMetrics,
   getNewsAndSentiment,
@@ -91,11 +92,16 @@ export const AIServiceProvider = {
       session: dataQuality.session,
     });
     const regime = deriveMarketRegimeContext(lastPrice, indicators);
-    const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
-      resolved.asset_type,
-      resolved.asset_id,
-      hist260
-    );
+    const [relativeStrength, tvConsensus] = await Promise.all([
+      MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, hist260),
+      TradingViewProvider.getConsensus(
+        resolved.asset_id,
+        resolved.asset_type,
+        ticker || resolved.asset_id,
+        lastPrice,
+        force
+      ).catch(() => null),
+    ]);
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
     const stableMetrics = isStable && lastPrice > 0 ? buildStablecoinMetrics(lastPrice, 0) : null;
     const baseDir =
@@ -201,6 +207,7 @@ export const AIServiceProvider = {
       headlines: mergedNews.slice(0, 12),
       polymarket,
       signal_explanation: quantPreview?.signal_explanation ?? null,
+      tradingview_consensus: tvConsensus,
       forecast_engine: runForecastEngine({
         history: hist260,
         assetType: resolved.asset_type,
@@ -259,11 +266,16 @@ export const AIServiceProvider = {
       session: dataQuality.session,
     });
     const regime = deriveMarketRegimeContext(effectivePrice, fullIndicators);
-    const relativeStrength = await MultiAssetDataProvider.getRelativeStrength(
-      resolved.asset_type,
-      resolved.asset_id,
-      hist260
-    );
+    const [relativeStrength, tvConsensus] = await Promise.all([
+      MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, hist260),
+      TradingViewProvider.getConsensus(
+        resolved.asset_id,
+        resolved.asset_type,
+        ticker || resolved.asset_id,
+        effectivePrice,
+        force
+      ).catch(() => null),
+    ]);
 
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
     const prelimDir =
@@ -351,6 +363,7 @@ export const AIServiceProvider = {
         parsed.market_structure = marketStructure;
         parsed.data_quality = dataQuality;
         parsed.sec_fundamentals = enrichedSec;
+        parsed.tradingview_consensus = tvConsensus;
         parsed.signal_explanation = quantBase.signal_explanation;
         parsed.forecast = reconcileForecastWithSetup(
           parsed.forecast as { expected?: unknown; bull?: unknown; bear?: unknown; confidence?: unknown },
@@ -387,6 +400,7 @@ export const AIServiceProvider = {
       futures,
       l2_zones: l2Zones,
       sec_fundamentals: enrichedSec,
+      tradingview_consensus: tvConsensus,
       earnings_alert: newsSentimentData.earnings_alert,
       earnings_headline: newsSentimentData.earnings_headline,
     };
@@ -853,7 +867,7 @@ export const FinancialAgentService = {
       resolved.asset_type === 'stock';
     const isStock = resolved.asset_type === 'stock';
 
-    const [newsResult, polyResult, l2Zones, futures, relativeStrength, macroContext, secFund] = await Promise.all([
+    const [newsResult, polyResult, l2Zones, futures, relativeStrength, macroContext, secFund, tvConsensus] = await Promise.all([
       getNewsAndSentiment(instrumentName, normalized, ticker || resolved.asset_id, force).catch(() => ({
         overall_sentiment: 0.5,
         headlines: [] as RssHeadlineItem[],
@@ -867,6 +881,13 @@ export const FinancialAgentService = {
       MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, marketData.history || []),
       needsMacro ? MultiAssetDataProvider.getMacroContext(force) : Promise.resolve(null),
       isStock ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, price, force).catch(() => null) : Promise.resolve(null),
+      TradingViewProvider.getConsensus(
+        resolved.asset_id,
+        resolved.asset_type,
+        ticker || resolved.asset_id,
+        price,
+        force
+      ).catch(() => null),
     ]);
 
     const ind = marketData.indicators || {};
@@ -977,6 +998,7 @@ export const FinancialAgentService = {
         marketStructure,
         dataQuality,
         secFundamentals: secFund,
+        tradingviewConsensus: tvConsensus,
         forecastEngine,
         isStablecoin: isStable,
         stablecoinMetrics: stableMetrics,
@@ -1011,6 +1033,7 @@ export const FinancialAgentService = {
         marketStructure,
         dataQuality,
         secFundamentals: secFund,
+        tradingviewConsensus: tvConsensus,
         regimeDetail: regime,
         forecastEngine,
         isStablecoin: isStable,

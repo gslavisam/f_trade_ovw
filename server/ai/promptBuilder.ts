@@ -11,7 +11,9 @@ import {
   type SecEdgarFundamentals,
   type StablecoinMetrics,
   type SwingTradeSetup,
+  type TradingViewConsensusInfo,
 } from '../types.ts';
+import { formatTradingViewLabel } from '../providers/tradingViewProvider.ts';
 import {
   calcStrategyPositionSizing,
   describeStochasticZone,
@@ -237,6 +239,7 @@ export function buildFinancialReportPrompts(params: {
   marketStructure?: MarketStructureInfo | null;
   dataQuality?: DataQualityInfo | null;
   secFundamentals?: SecEdgarFundamentals | null;
+  tradingviewConsensus?: TradingViewConsensusInfo | null;
   forecastEngine?: ForecastEngineResult | null;
   isStablecoin?: boolean;
   stablecoinMetrics?: StablecoinMetrics | null;
@@ -266,6 +269,7 @@ export function buildFinancialReportPrompts(params: {
     marketStructure,
     dataQuality,
     secFundamentals,
+    tradingviewConsensus,
     forecastEngine,
     isStablecoin: explicitStable,
     stablecoinMetrics,
@@ -469,6 +473,32 @@ ${rows}
   const systemMsg =
     'Ti si iskusan institucionalni swing analitičar sa 20 godina iskustva koji piše izveštaj kolegi traderu. Piši isključivo na književnom srpskom jeziku (ekavica) koristeći standardnu berzansku terminologiju (akcije, podrška, otpor, ciljna cena, obim prometa; izbegavaj nepostojeće reči poput „delice“ ili „cilat“). Strogo razdvajaj ČINJENICE (izmereni indikatori, SEC EDGAR brojevi, tačni naslovi vesti sa datumom) od INTERPRETACIJE. NIKAD ne izmišljaj fundamentalne podatke (marže, P/E, forward procene, izjave) kojih nema u prosleđenim SEC ili news podacima, NIKAD ne mešaj $ i % jedinice, NIKAD ne piši da je Stop-Loss iznad nekog SMA ako je brojčano ispod njega, i nikad ne predstavljaj zatvorenu cenu od petka kao aktivnu sesiju ako je status sesije CLOSED. POŠTUJ TAČNE PRAGOVE OSCILATORA: RSI < 30 (oversold), Stoch < 20 (oversold), Williams %R < -80 (oversold) — vrednosti u neutralnom opsegu (RSI 30–70, Stoch 20–80, W%R -80 do -20) NIKAD ne nazivaj oversold/overbought! ZABRANJENO je izmišljati nekalibrisane procente verovatnoće za Swing Plan (za Swing Target 1/2 verovatnoća je „Nije procenjena“). Za statističku prognozu cene (3D/7D/14D) koristi ISKLJUČIVO prosleđene brojeve iz TypeScript Forecast Engine v1 (očekivana cena, 80% empirijski opseg P10–P90, izabrani model, istorijski MAPE i pokrivenost — ili INSUFFICIENT_HISTORY ako nema dovoljno podataka) i drži ih strogo odvojeno od Swing Target 1/2 nivoa. Pravila invalidacije moraju biti strogo jednosmerna (invalidacija LONG pozicije znači izlaz iz LONG-a, nikad otvaranje SHORT-a, i obrnuto).';
 
+  const tvConsensusText = (() => {
+    if (!tradingviewConsensus) return '';
+    const parts = [
+      `Technicals=${formatTradingViewLabel(tradingviewConsensus.technicals_label)} (skor ${tradingviewConsensus.technicals_score}; MA=${formatTradingViewLabel(tradingviewConsensus.ma_label)}, Oscilatori=${formatTradingViewLabel(tradingviewConsensus.oscillators_label)})`,
+    ];
+    if (tradingviewConsensus.analyst_rating_label && tradingviewConsensus.analyst_total) {
+      const c = tradingviewConsensus.analyst_counts;
+      const dist = c
+        ? ` [Strong Buy ${c.strong_buy}, Buy ${c.buy}, Hold ${c.hold}, Underperform ${c.underperform}, Sell ${c.sell}]`
+        : '';
+      parts.push(
+        `Wall Street Analyst Rating=${formatTradingViewLabel(tradingviewConsensus.analyst_rating_label)} (mark=${tradingviewConsensus.analyst_rating_mark ?? 'N/A'}, ${tradingviewConsensus.analyst_total} analitičara${dist})`
+      );
+    }
+    if (tradingviewConsensus.price_target_avg) {
+      const up =
+        typeof tradingviewConsensus.price_target_upside_pct === 'number'
+          ? ` (${tradingviewConsensus.price_target_upside_pct >= 0 ? '+' : ''}${tradingviewConsensus.price_target_upside_pct}% vs trenutna cena)`
+          : '';
+      parts.push(
+        `1Y Price Target Prosek=$${fmt(tradingviewConsensus.price_target_avg)}${up} | Raspon=$${fmt(tradingviewConsensus.price_target_low)}–$${fmt(tradingviewConsensus.price_target_high)} (Medijana $${fmt(tradingviewConsensus.price_target_median)})`
+      );
+    }
+    return `\n**TradingView Scanner & Wall Street Konsenzus (${tradingviewConsensus.symbol}):**\n- ${parts.join('\n- ')}\n- Napomena: 1Y ciljevi analitičara su dugoročna institucionalna procena (sekcija 2) i NE zamenjuju 3–14D Swing Target 1/2 nivoe (sekcija 3).`;
+  })();
+
   const userMsg = `Napiši detaljan finansijski izveštaj za sledeći instrument:
 
 **Instrument:** ${instrumentName} (${ticker}) — ${typeLabel}
@@ -508,7 +538,7 @@ ${targetAbove52Note}
 
 ${forecastSectionText}
 
-${secSectionText}
+${secSectionText}${tvConsensusText}
 
 **Sentiment vesti:** ${newsResult.sentiment_category || 'NEUTRAL'}${newsResult.earnings_alert ? ` (EARNINGS / KATALIZATOR U VESTIMA: ${newsResult.earnings_headline || 'detektovan'})` : ''}
 **Relevantne vesti (jedini dozvoljeni izvor vesti — klasifikovano po događaju):** ${JSON.stringify(heads)}

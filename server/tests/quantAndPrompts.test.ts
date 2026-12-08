@@ -26,6 +26,12 @@ import {
 } from '../providers/marketDataProvider.ts';
 import { classifyNewsEventType, isQuotePageHeadline } from '../providers/newsAndSentiment.ts';
 import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
+import {
+  classifyAnalystMark,
+  classifyTradingViewScore,
+  parseTradingViewScannerRow,
+  pickBestTradingViewStockSymbol,
+} from '../providers/tradingViewProvider.ts';
 import { buildQuantitativeReport } from '../quant/reportBuilder.ts';
 import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
@@ -1801,6 +1807,124 @@ describe('Persistent SQLite Daily History & Incremental Delta Sync', () => {
     }
   });
 });
+
+describe('TradingView Scanner Consensus & Wall Street Analyst Targets', () => {
+  it('classifies TradingView Technicals scores and Wall Street analyst marks accurately', () => {
+    assert.equal(classifyTradingViewScore(0.62), 'STRONG_BUY');
+    assert.equal(classifyTradingViewScore(0.24), 'BUY');
+    assert.equal(classifyTradingViewScore(0.0), 'NEUTRAL');
+    assert.equal(classifyTradingViewScore(-0.18), 'SELL');
+    assert.equal(classifyTradingViewScore(-0.58), 'STRONG_SELL');
+
+    assert.equal(classifyAnalystMark(1.25), 'STRONG_BUY');
+    assert.equal(classifyAnalystMark(1.69), 'BUY');
+    assert.equal(classifyAnalystMark(3.0), 'NEUTRAL');
+    assert.equal(classifyAnalystMark(4.0), 'SELL');
+    assert.equal(classifyAnalystMark(4.7), 'STRONG_SELL');
+  });
+
+  it('prefers exact US exchange symbol matches and strips HTML emphasis tags', () => {
+    const picked = pickBestTradingViewStockSymbol(
+      [
+        { symbol: '<em>MGA</em>', exchange: 'TSX', type: 'stock' },
+        { symbol: '<em>MGA</em>', exchange: 'NYSE', type: 'stock' },
+        { symbol: 'MGAB', exchange: 'NASDAQ', type: 'stock' },
+      ],
+      'mga'
+    );
+    assert.deepEqual(picked, { tvSymbol: 'NYSE:MGA', exchange: 'NYSE' });
+  });
+
+  it('parses MGA scanner row and injects Consensus into AI prompts and fallback report', () => {
+    const parsed = parseTradingViewScannerRow(
+      'NYSE:MGA',
+      [-0.1788, -0.3333, -0.0243, 71.755, 80.12, 59.0, 72.33, 1.69, 7, 1, 12, 0, 1, 21],
+      62.95,
+      true
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.symbol, 'NYSE:MGA');
+    assert.equal(parsed.technicals_label, 'SELL');
+    assert.equal(parsed.ma_label, 'SELL');
+    assert.equal(parsed.oscillators_label, 'NEUTRAL');
+    assert.equal(parsed.analyst_rating_label, 'BUY');
+    assert.equal(parsed.analyst_total, 21);
+    assert.deepEqual(parsed.analyst_counts, {
+      strong_buy: 7,
+      buy: 1,
+      hold: 12,
+      underperform: 0,
+      sell: 1,
+    });
+    assert.equal(parsed.price_target_avg, 71.76);
+    assert.equal(parsed.price_target_upside_pct, 14);
+
+    const hist = makeHistory(200, 60, 0.0005, 'flat');
+    const ind = computeFullIndicators(hist);
+    const regime = deriveMarketRegimeContext(62.95, ind);
+    const setup = calcSwingTradeSetup({
+      price: 62.95,
+      stance: 'NEUTRAL',
+      recommendation: 'HOLD',
+      indicators: ind,
+    });
+
+    const { userMsg } = buildFinancialReportPrompts({
+      instrumentName: 'Magna International Inc.',
+      ticker: 'MGA',
+      assetType: 'stock',
+      resolvedAssetType: 'stock',
+      resolvedAssetId: 'MGA',
+      today: '08.12.2026.',
+      price: 62.95,
+      change: -0.52,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      regime,
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: { recommendation: 'HOLD', stance: 'NEUTRAL', risk_level: 'MEDIUM' },
+      quantSetup: setup,
+      latestDollarVol: 100_000_000,
+      newsResult: { sentiment_category: 'NEUTRAL', earnings_alert: false },
+      heads: [],
+      polyResult: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      tradingviewConsensus: parsed,
+    });
+
+    assert.match(userMsg, /TradingView Scanner & Wall Street Konsenzus \(NYSE:MGA\):/);
+    assert.match(userMsg, /Technicals=Sell/);
+    assert.match(userMsg, /Wall Street Analyst Rating=Buy .* 21 analitičara/);
+    assert.match(userMsg, /1Y Price Target Prosek=\$71\.76/);
+
+    const fallback = buildQuantitativeReport({
+      instrumentName: 'Magna International Inc.',
+      ticker: 'MGA',
+      assetType: 'stock',
+      price: 62.95,
+      change: -0.52,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih relevantnih Polymarket tržišta.',
+      tradingviewConsensus: parsed,
+      regimeDetail: regime,
+    });
+
+    assert.equal(isCompleteReport(fallback), true);
+    assert.match(fallback, /\*\*TradingView & Wall Street Konsenzus \(NYSE:MGA\):\*\*/);
+    assert.match(fallback, /1Y Target Prosek \*\*\$71\.76\*\*/);
+  });
+});
+
 
 
 
