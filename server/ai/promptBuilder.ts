@@ -613,12 +613,13 @@ export function buildReportNarrativeEnrichmentMessages(params: {
 Piši ISKLJUČIVO na književnom srpskom jeziku (ekavica — nikad ijekavica poput „cijena“, „dionica“, „prosječna“, „udjelom“, „promjena“).
 Sve brojke, tehnički nivoi, R:R i odluka (${marketOutlook} / ${tradeAction} / ${setupStatus}) već su zaključani u kodu — NE menjaj ih i NE računaj nove.
 Pravila:
-1. Ne izmišljaj datume niti upozoravaj na "buduće" datume SEC prijava — datumi su već verifikovani u kodu.
-2. Isplata ili najava dividende NIJE izvor gap rizika. Vesti starije od 2 nedelje nisu kratkoročni gap katalizator.
-3. Vrati ISKLJUČIVO čisti JSON bez markdown ograda sa sledećim poljima:
+1. Ne izmišljaj datume niti upozoravaj na "buduće" datume SEC prijava — datumi su već verifikovani u kodu. Ne pominji konkretan broj kvartala (npr. „četvrti kvartal“) ako nije izričito naveden u naslovu ili u SEC 10-Q periodu (${secFundamentals?.latest_quarter ? `poslednji 10-Q kraj ${secFundamentals.latest_quarter.fiscal_period_end}` : 'poslednji objavljeni kvartalni izveštaj'}).
+2. Isplata ili najava dividende NIJE izvor gap rizika. Vesti starije od 2 nedelje nisu kratkoročni gap katalizator (navedi ih samo kao pozadinski kontekst).
+3. Sve decimalne brojeve i procente piši sa tačkom (npr. $476.88, +3.99%, 1:0.41), u istom formatu kao tabele izveštaja.
+4. Vrati ISKLJUČIVO čisti JSON bez markdown ograda sa sledećim poljima:
 {
   "daily_driver_summary": "1–2 rečenice koje objašnjavaju glavni aktuelni pokretač iz dostavljenih vesti i dnevnog kretanja cene.",
-  "anomaly_commentary": "1 rečenica o eventualnoj fundamentalnoj anomaliji (npr. jednokratna dobit > EBIT) ili prazan string ako nema anomalije.",
+  "anomaly_commentary": "1 rečenica o eventualnoj fundamentalnoj anomaliji (npr. kada je neto dobit veća od EBIT-a usled neposlovnih/investicionih dobitaka — naglasi da to podiže neto dobit iznad čiste operativne zarade) ili prazan string ako nema anomalije.",
   "signal_conflict_synthesis": "1–2 rečenice sinteze zašto je odluka ${marketOutlook}/${tradeAction} kada se tehnički i fundamentalni/news signali razilaze.",
   "key_news_catalysts": [
     {"headline_topic": "Kratka tema vesti", "impact": "BULLISH|BEARISH|NEUTRAL", "why_it_matters": "Jedna rečenica zašto je bitno za ${ticker}."}

@@ -25,7 +25,7 @@ export function classifyNewsEventType(title: string): NewsEventType {
 }
 
 export function isQuotePageHeadline(title: string): boolean {
-  return /\b(stock price today|share price today|stock quote|live chart|historical data|stock price, news & analysis|quote & news)\b/i.test(
+  return /\b(stock price today|share price today|stock quote|live chart|historical data|stock price, news & analysis|stock price, news, quote & history|quote & news)\b/i.test(
     title || ''
   );
 }

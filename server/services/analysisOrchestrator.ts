@@ -1,6 +1,7 @@
 import {
   callChatCompletion,
   callJsonCompletion,
+  callJsonCompletionWithMeta,
   getProviderCandidates,
 } from '../ai/llmRouter.ts';
 import {
@@ -964,6 +965,7 @@ export const FinancialAgentService = {
     const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
 
     let usedProvider = 'quantitative-engine';
+    let aiModelLabel: string | null = null;
     let narrativeEnrichment: ReportNarrativeEnrichment | null = null;
 
     if (!isStable && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
@@ -984,10 +986,11 @@ export const FinancialAgentService = {
         secFundamentals: secFund,
       });
 
-      const rawJson = await callJsonCompletion(enrichMessages);
-      narrativeEnrichment = sanitizeNarrativeEnrichment(rawJson);
-      if (narrativeEnrichment) {
-        usedProvider = 'quantitative-engine + ai-json';
+      const aiRes = await callJsonCompletionWithMeta(enrichMessages);
+      narrativeEnrichment = aiRes ? sanitizeNarrativeEnrichment(aiRes.data) : null;
+      if (narrativeEnrichment && aiRes) {
+        aiModelLabel = aiRes.usedProvider;
+        usedProvider = `quantitative-engine + ${aiRes.usedProvider}`;
       }
     }
 
@@ -1016,6 +1019,7 @@ export const FinancialAgentService = {
       regimeDetail: regime,
       forecastEngine,
       narrativeEnrichment,
+      aiModel: aiModelLabel,
       isStablecoin: isStable,
       stablecoinMetrics: stableMetrics,
     });

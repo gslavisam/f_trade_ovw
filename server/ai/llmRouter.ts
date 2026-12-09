@@ -198,7 +198,7 @@ async function callAnthropicMessages(params: {
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   maxTokens: number;
   timeoutMs: number;
-}): Promise<{ text: string; finishReason: string | null }> {
+}): Promise<{ text: string; finishReason: string | null; model?: string }> {
   const systemParts: string[] = [];
   const chatTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 
@@ -245,6 +245,7 @@ async function callAnthropicMessages(params: {
       throw new Error(`Anthropic HTTP ${resp.status}: ${raw.slice(0, 240)}`);
     }
     const parsed = JSON.parse(raw) as {
+      model?: string;
       stop_reason?: string | null;
       content?: Array<{ type?: string; text?: string }>;
     };
@@ -253,20 +254,28 @@ async function callAnthropicMessages(params: {
       .map((b) => b.text || '')
       .join('');
     const finishReason = parsed.stop_reason === 'max_tokens' ? 'length' : parsed.stop_reason || 'stop';
-    return { text, finishReason };
+    return { text, finishReason, model: typeof parsed.model === 'string' ? parsed.model : undefined };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function callJsonCompletion(
+export interface JsonCompletionResult {
+  data: Record<string, unknown>;
+  provider: string;
+  model: string;
+  usedProvider: string;
+}
+
+export async function callJsonCompletionWithMeta(
   messages: Array<{ role: 'system' | 'user'; content: string }>
-): Promise<Record<string, unknown> | null> {
+): Promise<JsonCompletionResult | null> {
   const candidates = getProviderCandidates();
   for (const cand of candidates) {
     for (const activeModel of cand.models) {
       try {
         let rawContent: string | null | undefined = '';
+        let resolvedModel = activeModel;
         if (cand.kind === 'anthropic' && cand.apiKey) {
           const res = await callAnthropicMessages({
             apiKey: cand.apiKey,
@@ -276,6 +285,7 @@ export async function callJsonCompletion(
             timeoutMs: cand.timeoutMs,
           });
           rawContent = res.text;
+          if (res.model && res.model.trim()) resolvedModel = res.model.trim();
         } else if (cand.client) {
           const payload: Record<string, unknown> = {
             model: activeModel,
@@ -286,28 +296,46 @@ export async function callJsonCompletion(
           if (cand.provider === 'openrouter') {
             payload.reasoning = { enabled: false };
           }
-          const resp = await cand.client.chat.completions.create(
+          const resp = (await cand.client.chat.completions.create(
             payload as unknown as Parameters<typeof cand.client.chat.completions.create>[0]
-          );
-          rawContent = (resp as OpenAI.Chat.Completions.ChatCompletion).choices?.[0]?.message?.content;
+          )) as OpenAI.Chat.Completions.ChatCompletion;
+          rawContent = resp.choices?.[0]?.message?.content;
+          if (typeof resp.model === 'string' && resp.model.trim()) {
+            resolvedModel = resp.model.trim();
+          }
         }
         if (!rawContent) throw new Error('Model je vratio prazan odgovor.');
         const cleaned = rawContent.replace(/```json/g, '').replace(/```/g, '').trim();
+        let data: Record<string, unknown>;
         try {
-          return JSON.parse(cleaned) as Record<string, unknown>;
+          data = JSON.parse(cleaned) as Record<string, unknown>;
         } catch {
           const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
           if (jsonMatch) {
-            return JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+            data = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+          } else {
+            throw new Error('Nevalidan JSON format.');
           }
-          throw new Error('Nevalidan JSON format.');
         }
+        return {
+          data,
+          provider: cand.provider,
+          model: resolvedModel,
+          usedProvider: `${cand.provider} (${resolvedModel})`,
+        };
       } catch {
         // Try next candidate
       }
     }
   }
   return null;
+}
+
+export async function callJsonCompletion(
+  messages: Array<{ role: 'system' | 'user'; content: string }>
+): Promise<Record<string, unknown> | null> {
+  const res = await callJsonCompletionWithMeta(messages);
+  return res ? res.data : null;
 }
 
 export async function callChatCompletion(

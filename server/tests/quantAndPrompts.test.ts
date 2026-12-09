@@ -2132,20 +2132,25 @@ describe('Report Quality Audit & Option 1 Architecture', () => {
       'Prosečna cena akcije sa udelom promene.'
     );
 
-    // Strips hallucinated future-date SEC claims cleanly
+    // Strips hallucinated future-date SEC claims cleanly and normalizes decimal commas
     const cleaned = sanitizeNarrativeEnrichment({
-      daily_driver_summary: 'Prosječna cijena je skočila zbog AI predloga zakona u Kongresu.',
+      daily_driver_summary: 'Prosječna cijena je skočila za +3,99% na $476,88 uz promet od 3,858 BTC i prihod $133,75B (R:R 1:0,41).',
       anomaly_commentary: 'Prijave su datirane posle 08.12.2026.',
       signal_conflict_synthesis: 'Režim je TRANSITION, pa je NEUTRAL opravdan dok se ne probije SMA-20.',
       key_news_catalysts: [
-        { headline_topic: 'AI bezbednost', impact: 'BULLISH', why_it_matters: 'Pokrenuo jutarnji rast dionice.' },
+        { headline_topic: 'AI bezbednost', impact: 'BULLISH', why_it_matters: 'Pokrenuo jutarnji rast dionice od +2,50%.' },
       ],
     });
 
     assert.ok(cleaned);
     assert.match(cleaned.daily_driver_summary, /Prosečna cena/);
+    assert.match(cleaned.daily_driver_summary, /\+3\.99%/);
+    assert.match(cleaned.daily_driver_summary, /\$476\.88/);
+    assert.match(cleaned.daily_driver_summary, /3,858 BTC/);
+    assert.match(cleaned.daily_driver_summary, /\$133\.75B/);
+    assert.match(cleaned.daily_driver_summary, /1:0\.41/);
     assert.equal(cleaned.anomaly_commentary, null);
-    assert.match(cleaned.key_news_catalysts[0].why_it_matters, /akcije/);
+    assert.match(cleaned.key_news_catalysts[0].why_it_matters, /akcije od \+2\.50%/);
 
     const hist = makeHistory(210, 450, 0.0005, 'flat');
     const price = hist[hist.length - 1].price;
@@ -2168,15 +2173,71 @@ describe('Report Quality Audit & Option 1 Architecture', () => {
       l2Summary: 'N/A',
       news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
       poly: 'Nema aktivnih tržišta.',
+      tradingviewConsensus: {
+        symbol: 'NASDAQ:MSFT',
+        technicals_score: 0.35,
+        technicals_label: 'BUY',
+        ma_label: 'STRONG_BUY',
+        oscillators_label: 'NEUTRAL',
+        analyst_rating_label: 'STRONG_BUY',
+        analyst_rating_mark: 4.7,
+        analyst_total: 42,
+        price_target_avg: 580,
+        price_target_low: 500,
+        price_target_high: 650,
+        price_target_upside_pct: 25,
+        source: 'TradingView Scanner',
+      },
       regimeDetail: regime,
       narrativeEnrichment: cleaned,
+      aiModel: 'anthropic (claude-haiku-4-5-20251001)',
     });
 
     assert.equal(isCompleteReport(report), true);
     assert.match(report, /obim blizu 20D proseka/);
     assert.doesNotMatch(report, /nizak RVOL/i);
-    assert.match(report, /Glavni pokretač iz vesti \(AI JSON\)/);
-    assert.match(report, /Sažetak ključnih katalizatora \(AI JSON\)/);
+    assert.match(report, /\*\*AI obrada:\*\* anthropic \(claude-haiku-4-5-20251001\)/);
+    assert.match(report, /\*\*Glavni pokretač dana \(AI\):\*\*/);
+    assert.match(report, /\*\*Sažetak ključnih katalizatora \(AI\):\*\*/);
+    assert.match(report, /\*\*Sinteza signala \(AI\):\*\*/);
+    assert.doesNotMatch(report, /\(AI JSON\)/);
+    assert.doesNotMatch(report, /ENTRY_CAUTION \(ENTRY_CAUTION\)/);
+    assert.doesNotMatch(report, /\(\(/);
+    assert.doesNotMatch(report, / \|\| /);
+    assert.match(report, /\n- Cena \(/);
+    assert.match(report, /\n- \*\*Volumen & Tok:\*\*/);
+    assert.match(report, /TradingView & Wall Street Konsenzus \(NASDAQ:MSFT\)/);
+
+    const cryptoReport = buildQuantitativeReport({
+      instrumentName: 'Bitcoin',
+      ticker: 'BTC',
+      assetType: 'crypto',
+      price,
+      change: 1.25,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: 'TRANSITION',
+      rvol: 1.05,
+      obvTrend: 'AKUMULACIJA',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'Spread 0.01%',
+      news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih tržišta.',
+      tradingviewConsensus: {
+        symbol: 'BINANCE:BTCUSDT',
+        technicals_score: 0.35,
+        technicals_label: 'BUY',
+        ma_label: 'STRONG_BUY',
+        oscillators_label: 'NEUTRAL',
+        source: 'TradingView Scanner',
+      },
+      regimeDetail: regime,
+    });
+    assert.match(cryptoReport, /TradingView Tehnički Konsenzus \(BINANCE:BTCUSDT\)/);
+    assert.doesNotMatch(cryptoReport, /\*\*AI obrada:\*\*/);
+    assert.doesNotMatch(cryptoReport, /\(AI\)/);
 
     const msgs = buildReportNarrativeEnrichmentMessages({
       instrumentName: 'Microsoft Corporation',
@@ -2195,6 +2256,111 @@ describe('Report Quality Audit & Option 1 Architecture', () => {
     });
     assert.equal(msgs.length, 2);
     assert.match(msgs[0].content, /dividende NIJE izvor gap rizika/i);
+  });
+
+  it('respects overhead SMA_50 in Breakout LONG, clarifies RANGE below SMA_200, flags FALLING MACD histogram, and marks stale news', () => {
+    const setup = calcSwingTradeSetup({
+      price: 280.06,
+      stance: 'NEUTRAL',
+      recommendation: 'HOLD',
+      indicators: {
+        ATR_14: 11.22,
+        SMA_20: 282.32,
+        SMA_50: 306.13,
+        SMA_200: 333.23,
+        High_52W: 404.47,
+        Low_52W: 260.69,
+        Swing_Low_20: 270.98,
+        Swing_High_20: 296.6,
+        BB_lower: 264.66,
+        BB_upper: 299.99,
+      },
+      marketStructure: {
+        nearest_support: 272.0,
+        nearest_resistance: 292.21,
+        support_levels: [272.0, 260.69],
+        resistance_levels: [292.21, 306.13, 333.23, 404.47],
+        dist_to_support_pct: 2.88,
+        dist_to_resistance_pct: 4.34,
+        dist_to_resistance_atr: 1.08,
+        dist_to_support_atr: 0.72,
+        entry_caution: false,
+        breakout_confirmed: false,
+      },
+    });
+    assert.ok(setup.breakout_strategy);
+    assert.equal(setup.breakout_strategy.target_1, 306.13);
+    assert.equal(setup.breakout_strategy.target_2, 333.23);
+    assert.ok(setup.breakout_strategy.risk_reward < 1.0);
+
+    assert.equal(
+      isQuotePageHeadline('Alphabet Inc. (GOOG) Stock Price, News, Quote & History - Yahoo! Finance Canada'),
+      true
+    );
+
+    const hist = makeHistory(210, 340, -0.0008, 'down');
+    const ind = {
+      ...computeFullIndicators(hist),
+      SMA_20: 282.32,
+      SMA_50: 306.13,
+      SMA_50_slope_pct: -3.72,
+      SMA_200: 333.23,
+      SMA_200_slope_pct: -1.21,
+      RSI_14: 44.0,
+      RSI_5d_change: -9.35,
+      MACD: -5.06,
+      MACD_signal: -7.26,
+      MACD_histogram: 2.2,
+      ADX_14: 16.9,
+      Plus_DI_14: 22.7,
+      Minus_DI_14: 28.7,
+      ATR_14: 11.22,
+      ATR_pct: 4.01,
+      High_52W: 404.47,
+      Low_52W: 260.69,
+    };
+    const report = buildQuantitativeReport({
+      instrumentName: 'Alphabet Inc.',
+      ticker: 'GOOG',
+      assetType: 'stock',
+      price: 280.06,
+      change: -1.38,
+      series: [276.58, 270.98, 272.44, 291.78, 296.6, 288.49, 287.74, 281.75, 283.98, 280.06],
+      ind,
+      trendRegime: 'RANGE',
+      rvol: 0.78,
+      obvTrend: 'NEUTRALNO',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: {
+        overall_sentiment: 0.35,
+        sentiment_category: 'NEGATIVE',
+        headlines: [
+          { text: 'Nasdaq opinion piece', sentiment: 'neutral', source: 'Nasdaq', age_label: 'pre 5d' },
+          { text: 'Alphabet earnings miss', sentiment: 'negative', source: 'Reuters', age_label: 'pre 6 ned.' },
+          { text: 'Alphabet capex report', sentiment: 'negative', source: 'CNBC', age_label: 'pre 6 ned.' },
+        ],
+      },
+      poly: 'Nema aktivnih tržišta.',
+      regimeDetail: {
+        adx14: 16.9,
+        plus_di: 22.7,
+        minus_di: 28.7,
+        sma200_slope_pct: -1.21,
+        sma50_slope_pct: -3.72,
+        rsi_change_5d: -9.35,
+        macd_hist_direction: 'FALLING',
+        divergence: 'NONE',
+        momentum_confirmation: 'PARTIAL',
+      },
+    });
+
+    assert.match(report, /Bočna konsolidacija unutar šire silazne strukture/);
+    assert.match(report, /3D smer je FALLING.*gubi zamah/);
+    assert.match(report, /Sentiment vesti:\*\* NEGATIVE \*\(napomena: većina vesti je starija od 14 dana/);
+    assert.match(report, /negativan medijski sentiment \(starije vesti >14d\)/);
   });
 });
 

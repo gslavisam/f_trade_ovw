@@ -56,10 +56,13 @@ export function sanitizeNarrativeEnrichment(raw: unknown): ReportNarrativeEnrich
   const obj = raw as Record<string, unknown>;
   const cleanStr = (v: unknown, maxLen = 650): string => {
     if (typeof v !== 'string') return '';
-    const trimmed = normalizeEkavicaText(v.replace(/\s+/g, ' ').trim());
+    const normalized = normalizeEkavicaText(v.replace(/\s+/g, ' ').trim()).replace(
+      /(\d),(\d{1,2})(?![\d,])/g,
+      '$1.$2'
+    );
     // Drop hallucinated future-date SEC claims
-    if (/datiran[aeio]?\s+posle|buduć[aeio]?(?:g|h)?\s+datum/i.test(trimmed)) return '';
-    return trimmed.slice(0, maxLen);
+    if (/datiran[aeio]?\s+posle|buduć[aeio]?(?:g|h)?\s+datum/i.test(normalized)) return '';
+    return normalized.slice(0, maxLen);
   };
 
   const dailyDriver = cleanStr(obj.daily_driver_summary);
@@ -135,6 +138,7 @@ export function buildQuantitativeReport(params: {
   } | null;
   forecastEngine?: ForecastEngineResult | null;
   narrativeEnrichment?: ReportNarrativeEnrichment | null;
+  aiModel?: string | null;
   isStablecoin?: boolean;
   stablecoinMetrics?: StablecoinMetrics | null;
 }): string {
@@ -163,6 +167,7 @@ export function buildQuantitativeReport(params: {
     regimeDetail,
     forecastEngine,
     narrativeEnrichment,
+    aiModel,
     isStablecoin: explicitStable,
     stablecoinMetrics: passedStableMetrics,
   } = params;
@@ -315,7 +320,10 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
         ? `**TRANSITION (Prelazna faza)** (dugoročno iznad SMA_200, ali kratkoročno bez jakog trenda / blago slabljenje uz ADX=${adx14 ?? 'N/A'}, +DI=${plusDi ?? 'N/A'} vs -DI=${minusDi ?? 'N/A'})`
         : `**TRANSITION (Prelazna faza)** (cena je između SMA_50/SMA_200 ili nagib SMA_200 od ${sma200Slope ?? 'N/A'}% još ne potvrđuje pun trend)`;
   } else if (trendRegime === 'RANGE') {
-    structuralDetail = `**RANGE (Bočno kretanje)** (ADX=${adx14 ?? 'N/A'} ukazuje na odsustvo snažnog usmerenog trenda)`;
+    structuralDetail =
+      sma200 !== null && price < sma200 * 0.95 && (sma200Slope === null || sma200Slope < -0.25)
+        ? `**RANGE (Bočna konsolidacija unutar šire silazne strukture)** (ADX=${adx14 ?? 'N/A'} ukazuje na odsustvo snažnog usmerenog trenda, ali je cena ${(((price - sma200) / sma200) * 100).toFixed(1)}% ispod opadajućih SMA_50/SMA_200)`
+        : `**RANGE (Bočno kretanje)** (ADX=${adx14 ?? 'N/A'} ukazuje na odsustvo snažnog usmerenog trenda)`;
   } else if (trendRegime === 'STRONG_UPTREND') {
     structuralDetail = `**STRONG_UPTREND** (poravnati proseci iznad SMA_200 uz ADX=${adx14 ?? 'N/A'})`;
   } else if (trendRegime === 'UPTREND') {
@@ -329,8 +337,8 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   const shortTermLabel =
     sma20 !== null
       ? price >= sma20
-        ? 'kratkoročno iznad SMA_20 (aktivna podrška)'
-        : 'kratkoročno ispod SMA_20 (kratkoročni otpor)'
+        ? 'kratkoročno iznad SMA_20 — podrška'
+        : 'kratkoročno ispod SMA_20 — otpor'
       : 'nedovoljno podataka za SMA_20';
 
   const rsiLabel =
@@ -374,24 +382,50 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   }
 
   if (adx14 !== null && plusDi !== null && minusDi !== null) {
-    techInsights.push(
-      `ADX(14)=**${adx14}** (+DI ${plusDi} vs -DI ${minusDi}) pokazuje ${adx14 >= 25 ? 'snažan usmereni trend' : adx14 < 18 ? 'slabu snagu trenda / bočnu konsolidaciju' : 'umeren trend u razvoju'}.`
-    );
+    const adxDesc =
+      trendRegime === 'TRANSITION' && adx14 >= 25
+        ? `pokazuje povišen pritisak ${plusDi >= minusDi ? 'kupaca (+DI)' : 'prodavaca (-DI)'} u okviru prelazne faze`
+        : adx14 >= 25
+          ? 'pokazuje snažan usmereni trend'
+          : adx14 < 18
+            ? trendRegime === 'RANGE' && sma200 !== null && price < sma200 * 0.95
+              ? 'pokazuje slabu snagu trenda / bočnu konsolidaciju ispod opadajuće dugoročne strukture (SMA_200)'
+              : 'pokazuje slabu snagu trenda / bočnu konsolidaciju'
+            : 'pokazuje umeren trend u razvoju';
+    techInsights.push(`ADX(14)=**${adx14}** (+DI ${plusDi} vs -DI ${minusDi}) ${adxDesc}.`);
   }
 
   if (macd !== null && macdSig !== null && macdHist !== null) {
     if (macd < 0 && macdHist > 0) {
-      techInsights.push(
-        `Iako je MACD u negativnoj teritoriji (${fmtPrice(macd)}), pozitivan Histogram (+${fmtPrice(macdHist)}, 3D smer: ${macdHistDir}) pokazuje kratkoročno popuštanje pritiska pada.`
-      );
+      if (macdHistDir === 'FALLING') {
+        techInsights.push(
+          `Iako je MACD iznad signalne linije (pozitivan Histogram +${fmtPrice(macdHist)}), **3D smer je FALLING** — raniji kratkoročni odbitak gubi zamah u okviru negativnog MACD-a (${fmtPrice(macd)}).`
+        );
+      } else {
+        techInsights.push(
+          `Iako je MACD u negativnoj teritoriji (${fmtPrice(macd)}), pozitivan Histogram (+${fmtPrice(macdHist)}, 3D smer: ${macdHistDir}) pokazuje kratkoročno popuštanje pritiska pada.`
+        );
+      }
     } else if (macd < 0 && macdHist <= 0) {
-      techInsights.push(
-        `MACD (${fmtPrice(macd)}) je ispod signalne linije uz negativan Histogram (${fmtPrice(macdHist)}, 3D smer: ${macdHistDir}), što potvrđuje aktivan silazni momentum.`
-      );
+      if (macdHistDir === 'RISING') {
+        techInsights.push(
+          `MACD (${fmtPrice(macd)}) i Histogram (${fmtPrice(macdHist)}) ostaju u negativnoj zoni, ali 3D smer **RISING** ukazuje na usporavanje silaznog pritiska.`
+        );
+      } else {
+        techInsights.push(
+          `MACD (${fmtPrice(macd)}) je ispod signalne linije uz negativan Histogram (${fmtPrice(macdHist)}, 3D smer: ${macdHistDir}), što potvrđuje aktivan silazni momentum.`
+        );
+      }
     } else if (macd > 0 && macdHist > 0) {
-      techInsights.push(
-        `MACD (${fmtPrice(macd)}) i pozitivan Histogram (+${fmtPrice(macdHist)}, 3D smer: ${macdHistDir}) potvrđuju pozitivan srednjoročni zamah.`
-      );
+      if (macdHistDir === 'FALLING') {
+        techInsights.push(
+          `MACD (${fmtPrice(macd)}) i Histogram (+${fmtPrice(macdHist)}) su i dalje pozitivni, ali 3D smer **FALLING** pokazuje postepeno usporavanje uzlaznog zamaha.`
+        );
+      } else {
+        techInsights.push(
+          `MACD (${fmtPrice(macd)}) i pozitivan Histogram (+${fmtPrice(macdHist)}, 3D smer: ${macdHistDir}) potvrđuju pozitivan srednjoročni zamah.`
+        );
+      }
     } else {
       techInsights.push(
         `MACD je pozitivan (${fmtPrice(macd)}), ali Histogram (${fmtPrice(macdHist)}, 3D smer: ${macdHistDir}) signalizira kratkoročno hlađenje.`
@@ -428,6 +462,16 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   const validHeads = (news.headlines || []).filter(
     (h) => h.text && !h.text.startsWith('Nema pronađenih')
   );
+  const staleNewsThresholdMs = 14 * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  const datedHeads = validHeads.filter((h) => typeof h.pub_ts === 'number' && h.pub_ts > 0);
+  const oldHeadsCount =
+    datedHeads.filter((h) => nowMs - h.pub_ts! > staleNewsThresholdMs).length +
+    validHeads.filter(
+      (h) => !(typeof h.pub_ts === 'number' && h.pub_ts > 0) && /(?:\bned\.|\bmes\.|\bnedelj|\bmesec)/i.test(h.age_label || '')
+    ).length;
+  const isNewsMostlyStale = validHeads.length > 0 && oldHeadsCount > validHeads.length / 2;
+
   const headsBlock =
     validHeads.length > 0
       ? validHeads
@@ -505,23 +549,20 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
       `**Činjenica (SEC EDGAR ${secPeriodTag}, prijava ${secFundamentals.as_of_filing_date || 'N/A'}):** Prihod ${fmtSecCompact(secRev)}, EBIT ${fmtSecCompact(secEbit)} (marža ${secFundamentals.operating_margin_pct ?? 'N/A'}%), Neto dobit ${fmtSecCompact(secNet)}, Operating CF ${fmtSecCompact(ocfBase)}, CapEx ${fmtSecCompact(secFundamentals.capex)}, FCF ${fmtSecCompact(fcfBase)}, Neto dug ${fmtSecCompact(netDebtVal)}${debtRemark}.`
     );
     if (secFundamentals.one_time_gain_anomaly?.detected) {
-      contextInsights.push(`**Fundamentalna anomalija (kod):** ${secFundamentals.one_time_gain_anomaly.note}`);
+      contextInsights.push(`**Fundamentalna anomalija:** ${secFundamentals.one_time_gain_anomaly.note}`);
     }
     if (secFundamentals.filing_date_check?.all_filings_past_or_today) {
       contextInsights.push(`**Provera SEC datuma:** ${secFundamentals.filing_date_check.note}`);
     }
   }
-  if (macroContext) {
-    contextInsights.push(`**Makro kontekst (korelacija):** ${macroContext.summary}`);
-  }
   if (newsThemes.length > 0) {
-    contextInsights.push(`**Interpretacija vesti:** Dominantne teme u naslovima uključuju: ${newsThemes.join('; ')}.`);
+    contextInsights.push(`**Dominantne teme vesti:** ${newsThemes.join('; ')}.`);
   }
   if (narrativeEnrichment?.daily_driver_summary) {
-    contextInsights.push(`**Glavni pokretač iz vesti (AI JSON):** ${narrativeEnrichment.daily_driver_summary}`);
+    contextInsights.push(`**Glavni pokretač dana (AI):** ${narrativeEnrichment.daily_driver_summary}`);
   }
   if (narrativeEnrichment?.anomaly_commentary) {
-    contextInsights.push(`**Kontekst anomalije (AI JSON):** ${narrativeEnrichment.anomaly_commentary}`);
+    contextInsights.push(`**Tumačenje fundamentalne anomalije (AI):** ${narrativeEnrichment.anomaly_commentary}`);
   }
 
   const liquidityLine =
@@ -539,6 +580,13 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
 
   const tvConsensusLine = tradingviewConsensus
     ? (() => {
+        const hasWallStreet = Boolean(
+          (tradingviewConsensus.analyst_rating_label && tradingviewConsensus.analyst_total) ||
+            tradingviewConsensus.price_target_avg
+        );
+        const tvTitle = hasWallStreet
+          ? 'TradingView & Wall Street Konsenzus'
+          : 'TradingView Tehnički Konsenzus';
         const techPart = `Technicals **${formatTradingViewLabel(tradingviewConsensus.technicals_label)}** (MA: ${formatTradingViewLabel(tradingviewConsensus.ma_label)}, Oscilatori: ${formatTradingViewLabel(tradingviewConsensus.oscillators_label)})`;
         const analystPart =
           tradingviewConsensus.analyst_rating_label && tradingviewConsensus.analyst_total
@@ -547,7 +595,7 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
         const targetPart = tradingviewConsensus.price_target_avg
           ? ` · 1Y Target Prosek **${fmtDollar(tradingviewConsensus.price_target_avg)}**${typeof tradingviewConsensus.price_target_upside_pct === 'number' ? ` (${tradingviewConsensus.price_target_upside_pct >= 0 ? '+' : ''}${tradingviewConsensus.price_target_upside_pct}%)` : ''} [raspon ${fmtDollar(tradingviewConsensus.price_target_low)}–${fmtDollar(tradingviewConsensus.price_target_high)}]`
           : '';
-        return `- **TradingView & Wall Street Konsenzus (${tradingviewConsensus.symbol}):** ${techPart}${analystPart}${targetPart}`;
+        return `- **${tvTitle} (${tradingviewConsensus.symbol}):** ${techPart}${analystPart}${targetPart}`;
       })()
     : '';
 
@@ -558,9 +606,11 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   const bo = setup.breakout_strategy;
 
   let setupType = 'Čekanje potvrde (bez aktivnog ulaza na trenutnoj ceni)';
-  let triggerRule = pb && bo
-    ? `${pb.label}: ${pb.condition} || ${bo.label}: ${bo.condition}`
-    : `Čekanje potvrde podrške (${fmtDollar(setup.support_level)}) ili proboja otpora (${fmtDollar(setup.resistance_level)}).`;
+  let triggerRule =
+    pb && bo
+      ? `\n  - *Pullback:* ${pb.condition}\n  - *Breakout:* ${bo.condition}`
+      : `Čekanje potvrde podrške (${fmtDollar(setup.support_level)}) ili proboja otpora (${fmtDollar(setup.resistance_level)}).`;
+  const triggerNeedsTrailingNote = !(pb && bo);
   let invalidationRule =
     setup.direction === 'SHORT'
       ? `Dnevno zatvaranje iznad ${fmtDollar(setup.stop_loss)} poništava SHORT scenario i aktivira izlaz iz kratke pozicije.`
@@ -582,6 +632,16 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
         : `Stabilizacija cene i zatvaranje iznad ${fmtDollar(setup.entry_high)} pre hvatanja tehničkog odbitka.`;
   }
 
+  const setupQualityLabel = setup.entry_caution
+    ? 'Oprez — blizina zida (<0.5×ATR)'
+    : setup.risk_reward < 1.5 && tradeAction !== 'BUY' && tradeAction !== 'SELL'
+      ? `Spot R:R ispod praga (1:${setup.risk_reward} — čekanje na zonu)`
+      : setup.setup_quality === 'ACCEPTABLE_RR'
+        ? 'Povoljan R:R na zoni'
+        : setup.setup_quality === 'MARGINAL_SETUP'
+          ? 'Granični R:R'
+          : 'Slab R:R (< 1:1.5)';
+
   if (setup.structural_blocker) {
     if (setup.direction === 'SHORT') {
       floorCeilingNote = `Iako dublji cilj spušta projekciju, između trenutne cene i tog nivoa stoji **${setup.structural_blocker_label || '52W dno'} (${fmtDollar(setup.structural_blocker)})**. Realni R:R do prvog zida iznosi samo **1:${setup.structural_rr}**, dok se dublji cilj otvara tek po probijanju tog dna.`;
@@ -595,7 +655,7 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   }
 
   if (setup.entry_caution && setup.entry_caution_reason) {
-    rrQualityNote = `⚠️ **ENTRY_CAUTION (${setup.setup_quality}):** ${setup.entry_caution_reason} Preporučena akcija je **${tradeAction}** dok se ne aktivira Pullback ili Breakout strategija sa sopstvenim nivoima.`;
+    rrQualityNote = `⚠️ **ENTRY_CAUTION:** ${setup.entry_caution_reason} Preporučena akcija je **${tradeAction}** dok se ne aktivira Pullback ili Breakout strategija sa sopstvenim nivoima.`;
   } else if (setup.risk_reward < 2.0 && tradeAction !== 'BUY') {
     rrQualityNote = `Indikativni R:R sa trenutne cene iznosi **1:${setup.risk_reward}** (neto **1:${setup.net_risk_reward ?? setup.risk_reward}**) i ne dostiže prag 1:2.0 — kvalitetniji odnos rizika i nagrade dostupan je tek kroz odvojenu Pullback (1:${pb?.risk_reward ?? 'N/A'}) ili Breakout (1:${bo?.risk_reward ?? 'N/A'}) strategiju.`;
   }
@@ -608,7 +668,11 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
   const riskFactors: string[] = [];
   if (atrPct !== null && atrPct > 2.2) riskFactors.push(`povišen dnevni raspon ATR ${fmtOsc(atrPct, 2)}%`);
   if (relativeStrength && relativeStrength.spread_pct <= -8) riskFactors.push(`izražen 30D podbačaj vs ${relativeStrength.benchmark} od ${relativeStrength.spread_pct}%`);
-  if ((news.sentiment_category || '').toUpperCase() === 'NEGATIVE') riskFactors.push('negativan medijski sentiment');
+  if ((news.sentiment_category || '').toUpperCase() === 'NEGATIVE') {
+    riskFactors.push(
+      isNewsMostlyStale ? 'negativan medijski sentiment (starije vesti >14d)' : 'negativan medijski sentiment'
+    );
+  }
   if (obvTrend === 'DISTRIBUCIJA') riskFactors.push('10D distribucija volumena OBV');
   if (news.earnings_alert) riskFactors.push('katalizator rezultata / izveštaja u vestima');
   if (setup.entry_caution) riskFactors.push('neposredna blizina otpora/podrške (<0.5×ATR)');
@@ -634,8 +698,10 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
     ? `**Datum generisanja:** ${today} | **As-Of:** ${dataQuality.as_of_label} (${dataQuality.session}) | **Kvalitet podataka:** ${dataQuality.status} (${dataQuality.bars_count} sveća)`
     : `**Datum analize:** ${today} | **Tip:** ${assetType.toUpperCase()}`;
 
-  const execS1 = `${instrumentName} (${ticker}) ima referentnu cenu **${fmtDollar(price)}** (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)${dataQuality?.stale_market_note ? ` (*${dataQuality.stale_market_note}*)` : ''} u okviru režima **${trendRegime}**.`;
-  const execDriver = narrativeEnrichment?.daily_driver_summary ? ` ${narrativeEnrichment.daily_driver_summary}` : '';
+  const execS1 = `${instrumentName} (${ticker}) ima referentnu cenu **${fmtDollar(price)}** (${change >= 0 ? '+' : ''}${change.toFixed(2)}%) u okviru režima **${trendRegime}**.`;
+  const execSessionNote = dataQuality?.stale_market_note
+    ? `> *Napomena sesije: ${dataQuality.stale_market_note}*\n>\n`
+    : '';
   const execS2 = `Indikatori (ADX ${adx14 ?? 'N/A'}, RSI ${fmtOsc(rsi)}, OBV ${obvTrend}) i kontekst daju **${marketOutlook}** perspektivu (Trade Action: **${tradeAction}**, Setup Status: **${setupStatus}**, Strukturni Spot R:R: **1:${setup.risk_reward}**).`;
   const execS3 =
     tradeAction === 'BUY'
@@ -671,18 +737,42 @@ ${instrumentName} (${ticker}) održava status **${sm.peg_status}** sa odstupanje
     return `\n\n### Statistička prognoza (Forecast Engine v1 · ${forecastEngine.status})\n- **Izabrani model:** **${forecastEngine.model_label}** (${forecastEngine.observations_count} dnevnih opažanja, kalendar: ${forecastEngine.calendar_label})\n- **Rolling evaluacija modela (prosek MAPE):** ${modelScoreSummary}\n\n${tableHeader}\n${tableRows}\n\n*${forecastEngine.note} Ova projekcija meri statističku distribuciju prinosâ i strogo je odvojena od Swing Target 1 / Stop-Loss nivoa.*`;
   })();
 
+  const hasAiEnrichment = Boolean(
+    narrativeEnrichment &&
+      (narrativeEnrichment.daily_driver_summary ||
+        narrativeEnrichment.anomaly_commentary ||
+        narrativeEnrichment.signal_conflict_synthesis ||
+        narrativeEnrichment.key_news_catalysts.length > 0)
+  );
+  const cleanAiModel = typeof aiModel === 'string' && aiModel.trim() ? aiModel.trim() : null;
+  const aiHeaderSuffix = hasAiEnrichment && cleanAiModel ? ` | **AI obrada:** ${cleanAiModel}` : '';
+
   const catalystsEnrichBlock =
     narrativeEnrichment && narrativeEnrichment.key_news_catalysts.length > 0
-      ? `\n\n**Sažetak ključnih katalizatora (AI JSON):**\n${narrativeEnrichment.key_news_catalysts
+      ? `\n\n**Sažetak ključnih katalizatora (AI):**\n\n${narrativeEnrichment.key_news_catalysts
           .map((c) => `- **${c.headline_topic}** [${c.impact}]: ${c.why_it_matters}`)
           .join('\n')}`
       : '';
 
+  const techInsightsBlock =
+    techInsights.length > 0
+      ? techInsights.map((line) => `- ${line}`).join('\n')
+      : '- Tehnički indikatori su trenutno bez izraženog usmerenja.';
+
+  const contextInsightsBlock =
+    contextInsights.length > 0
+      ? contextInsights.map((line) => `- ${line}`).join('\n')
+      : '- Tržišni tok je trenutno neutralan bez izraženih odstupanja u volumenu ili vestima.';
+
   return `# Finansijski Izveštaj: ${instrumentName} (${ticker})
 
-${dataHeaderLine} | **Trenutna/Referentna cena:** ${fmtDollar(price)} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)
+${dataHeaderLine} | **Trenutna/Referentna cena:** ${fmtDollar(price)} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)${aiHeaderSuffix}
 
-> **Izvršni rezime:** ${execS1}${execDriver} ${execS2} ${execS3}
+> **Izvršni rezime:** ${execS1}
+>
+${execSessionNote}> ${execS2}
+>
+> ${execS3}
 
 ---
 
@@ -699,30 +789,33 @@ ${dataHeaderLine} | **Trenutna/Referentna cena:** ${fmtDollar(price)} (${change 
 - **Poslednjih 10 perioda:** ${seriesFormatted}
 
 **Šta govore indikatori (Tumačenje):**
-${techInsights.join(' ')}
 
-**${instrumentName} se nalazi u režimu ${trendRegime} (${shortTermLabel}), sa momentum potvrdom ${momConf} i ATR volatilnošću od ${fmtOsc(atrPct, 2)}%.**
+${techInsightsBlock}
+
+**${instrumentName} se nalazi u režimu ${trendRegime}${trendRegime === 'RANGE' && sma200 !== null && price < sma200 * 0.95 ? ' (bočna konsolidacija ispod opadajućeg SMA_200)' : ''} (${shortTermLabel}), sa momentum potvrdom ${momConf} i ATR volatilnošću od ${fmtOsc(atrPct, 2)}%.**
 
 ## 2. Fundamentalni kontekst, Likvidnost i Benchmark
 ${rsLine}
 ${secLine ? `${secLine}\n` : ''}${tvConsensusLine ? `${tvConsensusLine}\n` : ''}${macroContext ? `- **Makro kontekst (DXY & US 10Y Prinos — korelacija):** ${macroContext.summary}\n` : ''}${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${liquidityLine}
-- **Sentiment vesti:** ${news.sentiment_category || 'NEUTRAL'}${news.earnings_alert ? ` ⚠️ KATALIZATOR / EARNINGS U VESTIMA${news.earnings_headline ? ` (*${news.earnings_headline.slice(0, 90)}*)` : ''}` : ''}
+- **Sentiment vesti:** ${news.sentiment_category || 'NEUTRAL'}${isNewsMostlyStale ? ' *(napomena: većina vesti je starija od 14 dana — pozadinski kontekst)*' : ''}${news.earnings_alert ? ` ⚠️ KATALIZATOR / EARNINGS U VESTIMA${news.earnings_headline ? ` (*${news.earnings_headline.slice(0, 90)}*)` : ''}` : ''}
 - **Polymarket:** ${polyLine}
 
 **Analiza konteksta (Činjenice vs Interpretacija):**
-${contextInsights.length > 0 ? contextInsights.join(' ') : 'Tržišni tok je trenutno neutralan bez izraženih odstupanja u volumenu ili vestima.'}
+
+${contextInsightsBlock}
 
 **Izdvojeni naslovi i SEC prijave:**
+
 ${headsBlock}${catalystsEnrichBlock}
 
-**Uz ${news.sentiment_category || 'NEUTRAL'} sentiment vesti, OBV ${obvTrend} (RVOL ${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'})${secFundamentals ? ' i zvanične SEC EDGAR brojeve' : ''}, širi kontekst podržava ${tradeAction === 'BUY' ? 'usmeren ulaz' : 'oprezan pristup'} u skladu sa ${tradeAction} odlukom.**
+**Uz ${news.sentiment_category || 'NEUTRAL'} sentiment vesti${isNewsMostlyStale ? ' (starije vesti >14d)' : ''}, OBV ${obvTrend} (RVOL ${rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A'})${secFundamentals ? ' i zvanične SEC EDGAR brojeve' : ''}, širi kontekst podržava ${tradeAction === 'BUY' ? 'usmeren ulaz' : 'oprezan pristup'} u skladu sa ${tradeAction} odlukom.**
 
 ## 3. Swing Plan & Scenariji (${setup.horizon})
-- **Tip postavke:** ${setupType} (Kvalitet: **${setup.setup_quality || 'N/A'}**)
+- **Tip postavke:** ${setupType} *(Ocena: ${setupQualityLabel})*
 - **Horizont & Verovatnoća:** ${setup.horizon} | Verovatnoća: **Nije procenjena** *(model koristi konfluenciju indikatora bez istorijske kalibracije)*
 - **Strukturna Podrška / Otpor:** ${fmtDollar(setup.support_level)} (${setup.dist_to_support_atr ?? 'N/A'}×ATR ispod) / Najbliži pivot ${fmtDollar(setup.resistance_level)} (${setup.dist_to_resistance_atr ?? 'N/A'}×ATR iznad)${bbUp !== null || high52 !== null ? ` · Glavna zona otpora: ${[bbUp !== null ? `BB ${fmtDollar(bbUp)}` : '', high52 !== null ? `52W vrh ${fmtDollar(high52)}` : ''].filter(Boolean).join(' / ')}` : ''}${setup.breakout_confirmed ? ' · ✅ Proboj potvrđen' : ''}
 - **Strukturni Spot Setup (${fmtDollar(price)}):** Stop-Loss ${fmtDollar(setup.stop_loss)} (${slPct.toFixed(2)}%) · Target 1 / Target 2: **${fmtDollar(setup.target_1)}** (${t1Pct >= 0 ? '+' : ''}${t1Pct.toFixed(2)}%) / **${fmtDollar(setup.target_2)}** · **Strukturni Bruto R:R: 1:${setup.risk_reward}** (Neto: 1:${setup.net_risk_reward ?? setup.risk_reward})
-${strategiesBlock ? `${strategiesBlock}\n` : ''}${rrQualityNote ? `- **Ocena R:R kvaliteta & Upozorenje:** ${rrQualityNote}\n` : ''}${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}${high52 !== null && (setup.target_1 > high52 || (bo && bo.target_1 > high52)) ? `- **Napomena o novom rekordu:** Target 1 nivoi iznad ${fmtDollar(high52)} zahtevaju potvrđen proboj 52W maksimuma (Spot ciljevi polaze od trenutne cene, a Breakout ciljevi od zone proboja).\n` : ''}- **Okidač za ulaz:** ${triggerRule} (Breakout uslov RVOL ≥ 1.25x odnosi se na dnevno zatvaranje)
+${strategiesBlock ? `${strategiesBlock}\n` : ''}${rrQualityNote ? `- **Ocena R:R kvaliteta & Upozorenje:** ${rrQualityNote}\n` : ''}${floorCeilingNote ? `- **Test ključne 52W granice:** ${floorCeilingNote}\n` : ''}${high52 !== null && (setup.target_1 > high52 || (bo && bo.target_1 > high52)) ? `- **Napomena o novom rekordu:** Target 1 nivoi iznad ${fmtDollar(high52)} zahtevaju potvrđen proboj 52W maksimuma (Spot ciljevi polaze od trenutne cene, a Breakout ciljevi od zone proboja).\n` : ''}- **Okidač za ulaz:** ${triggerRule}${triggerNeedsTrailingNote ? ' (Breakout uslov RVOL ≥ 1.25x odnosi se na dnevno zatvaranje)' : ''}
 - **Alternativni scenario:** ${altScenario}
 - **Invalidacija:** ${invalidationRule}${forecastBlock}
 
@@ -734,5 +827,7 @@ ${strategiesBlock ? `${strategiesBlock}\n` : ''}${rrQualityNote ? `- **Ocena R:R
 - **Pravilo upravljanja pozicijom:** ${sizingRule}
 
 ## 5. Konačni zaključak
-Tehnički režim za ${ticker} je **${trendRegime}** na ceni ${fmtDollar(price)}, sa najbližim otporom na ${fmtDollar(setup.resistance_level)} i podrškom na ${fmtDollar(setup.support_level)}. Razdvajanje dugoročnog pogleda (**${marketOutlook}**) od izvršne akcije (**${tradeAction}**, status **${setupStatus}**) i odvajanje Pullback od Breakout strategije štiti kapital od ulaza sa slabim strukturnim R:R (1:${setup.risk_reward}).${narrativeEnrichment?.signal_conflict_synthesis ? ` ${narrativeEnrichment.signal_conflict_synthesis}` : ''} Disciplinovano poštujte zonu ulaza izabrane strategije, Stop-Loss na ${fmtDollar(setup.stop_loss)} i maksimalni rizik od ${suggestedRiskCap}% kapitala po poziciji.`;
+Tehnički režim za ${ticker} je **${trendRegime}** na ceni ${fmtDollar(price)}, sa najbližim otporom na ${fmtDollar(setup.resistance_level)} i podrškom na ${fmtDollar(setup.support_level)}. Razdvajanje dugoročnog pogleda (**${marketOutlook}**) od izvršne akcije (**${tradeAction}**, status **${setupStatus}**) i odvajanje Pullback od Breakout strategije štiti kapital od ulaza sa slabim strukturnim R:R (1:${setup.risk_reward}).${narrativeEnrichment?.signal_conflict_synthesis ? `\n\n**Sinteza signala (AI):** ${narrativeEnrichment.signal_conflict_synthesis}` : ''}
+
+Disciplinovano poštujte zonu ulaza izabrane strategije, Stop-Loss na ${fmtDollar(setup.stop_loss)} i maksimalni rizik od ${suggestedRiskCap}% kapitala po poziciji.`;
 }
