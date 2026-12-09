@@ -6,7 +6,7 @@ import { isCompleteReport } from './promptBuilder.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../../.env'), override: true });
 
 export interface ProviderCandidate {
   provider: string;
@@ -61,7 +61,7 @@ export const OPENROUTER_DEFAULT_FREE_MODELS = [
 export function resolveProviderOrder(
   env: Record<string, string | undefined> = process.env
 ): string[] {
-  const defaultOrder = ['anthropic', 'openrouter', 'groq', 'gemini', 'openai', 'zai', 'lmstudio'];
+  const defaultOrder = ['anthropic', 'openrouter', 'groq', 'nvidia', 'gemini', 'openai', 'zai', 'lmstudio'];
   const rawOrder = (env.AI_PROVIDER_ORDER || env.ACTIVE_AI_PROVIDER || '').trim().toLowerCase();
   const preferred = rawOrder
     .split(',')
@@ -80,6 +80,7 @@ export function getProviderCandidates(
   const antKey = cleanKey(env.ANTHROPIC_API_KEY);
   const orKey = cleanKey(env.OPENROUTER_API_KEY);
   const gqKey = cleanKey(env.GROQ_API_KEY);
+  const nvKey = cleanKey(env.NVIDIA_API_KEY);
   const oaKey = cleanKey(env.OPENAI_API_KEY);
   const zaiKey = cleanKey(env.ZAI_API_KEY);
   const geminiKey = cleanKey(env.GEMINI_API_KEY);
@@ -100,6 +101,11 @@ export function getProviderCandidates(
       : orParsed;
 
   const groqModels = parseEnvList(env.GROQ_MODEL, ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile']);
+  const nvModels = parseEnvList(env.NVIDIA_MODEL, [
+    'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
+    'z-ai/glm-5.3-flash',
+  ]);
   const openaiModels = parseEnvList(env.OPENAI_MODEL, ['gpt-4o-mini']);
   const zaiModels = parseEnvList(env.ZAI_MODEL, ['glm-4-flash']);
   const geminiModels = parseEnvList(env.GEMINI_MODEL, ['gemini-2.5-flash']);
@@ -139,6 +145,19 @@ export function getProviderCandidates(
           timeoutMs,
           client: new OpenAI({ ...clientOpts, apiKey: gqKey, baseURL: 'https://api.groq.com/openai/v1' }),
           models: groqModels,
+        }
+      : null,
+    nvidia: nvKey
+      ? {
+          provider: 'nvidia',
+          kind: 'openai',
+          timeoutMs,
+          client: new OpenAI({
+            ...clientOpts,
+            apiKey: nvKey,
+            baseURL: 'https://integrate.api.nvidia.com/v1',
+          }),
+          models: nvModels,
         }
       : null,
     openai: oaKey
@@ -295,6 +314,8 @@ export async function callJsonCompletionWithMeta(
           };
           if (cand.provider === 'openrouter') {
             payload.reasoning = { enabled: false };
+          } else if (cand.provider === 'nvidia') {
+            payload.chat_template_kwargs = { enable_thinking: false };
           }
           const resp = (await cand.client.chat.completions.create(
             payload as unknown as Parameters<typeof cand.client.chat.completions.create>[0]
@@ -323,8 +344,11 @@ export async function callJsonCompletionWithMeta(
           model: resolvedModel,
           usedProvider: `${cand.provider} (${resolvedModel})`,
         };
-      } catch {
-        // Try next candidate
+      } catch (err) {
+        console.warn(
+          `[FinancialAgent] ${cand.provider}/${activeModel} JSON completion failed:`,
+          err instanceof Error ? err.message : err
+        );
       }
     }
   }
@@ -362,6 +386,8 @@ export async function callChatCompletion(
           };
           if (cand.provider === 'openrouter') {
             payload.reasoning = { enabled: false };
+          } else if (cand.provider === 'nvidia') {
+            payload.chat_template_kwargs = { enable_thinking: false };
           }
           const resp = await cand.client.chat.completions.create(
             payload as unknown as Parameters<typeof cand.client.chat.completions.create>[0]
@@ -416,6 +442,8 @@ export async function callReportWithContinuations(
               };
               if (cand.provider === 'openrouter') {
                 payload.reasoning = { enabled: false };
+              } else if (cand.provider === 'nvidia') {
+                payload.chat_template_kwargs = { enable_thinking: false };
               }
               const resp = await cand.client.chat.completions.create(
                 payload as unknown as Parameters<typeof cand.client.chat.completions.create>[0]

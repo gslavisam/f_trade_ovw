@@ -1616,13 +1616,17 @@ describe('Audit fixes: 52W 1Y slicing, Intraday RVOL, ADX<18 Regime, Oscillator 
     ]);
 
     const openrouterFirst = getProviderCandidates({
-      ACTIVE_AI_PROVIDER: 'openrouter',
+      ACTIVE_AI_PROVIDER: 'openrouter,nvidia',
       ANTHROPIC_API_KEY: 'sk-ant-test-key-1234567890',
       ANTHROPIC_MODEL: 'claude-haiku-5-5',
       OPENROUTER_API_KEY: 'sk-or-test-key-1234567890',
+      NVIDIA_API_KEY: 'nvapi-test-key-1234567890',
+      NVIDIA_MODEL: 'z-ai/glm-5.3-flash',
     });
     assert.equal(openrouterFirst[0].provider, 'openrouter');
-    assert.equal(openrouterFirst[1].provider, 'anthropic');
+    assert.equal(openrouterFirst[1].provider, 'nvidia');
+    assert.deepEqual(openrouterFirst[1].models, ['z-ai/glm-5.3-flash']);
+    assert.equal(openrouterFirst[2].provider, 'anthropic');
   });
 
   it('computes independent SL distance & position size for Strategy A/B and checks Net Debt < 1.5x Operating CF under heavy CapEx', () => {
