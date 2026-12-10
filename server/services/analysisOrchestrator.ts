@@ -1,6 +1,7 @@
 import {
   callChatCompletion,
   callJsonCompletion,
+  callJsonCompletionWithMeta,
   getProviderCandidates,
 } from '../ai/llmRouter.ts';
 import {
@@ -57,6 +58,159 @@ export const AIServiceProvider = {
   getOrderBookWalls,
   getBinanceFuturesMetrics,
   getNewsAndSentiment,
+
+  async getAssetBrief(
+    assetId: string,
+    assetType: string,
+    assetName: string,
+    ticker: string,
+    passedPrice = 0,
+    passedChange = 0,
+    force = false
+  ) {
+    const resolved = MultiAssetDataProvider.resolveAsset(assetId || ticker, assetType);
+    const histBundle = await MultiAssetDataProvider.getHistoryWithMeta(
+      resolved.asset_id,
+      resolved.asset_type,
+      260,
+      force
+    );
+    const hist260 = histBundle.history;
+    const histLast = hist260.length > 0 ? hist260[hist260.length - 1].price : 0;
+    const effectivePrice = passedPrice > 0 ? passedPrice : histLast;
+    const change1dPct =
+      passedChange !== 0
+        ? passedChange
+        : hist260.length >= 2 && hist260[hist260.length - 2].price > 0
+          ? ((effectivePrice - hist260[hist260.length - 2].price) / hist260[hist260.length - 2].price) * 100
+          : 0;
+
+    const dataQuality = evaluateDataQuality({
+      assetType: resolved.asset_type,
+      price: effectivePrice,
+      history: hist260,
+      meta: histBundle.meta,
+    });
+    const indicators = computeFullIndicators(hist260, {
+      assetType: resolved.asset_type,
+      session: dataQuality.session,
+    });
+    const regime = deriveMarketRegimeContext(effectivePrice, indicators);
+    const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const stableMetrics = isStable && effectivePrice > 0 ? buildStablecoinMetrics(effectivePrice, 0) : null;
+    const baseDir =
+      regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
+        ? 'SHORT'
+        : regime.trend_regime === 'UPTREND' || regime.trend_regime === 'STRONG_UPTREND'
+          ? 'LONG'
+          : 'NEUTRAL';
+    const marketStructure =
+      effectivePrice > 0 && !isStable
+        ? computeMarketStructure({
+            history: hist260,
+            price: effectivePrice,
+            indicators,
+            rvol: regime.rvol,
+            direction: baseDir,
+          })
+        : null;
+
+    const cachedNews = marketCache.get<{
+      overall_sentiment: number;
+      sentiment_category: string;
+      headlines: RssHeadlineItem[];
+      earnings_alert?: boolean;
+      earnings_headline?: string;
+    }>(`news_v6_${resolved.asset_type}_${(ticker || resolved.asset_id).toLowerCase()}`);
+
+    const newsData = cachedNews || {
+      overall_sentiment: 0.5,
+      sentiment_category: 'NEUTRAL',
+      headlines: [] as RssHeadlineItem[],
+      earnings_alert: false,
+      earnings_headline: undefined as string | undefined,
+    };
+
+    const quantBase =
+      effectivePrice > 0
+        ? buildQuantitativeAnalysis({
+            assetName: assetName || ticker || resolved.asset_id,
+            ticker: ticker || resolved.asset_id,
+            assetType: resolved.asset_type,
+            assetId: resolved.asset_id,
+            price: effectivePrice,
+            change24h: change1dPct,
+            isStablecoin: isStable,
+            fullIndicators: indicators,
+            trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+            rvol: regime.rvol,
+            obvTrend: regime.obv_trend,
+            newsSentimentData: newsData,
+            orderBookZones: null,
+            futures: null,
+            relativeStrength: null,
+            premiumNews: [],
+            macroContext: null,
+            marketStructure,
+            dataQuality,
+            secFundamentals: null,
+          })
+        : null;
+
+    const tradeSetup = (quantBase?.trade_setup as SwingTradeSetup | undefined) ?? null;
+
+    return {
+      is_brief: true,
+      live_price: effectivePrice,
+      change_24h: Number(change1dPct.toFixed(2)),
+      telemetry: {
+        indicators,
+        trade_setup: tradeSetup,
+        market_structure: marketStructure,
+        data_quality: dataQuality,
+        sec_fundamentals: null,
+        trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+        is_stablecoin: isStable,
+        stablecoin_metrics: stableMetrics,
+        momentum_confirmation: regime.momentum_confirmation,
+        divergence: regime.divergence,
+        macd_hist_direction: regime.macd_hist_direction,
+        rvol: regime.rvol,
+        obv_trend: regime.obv_trend,
+        obv_trend_pct: regime.obv_trend_pct,
+        order_book:
+          resolved.asset_type === 'crypto'
+            ? 'Učitavanje L2 dubine u pozadini...'
+            : 'L2 Order Book je dostupan samo za kripto parove.',
+        l2_zones: null,
+        futures: null,
+        relative_strength: null,
+        macro_context: null,
+        earnings_alert: Boolean(newsData.earnings_alert),
+        earnings_headline: newsData.earnings_headline,
+        sentiment_category: newsData.sentiment_category,
+        overall_sentiment: newsData.overall_sentiment,
+        headlines: newsData.headlines.slice(0, 6),
+        polymarket: [],
+        signal_explanation: quantBase?.signal_explanation ?? null,
+        tradingview_consensus: null,
+        forecast_engine: null,
+      },
+      analysis: quantBase
+        ? {
+            ...quantBase,
+            trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+            momentum_confirmation: regime.momentum_confirmation,
+            divergence: regime.divergence,
+            macd_hist_direction: regime.macd_hist_direction,
+            rvol: regime.rvol,
+            obv_trend: regime.obv_trend,
+            earnings_alert: Boolean(newsData.earnings_alert),
+            earnings_headline: newsData.earnings_headline,
+          }
+        : null,
+    };
+  },
 
   async getAssetTelemetry(assetId: string, assetType: string, assetName: string, ticker: string, force = false) {
     const resolved = MultiAssetDataProvider.resolveAsset(assetId || ticker, assetType);
@@ -408,15 +562,34 @@ export const AIServiceProvider = {
 
   async getChatResponse(
     messages: Array<{ role: string; content: string }>,
-    assetContext?: { id?: string; name?: string; ticker?: string; asset_type?: string; current_price?: number; change_24h?: number }
+    assetContext?: { id?: string; name?: string; ticker?: string; asset_type?: string; current_price?: number; change_24h?: number },
+    portfolioContext?: string
   ): Promise<{ response: string; sources: RssHeadlineItem[] }> {
-    const formatted = messages.map((m) => ({
-      role: (m.role === 'system' || m.role === 'assistant' ? m.role : 'user') as 'system' | 'user' | 'assistant',
-      content: m.content,
-    }));
+    // Strip any client-supplied system messages so system instructions stay server-controlled
+    const formatted: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      {
+        role: 'system',
+        content: 'Ti si stručni finansijski analitičar. Odgovaraj koncizno na srpskom jeziku.',
+      },
+      ...messages
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .slice(-24)
+        .map((m) => ({
+          role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content: m.content.slice(0, 4000),
+        })),
+    ];
+
+    if (portfolioContext && portfolioContext.trim()) {
+      formatted.splice(1, 0, {
+        role: 'system',
+        content: portfolioContext.trim(),
+      });
+    }
 
     let sources: RssHeadlineItem[] = [];
     let telemetrySummary = '';
+    let cachedTelemetry: Awaited<ReturnType<typeof AIServiceProvider.getAssetTelemetry>> | null = null;
 
     if (assetContext?.name || assetContext?.ticker) {
       const aName = assetContext.name || assetContext.ticker || '';
@@ -429,6 +602,7 @@ export const AIServiceProvider = {
           aName,
           aTicker
         );
+        cachedTelemetry = telemetry;
         sources = telemetry.headlines.filter((h) => Boolean(h.link)).slice(0, 4);
         const ind = telemetry.indicators;
         telemetrySummary = [
@@ -487,18 +661,19 @@ export const AIServiceProvider = {
 
     const lastUserQ = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
     const qLower = lastUserQ.toLowerCase();
-    const portfolioCtx = messages.find((m) => m.role === 'system' && m.content.includes('portfoliju'));
 
     if (assetContext?.name || assetContext?.ticker) {
       const aName = assetContext.name || assetContext.ticker || '';
       const aTicker = assetContext.ticker || aName;
       const aType = assetContext.asset_type || 'crypto';
-      const telemetry = await AIServiceProvider.getAssetTelemetry(
-        assetContext.id || aTicker,
-        aType,
-        aName,
-        aTicker
-      );
+      const telemetry =
+        cachedTelemetry ??
+        (await AIServiceProvider.getAssetTelemetry(
+          assetContext.id || aTicker,
+          aType,
+          aName,
+          aTicker
+        ));
       sources = telemetry.headlines.filter((h) => Boolean(h.link)).slice(0, 4);
       const ind = telemetry.indicators;
       const price = Number(assetContext.current_price || 0);
@@ -566,14 +741,14 @@ export const AIServiceProvider = {
         }
       }
 
-      if (portfolioCtx) {
-        lines.push(`\n**Vaš praćeni portfolio:**\n${portfolioCtx.content.split('\n').slice(1, -1).join('\n')}`);
+      if (portfolioContext) {
+        lines.push(`\n**Vaš praćeni portfolio:**\n${portfolioContext.split('\n').slice(1, -1).join('\n')}`);
       }
 
       return { response: lines.join('\n\n'), sources };
     }
 
-    const portfolioNote = portfolioCtx ? `\n\nVaš praćeni portfolio:\n${portfolioCtx.content}` : '';
+    const portfolioNote = portfolioContext ? `\n\nVaš praćeni portfolio:\n${portfolioContext}` : '';
     return {
       response: `Izaberite bilo koji instrument na tabli da biste dobili detaljnu kvantitativnu sintezu, tehničke indikatore i žive vesti u panelu **Istražite**. Za punu generativnu konverzaciju podesite API ključ u okruženju.${portfolioNote}`,
       sources,
@@ -964,6 +1139,7 @@ export const FinancialAgentService = {
     const today = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}.`;
 
     let usedProvider = 'quantitative-engine';
+    let aiModelLabel: string | null = null;
     let narrativeEnrichment: ReportNarrativeEnrichment | null = null;
 
     if (!isStable && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
@@ -984,10 +1160,11 @@ export const FinancialAgentService = {
         secFundamentals: secFund,
       });
 
-      const rawJson = await callJsonCompletion(enrichMessages);
-      narrativeEnrichment = sanitizeNarrativeEnrichment(rawJson);
-      if (narrativeEnrichment) {
-        usedProvider = 'quantitative-engine + ai-json';
+      const aiRes = await callJsonCompletionWithMeta(enrichMessages);
+      narrativeEnrichment = aiRes ? sanitizeNarrativeEnrichment(aiRes.data) : null;
+      if (narrativeEnrichment && aiRes) {
+        aiModelLabel = aiRes.usedProvider;
+        usedProvider = `quantitative-engine + ${aiRes.usedProvider}`;
       }
     }
 
@@ -1016,6 +1193,7 @@ export const FinancialAgentService = {
       regimeDetail: regime,
       forecastEngine,
       narrativeEnrichment,
+      aiModel: aiModelLabel,
       isStablecoin: isStable,
       stablecoinMetrics: stableMetrics,
     });

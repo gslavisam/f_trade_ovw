@@ -1206,7 +1206,8 @@ export function calcSwingTradeSetup(params: {
     const pbMid = (pbLow + pbHigh) / 2;
     const pbTargetRes = resTargetCands.find((v) => v >= pbHigh + atr * 0.8);
     const pbT1 = rnd(pbTargetRes ?? Math.max(target1Final, p + atr * 1.8));
-    const pbNextRes = resTargetCands.find((v) => v >= pbT1 + atr * 0.7);
+    const maxPbSwingT2 = pbHigh + Math.max(atr * 5.0, (pbT1 - pbMid) * 1.8);
+    const pbNextRes = resTargetCands.find((v) => v >= pbT1 + atr * 0.7 && v <= maxPbSwingT2);
     const pbT2 = rnd(pbNextRes ?? pbT1 + atr * 1.2);
     const pbSizing = calcStrategyPositionSizing(pbLow, pbHigh, pbStop, branchRiskCapPct);
     pullbackStrategy = {
@@ -1230,11 +1231,17 @@ export function calcSwingTradeSetup(params: {
     const boLow = rnd(Math.max(resistance * 1.002, pbHigh + atr * 0.2));
     const boHigh = rnd(Math.max(boLow + atr * 0.35, resistance + atr * 0.45));
     const boStop = rnd(Math.max(0.0001, Math.min(resistance - atr * 0.8, boLow - atr * 1.1)));
-    const boTargetRes = structuralResistances.find((v) => v >= boHigh + atr * 1.1);
-    const boT1 = rnd(boTargetRes ?? Math.max(target1Final, boHigh + Math.max(atr * 2.0, (resistance - support) * 0.75)));
-    const boNextRes = structuralResistances.find((v) => v >= boT1 + atr * 0.8);
-    const boT2 = rnd(boNextRes ?? boT1 + atr * 1.4);
     const boMid = (boLow + boHigh) / 2;
+    const baseBoTargetRes = structuralResistances.find((v) => v >= boHigh + atr * 0.75);
+    const overheadSma50 =
+      sma50 !== null && sma50 >= boHigh + atr * 0.35 && (baseBoTargetRes === undefined || sma50 < baseBoTargetRes)
+        ? sma50
+        : undefined;
+    const boTargetRes = overheadSma50 ?? baseBoTargetRes;
+    const boT1 = rnd(boTargetRes ?? Math.max(target1Final, boHigh + Math.max(atr * 2.0, (resistance - support) * 0.75)));
+    const maxBoSwingT2 = boHigh + Math.max(atr * 5.0, (boT1 - boMid) * 1.8);
+    const boNextRes = structuralResistances.find((v) => v >= boT1 + atr * 0.8 && v <= maxBoSwingT2);
+    const boT2 = rnd(boNextRes ?? boT1 + Math.max(atr * 1.4, (boT1 - boMid) * 0.65));
     const boSizing = calcStrategyPositionSizing(boLow, boHigh, boStop, branchRiskCapPct);
     breakoutStrategy = {
       name: 'BREAKOUT',

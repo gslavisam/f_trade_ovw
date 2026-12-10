@@ -8,41 +8,54 @@ import {
   type MarketAssetItem,
 } from './externalApis.ts';
 import {
+  clampInt,
+  createRateLimiter,
+  normalizeAssetType,
+  parsePositiveId,
+} from './middleware.ts';
+import {
   ForecastTrackerService,
   getStorageInfo,
   MarketAnalysisService,
   NewsAndSentimentService,
   PriceHistoryCacheService,
+  ScreenerSnapshotService,
   type TrackedSnapshot,
   WatchlistService,
 } from './store.ts';
 
 export const apiRouter = express.Router();
 
+const aiRateLimitMax = clampInt(process.env.AI_RATE_LIMIT_PER_MIN, 30, 5, 600);
+const aiRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: aiRateLimitMax,
+  message: 'Previše AI zahteva u minuti. Sačekajte trenutak pa pokušajte ponovo.',
+});
+
 // --- MARKET ROUTES ---
 
 apiRouter.get('/health', (_req, res) => {
   res.json({
     status: 'Sistemi operativni',
-    service: 'Crypto-Pulse API',
+    service: 'Market Pulse AI',
     storage: getStorageInfo(),
   });
 });
 
 apiRouter.get('/market/global', async (req, res) => {
   try {
-    const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
+    const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
     const cacheKey = `global_stats_${assetType}`;
-    const cached = marketCache.get(cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
-
-    const data = await MultiAssetDataProvider.getGlobalMarketData(assetType);
+    const data = await marketCache.getOrCompute(
+      cacheKey,
+      60,
+      () => MultiAssetDataProvider.getGlobalMarketData(assetType),
+      { shouldCache: (v) => Boolean(v) }
+    );
     if (!data) {
       return res.status(500).json({ detail: 'Greška pri dohvatanju globalnih podataka' });
     }
-    marketCache.set(cacheKey, data, 60);
     return res.json(data);
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška na serveru' });
@@ -112,8 +125,8 @@ async function getCombinedMarketAssets(assetType: string, limit: number): Promis
 
 apiRouter.get('/market/top', async (req, res) => {
   try {
-    const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
-    const limit = Number.parseInt(String(req.query.limit || '10'), 10) || 10;
+    const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
+    const limit = clampInt(req.query.limit, 10, 1, 50);
     const combined = await getCombinedMarketAssets(assetType, limit);
     return res.json(combined);
   } catch (err) {
@@ -121,24 +134,74 @@ apiRouter.get('/market/top', async (req, res) => {
   }
 });
 
+const SCREENER_SNAPSHOT_MAX_AGE_MS = 30 * 60 * 1000;
+const SCREENER_STALE_REVALIDATE_MS = 3 * 60 * 1000;
+
+async function computeAndPersistScreener(
+  assetType: string,
+  limit: number,
+  cacheKey: string,
+  force = false
+) {
+  return marketCache.getOrCompute(
+    cacheKey,
+    180,
+    async () => {
+      const baseAssets = await getCombinedMarketAssets(assetType, limit);
+      const screened = await AIServiceProvider.getMarketScreener(baseAssets, assetType, force);
+      if (screened.length > 0) {
+        ScreenerSnapshotService.save(cacheKey, assetType, screened);
+      }
+      return screened;
+    },
+    { force, shouldCache: (rows) => Array.isArray(rows) && rows.length > 0 }
+  );
+}
+
+export async function warmDefaultScreenerSnapshots(): Promise<void> {
+  const rev = WatchlistService.getRevision();
+  const assetTypes: Array<'crypto' | 'stock'> = ['crypto', 'stock'];
+  for (const assetType of assetTypes) {
+    const cacheKey = `screener_v3_${assetType}_10_v${rev}`;
+    try {
+      await computeAndPersistScreener(assetType, 10, cacheKey, false);
+    } catch {
+      // non-fatal background warm-up
+    }
+  }
+}
+
 apiRouter.get('/market/screener', async (req, res) => {
   try {
-    const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
-    const limit = Number.parseInt(String(req.query.limit || '10'), 10) || 10;
+    const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
+    const limit = clampInt(req.query.limit, 10, 1, 50);
     const force = req.query.force === '1' || req.query.force === 'true';
     const rev = WatchlistService.getRevision();
     const cacheKey = `screener_v3_${assetType}_${limit}_v${rev}`;
 
     if (!force) {
-      const cached = marketCache.get(cacheKey);
-      if (cached) return res.json(cached);
+      const memCached = marketCache.get(cacheKey);
+      if (memCached) {
+        const snap = ScreenerSnapshotService.get(cacheKey);
+        res.setHeader('X-Screener-Updated-At', String(snap?.updatedAt || Date.now()));
+        return res.json(memCached);
+      }
+
+      const persisted = ScreenerSnapshotService.get(cacheKey);
+      if (persisted && persisted.items.length > 0) {
+        const ageMs = Date.now() - persisted.updatedAt;
+        if (ageMs <= SCREENER_SNAPSHOT_MAX_AGE_MS) {
+          if (ageMs > SCREENER_STALE_REVALIDATE_MS) {
+            void computeAndPersistScreener(assetType, limit, cacheKey, false).catch(() => {});
+          }
+          res.setHeader('X-Screener-Updated-At', String(persisted.updatedAt));
+          return res.json(persisted.items);
+        }
+      }
     }
 
-    const baseAssets = await getCombinedMarketAssets(assetType, limit);
-    const screened = await AIServiceProvider.getMarketScreener(baseAssets, assetType, force);
-    if (screened.length > 0) {
-      marketCache.set(cacheKey, screened, 180);
-    }
+    const screened = await computeAndPersistScreener(assetType, limit, cacheKey, force);
+    res.setHeader('X-Screener-Updated-At', String(Date.now()));
     return res.json(screened);
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška u Swing Screener-u' });
@@ -147,22 +210,19 @@ apiRouter.get('/market/screener', async (req, res) => {
 
 apiRouter.get('/market/discover', async (req, res) => {
   try {
-    const assetType = String(req.query.asset_type || 'crypto').toLowerCase();
+    const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
     const rawMode = String(req.query.mode || 'trending').toLowerCase();
     const mode = (
       rawMode === 'most_traded' || rawMode === 'movers' ? rawMode : 'trending'
     ) as 'trending' | 'most_traded' | 'movers';
 
     const cacheKey = `discover_${assetType}_${mode}`;
-    const cached = marketCache.get(cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
-
-    const data = await MultiAssetDataProvider.getDiscoveryAssets(assetType, mode);
-    if (data && data.length > 0) {
-      marketCache.set(cacheKey, data, 120);
-    }
+    const data = await marketCache.getOrCompute(
+      cacheKey,
+      120,
+      () => MultiAssetDataProvider.getDiscoveryAssets(assetType, mode),
+      { shouldCache: (rows) => Array.isArray(rows) && rows.length > 0 }
+    );
     return res.json(data);
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška pri otkrivanju tržišta' });
@@ -247,15 +307,21 @@ apiRouter.get('/asset/:assetId', async (req, res) => {
 apiRouter.get('/asset/:assetId/history', async (req, res) => {
   try {
     const assetId = req.params.assetId;
-    const days = Number.parseInt(String(req.query.days || '7'), 10) || 7;
-    const assetType = String(req.query.asset_type || 'crypto');
+    const days = clampInt(req.query.days, 7, 1, 750);
+    const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
     const force = req.query.force === '1' || req.query.force === 'true';
     const cached =
       !force && days <= 7 ? PriceHistoryCacheService.getHistory(`${assetId}_${assetType}`, String(days)) : null;
     if (cached) {
       return res.json(cached);
     }
-    const data = await MultiAssetDataProvider.getPriceHistory(assetId, assetType, days, force);
+    const inflightKey = `hist_inflight_${assetType}_${assetId.toLowerCase()}_${days}`;
+    const data = await marketCache.getOrCompute(
+      inflightKey,
+      days <= 7 ? 60 : 30,
+      () => MultiAssetDataProvider.getPriceHistory(assetId, assetType, days, force),
+      { force, shouldCache: (rows) => Array.isArray(rows) && rows.length > 0 }
+    );
     if (days <= 7 && data && data.length > 0) {
       PriceHistoryCacheService.saveHistory(`${assetId}_${assetType}`, String(days), data);
     }
@@ -265,20 +331,42 @@ apiRouter.get('/asset/:assetId/history', async (req, res) => {
   }
 });
 
+apiRouter.get('/asset/:assetId/brief', async (req, res) => {
+  try {
+    const assetId = req.params.assetId;
+    const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
+    const name = String(req.query.name || assetId);
+    const ticker = String(req.query.ticker || assetId);
+    const price = Number(req.query.price || 0) || 0;
+    const change = Number(req.query.change || 0) || 0;
+    const force = req.query.force === '1' || req.query.force === 'true';
+    const cacheKey = `brief_v1_${assetType}_${assetId.toLowerCase()}`;
+    const data = await marketCache.getOrCompute(
+      cacheKey,
+      60,
+      () => AIServiceProvider.getAssetBrief(assetId, assetType, name, ticker, price, change, force),
+      { force }
+    );
+    return res.json(data);
+  } catch (err) {
+    return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška pri dohvatanju brzog pregleda' });
+  }
+});
+
 apiRouter.get('/asset/:assetId/telemetry', async (req, res) => {
   try {
     const assetId = req.params.assetId;
-    const assetType = String(req.query.asset_type || 'crypto');
+    const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
     const name = String(req.query.name || assetId);
     const ticker = String(req.query.ticker || assetId);
     const force = req.query.force === '1' || req.query.force === 'true';
     const cacheKey = `telemetry_v5_${assetType}_${assetId.toLowerCase()}`;
-    const cached = force ? null : marketCache.get(cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
-    const data = await AIServiceProvider.getAssetTelemetry(assetId, assetType, name, ticker, force);
-    marketCache.set(cacheKey, data, 300);
+    const data = await marketCache.getOrCompute(
+      cacheKey,
+      300,
+      () => AIServiceProvider.getAssetTelemetry(assetId, assetType, name, ticker, force),
+      { force }
+    );
     return res.json(data);
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška pri dohvatanju telemetrije' });
@@ -287,7 +375,7 @@ apiRouter.get('/asset/:assetId/telemetry', async (req, res) => {
 
 // --- AI ROUTES ---
 
-apiRouter.post('/ai/analysis', async (req, res) => {
+apiRouter.post('/ai/analysis', aiRateLimiter.middleware, async (req, res) => {
   try {
     const {
       asset_name,
@@ -299,20 +387,31 @@ apiRouter.post('/ai/analysis', async (req, res) => {
       force = false,
     } = req.body || {};
 
+    const effectiveName = String(asset_name || ticker || '').trim();
+    const effectiveTicker = String(ticker || asset_name || '').trim();
+    if (!effectiveName) {
+      return res.status(400).json({ detail: 'Potreban je naziv ili ticker instrumenta.' });
+    }
+    const normalizedType = normalizeAssetType(asset_type, 'crypto');
     const forceRefresh = force === true || force === '1' || force === 'true';
-    const aiKey = marketCache.generateAiKey(asset_name, Number(current_price || 0));
+    const aiKey = marketCache.generateAiKey(
+      effectiveName,
+      Number(current_price || 0),
+      normalizedType,
+      effectiveTicker
+    );
     const cachedAi = forceRefresh ? null : marketCache.get(`ai_${aiKey}`);
     if (cachedAi) {
       return res.json(cachedAi);
     }
 
-    const assetIdKey = String(asset_name || '').toLowerCase();
+    const assetIdKey = effectiveName.toLowerCase();
     const dbNews = NewsAndSentimentService.getCachedSentiment(assetIdKey);
 
     const analysis = await AIServiceProvider.getMarketAnalysis(
-      asset_name,
-      ticker,
-      asset_type,
+      effectiveName,
+      effectiveTicker,
+      normalizedType,
       Number(current_price || 0),
       Number(change_24h || 0),
       Array.isArray(history) ? history : [],
@@ -340,10 +439,11 @@ apiRouter.post('/ai/analysis', async (req, res) => {
   }
 });
 
-apiRouter.post('/chat', async (req, res) => {
+apiRouter.post('/chat', aiRateLimiter.middleware, async (req, res) => {
   try {
     const { messages = [], use_portfolio_context = false, asset_context } = req.body || {};
-    const msgList = Array.isArray(messages) ? [...messages] : [];
+    const msgList = Array.isArray(messages) ? messages : [];
+    let portfolioContext: string | undefined;
 
     if (use_portfolio_context) {
       const userAssets = ForecastTrackerService.getTrackedAssets();
@@ -356,14 +456,11 @@ apiRouter.post('/chat', async (req, res) => {
               ).toFixed(2)}, Stop-Loss $${(a.stop_loss || a.bear_case).toFixed(2)}`
           )
           .join('\n');
-        msgList.unshift({
-          role: 'system',
-          content: `VAŽNO: Korisnik u svom portfoliju prati sledeće swing pozicije:\n${assetsInfo}\nKada odgovaraš na pitanja, uzmi u obzir ove instrumente, njihove ciljeve i stop-loss nivoe.`,
-        });
+        portfolioContext = `VAŽNO: Korisnik u svom portfoliju prati sledeće swing pozicije:\n${assetsInfo}\nKada odgovaraš na pitanja, uzmi u obzir ove instrumente, njihove ciljeve i stop-loss nivoe.`;
       }
     }
 
-    const result = await AIServiceProvider.getChatResponse(msgList, asset_context);
+    const result = await AIServiceProvider.getChatResponse(msgList, asset_context, portfolioContext);
     return res.json(result);
   } catch (err) {
     return res.status(500).json({
@@ -531,9 +628,12 @@ apiRouter.post('/tracker', (req, res) => {
 });
 
 apiRouter.delete('/tracker/:snapshotId', (req, res) => {
-  const id = Number.parseInt(req.params.snapshotId, 10);
+  const id = parsePositiveId(req.params.snapshotId);
   const assetId = req.query.asset_id ? String(req.query.asset_id).trim() : undefined;
-  const ok = ForecastTrackerService.removeTrackedAsset(id, assetId);
+  if (id === null && !assetId) {
+    return res.status(400).json({ detail: 'Neispravan ID zapisa.' });
+  }
+  const ok = ForecastTrackerService.removeTrackedAsset(id ?? -1, assetId);
   if (!ok) {
     return res.status(404).json({ detail: 'Zapis nije pronađen u bazi.' });
   }
@@ -542,7 +642,7 @@ apiRouter.delete('/tracker/:snapshotId', (req, res) => {
 
 // --- FINANCIAL AGENT REPORT ROUTES ---
 
-apiRouter.post('/analysis/run', async (req, res) => {
+apiRouter.post('/analysis/run', aiRateLimiter.middleware, async (req, res) => {
   try {
     const {
       instrument_name,
@@ -552,6 +652,7 @@ apiRouter.post('/analysis/run', async (req, res) => {
       force = false,
     } = req.body || {};
 
+    const normalizedType = normalizeAssetType(asset_type, 'crypto');
     const effectiveTicker = String(ticker || instrument_name || '').trim();
     const effectiveInstrumentName = String(instrument_name || ticker || '').trim();
     if (!effectiveTicker) {
@@ -559,7 +660,7 @@ apiRouter.post('/analysis/run', async (req, res) => {
     }
 
     const forceRefresh = force === true || force === '1' || force === 'true';
-    const runKey = `run_${effectiveTicker.toUpperCase()}_${asset_type}`;
+    const runKey = `run_${effectiveTicker.toUpperCase()}_${normalizedType}`;
     const cachedRun = forceRefresh
       ? null
       : marketCache.get<{
@@ -589,7 +690,7 @@ apiRouter.post('/analysis/run', async (req, res) => {
 
     const result = await FinancialAgentService.runAnalysis(
       effectiveInstrumentName,
-      asset_type,
+      normalizedType,
       effectiveTicker,
       forceRefresh
     );
@@ -602,7 +703,7 @@ apiRouter.post('/analysis/run', async (req, res) => {
     if (save) {
       const saved = MarketAnalysisService.saveReport({
         instrument_name: result.instrument_name || effectiveInstrumentName,
-        asset_type: result.asset_type || asset_type,
+        asset_type: result.asset_type || normalizedType,
         ticker: result.ticker || effectiveTicker,
         report_text: result.report,
         current_price: result.current_price,
@@ -646,7 +747,10 @@ apiRouter.post('/analysis/sync', (req, res) => {
 });
 
 apiRouter.get('/analysis/:reportId', (req, res) => {
-  const id = Number.parseInt(req.params.reportId, 10);
+  const id = parsePositiveId(req.params.reportId);
+  if (id === null) {
+    return res.status(400).json({ detail: 'Neispravan ID izveštaja.' });
+  }
   const report = MarketAnalysisService.getReport(id);
   if (!report) {
     return res.status(404).json({ detail: 'Izveštaj nije pronađen.' });
@@ -655,10 +759,13 @@ apiRouter.get('/analysis/:reportId', (req, res) => {
 });
 
 apiRouter.delete('/analysis/:reportId', (req, res) => {
-  const id = Number.parseInt(req.params.reportId, 10);
+  const id = parsePositiveId(req.params.reportId);
   const ticker = req.query.ticker ? String(req.query.ticker).trim() : undefined;
   const createdAt = req.query.created_at ? String(req.query.created_at).trim() : undefined;
-  const ok = MarketAnalysisService.deleteReport(id, ticker, createdAt);
+  if (id === null && !(ticker && createdAt)) {
+    return res.status(400).json({ detail: 'Neispravan ID izveštaja.' });
+  }
+  const ok = MarketAnalysisService.deleteReport(id ?? -1, ticker, createdAt);
   if (!ok) {
     return res.status(404).json({ detail: 'Izveštaj nije pronađen.' });
   }

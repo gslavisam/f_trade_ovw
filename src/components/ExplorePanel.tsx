@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Send,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type {
   ExplorePromptTrigger,
@@ -15,7 +16,7 @@ import type {
 } from '../types.ts';
 
 interface ChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'error';
   content: string;
   sources?: NewsHeadline[];
 }
@@ -24,17 +25,19 @@ interface ExplorePanelProps {
   selectedAsset: MarketAsset | null;
   promptTrigger: ExplorePromptTrigger | null;
   isMobileView?: boolean;
+  isOpen?: boolean;
+  onClose?: () => void;
 }
 
 export function ExplorePanel({
   selectedAsset,
   promptTrigger,
   isMobileView = false,
+  isOpen = true,
+  onClose,
 }: ExplorePanelProps) {
   const [usePortfolio, setUsePortfolio] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    { role: 'system', content: 'Ti si stručni finansijski analitičar. Odgovaraj koncizno na srpskom jeziku.' },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [contextSources, setContextSources] = useState<NewsHeadline[]>([]);
@@ -42,11 +45,11 @@ export function ExplorePanel({
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastTriggerIdRef = useRef<number>(0);
 
-  // Fetch contextual live news sources whenever active asset changes
+  // Fetch contextual live news sources only when panel is open and active asset changes
   useEffect(() => {
     setShowAllSources(false);
-    if (!selectedAsset) {
-      setContextSources([]);
+    if (!selectedAsset || (!isMobileView && !isOpen)) {
+      if (!selectedAsset) setContextSources([]);
       return;
     }
     let cancelled = false;
@@ -69,7 +72,7 @@ export function ExplorePanel({
     return () => {
       cancelled = true;
     };
-  }, [selectedAsset?.id, selectedAsset?.asset_type]);
+  }, [selectedAsset?.id, selectedAsset?.asset_type, isOpen, isMobileView]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -150,7 +153,7 @@ export function ExplorePanel({
     void submitQuestion(input);
   }
 
-  const visibleMessages = messages.filter((m) => m.role !== 'system');
+  const visibleMessages = messages;
   const ticker = selectedAsset ? selectedAsset.ticker.toUpperCase() : '';
   const chg = selectedAsset ? selectedAsset.change_24h || 0 : 0;
 
@@ -174,7 +177,7 @@ export function ExplorePanel({
       className={
         isMobileView
           ? 'flex flex-col h-[calc(100vh-140px)] space-y-3'
-          : 'hidden xl:flex xl:flex-col w-[360px] shrink-0 border-l border-white/[0.08] bg-[#10141c] h-[calc(100vh-56px)] sticky top-14'
+          : 'flex flex-col w-[360px] shrink-0 border-l border-white/[0.08] bg-[#10141c] h-[calc(100vh-56px)] sticky top-14'
       }
     >
       {/* Panel Header */}
@@ -182,7 +185,7 @@ export function ExplorePanel({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-blue-400 shrink-0" />
-            <h2 className="text-sm font-bold text-white truncate">Istražite</h2>
+            <h2 className="text-sm font-bold text-white truncate">Istražite (AI)</h2>
           </div>
           <p className="text-[11px] text-slate-400 truncate mt-0.5">
             {selectedAsset
@@ -191,19 +194,25 @@ export function ExplorePanel({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() =>
-              setMessages([
-                { role: 'system', content: 'Ti si stručni finansijski analitičar. Odgovaraj koncizno na srpskom jeziku.' },
-              ])
-            }
+            onClick={() => setMessages([])}
             title="Resetuj razgovor"
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
+          {onClose && !isMobileView && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Zatvori AI panel"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 

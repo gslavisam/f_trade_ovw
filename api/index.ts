@@ -1,9 +1,9 @@
 import express from 'express';
-import cors from 'cors';
 import { apiRouter } from '../server/apiApp.ts';
+import { createCorsMiddleware } from '../server/middleware.ts';
 
 const app = express();
-app.use(cors());
+app.use(createCorsMiddleware());
 app.use(express.json({ limit: '1mb' }));
 
 // Mount under both /api and / to support Vercel rewrite path forwarding

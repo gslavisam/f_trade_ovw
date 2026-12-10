@@ -10,16 +10,30 @@ export function buildTradingViewUrl(
   let symbol = t || 'SPY';
 
   if (type === 'index') {
-    if (t === 'SPX' || t === 'GSPC' || t === '^GSPC' || id === 's-p-500') {
+    if (t === 'SPX' || t === 'GSPC' || t === '^GSPC' || id === '^gspc' || id === 's-p-500') {
       symbol = 'SP:SPX';
-    } else if (t === 'NDX' || t === '^NDX' || t === 'IXIC' || t === '^IXIC' || id === 'nasdaq-100') {
+    } else if (t === 'IXIC' || t === '^IXIC' || id === '^ixic') {
+      symbol = 'NASDAQ:IXIC';
+    } else if (t === 'NDX' || t === '^NDX' || id === '^ndx' || id === 'nasdaq-100') {
       symbol = 'NASDAQ:NDX';
-    } else if (t === 'DJI' || t === '^DJI' || id === 'dow-jones') {
+    } else if (t === 'DJI' || t === '^DJI' || id === '^dji' || id === 'dow-jones') {
       symbol = 'DJ:DJI';
-    } else if (t === 'RUT' || t === '^RUT' || id === 'russell-2000') {
+    } else if (t === 'RUT' || t === '^RUT' || id === '^rut' || id === 'russell-2000') {
       symbol = 'TVC:RUT';
-    } else if (t === 'VIX' || t === '^VIX') {
+    } else if (t === 'VIX' || t === '^VIX' || id === '^vix') {
       symbol = 'CBOE:VIX';
+    } else if (t === 'GDAXI' || t === '^GDAXI' || t === 'DAX' || id === '^gdaxi') {
+      symbol = 'XETR:DAX';
+    } else if (t === 'FTSE' || t === '^FTSE' || t === 'UKX' || id === '^ftse') {
+      symbol = 'FTSE:UKX';
+    } else if (t === 'FCHI' || t === '^FCHI' || t === 'CAC40' || id === '^fchi') {
+      symbol = 'EURONEXT:PX1';
+    } else if (t === 'STOXX50E' || t === '^STOXX50E' || t === 'SX5E' || id === '^stoxx50e') {
+      symbol = 'TVC:SX5E';
+    } else if (t === 'N225' || t === '^N225' || t === 'NI225' || id === '^n225') {
+      symbol = 'TVC:NI225';
+    } else if (t === 'HSI' || t === '^HSI' || id === '^hsi') {
+      symbol = 'HSI:HSI';
     } else {
       symbol = t.replace(/^\^/, '');
     }
@@ -28,6 +42,10 @@ export function buildTradingViewUrl(
       symbol = 'COMEX:GC1!';
     } else if (t === 'SI=F' || t === 'XAG' || t === 'SILVER' || t === 'XAGUSD' || id === 'silver') {
       symbol = 'COMEX:SI1!';
+    } else if (t === 'PL=F' || id === 'platinum') {
+      symbol = 'NYMEX:PL1!';
+    } else if (t === 'PA=F' || id === 'palladium') {
+      symbol = 'NYMEX:PA1!';
     } else if (t === 'CL=F' || t === 'WTI' || id === 'wti-crude') {
       symbol = 'NYMEX:CL1!';
     } else if (t === 'BZ=F' || t === 'BRENT' || id === 'brent-crude') {
@@ -36,6 +54,12 @@ export function buildTradingViewUrl(
       symbol = 'NYMEX:NG1!';
     } else if (t === 'HG=F' || t === 'COPPER' || id === 'copper') {
       symbol = 'COMEX:HG1!';
+    } else if (t === 'ZW=F') {
+      symbol = 'CBOT:ZW1!';
+    } else if (t === 'ZC=F') {
+      symbol = 'CBOT:ZC1!';
+    } else if (t === 'KC=F') {
+      symbol = 'ICEUS:KC1!';
     } else {
       symbol = t.replace(/=F$/, '');
     }
@@ -56,7 +80,7 @@ export function buildTradingViewUrl(
 export const RTH_ANALYZER_URL = 'https://rth-analyzer.vercel.app/';
 
 export interface ExternalResearchLink {
-  id: 'google_finance' | 'perplexity_finance' | 'yahoo_finance' | 'finviz' | 'coinglass';
+  id: 'google_finance' | 'perplexity_finance' | 'yahoo_finance' | 'finviz' | 'coinglass' | 'binance';
   label: string;
   subtitle: string;
   url: string;
@@ -162,12 +186,20 @@ export function buildExternalResearchLinks(
       url: `https://finviz.com/quote.ashx?t=${encodeURIComponent(cleanStockTicker)}`,
     });
   } else if (type === 'crypto' && !isStable) {
-    links.push({
-      id: 'coinglass',
-      label: 'CoinGlass',
-      subtitle: 'Likvidacije, OI & funding heatmapa',
-      url: `https://www.coinglass.com/currencies/${encodeURIComponent(cryptoBase)}`,
-    });
+    links.push(
+      {
+        id: 'binance',
+        label: 'Binance',
+        subtitle: 'Spot grafikon, L2 knjiga & trgovanje',
+        url: `https://www.binance.com/en/trade/${encodeURIComponent(cryptoBase)}_USDT?type=spot`,
+      },
+      {
+        id: 'coinglass',
+        label: 'CoinGlass',
+        subtitle: 'Likvidacije, OI & funding heatmapa',
+        url: `https://www.coinglass.com/currencies/${encodeURIComponent(cryptoBase)}`,
+      }
+    );
   }
 
   return links;

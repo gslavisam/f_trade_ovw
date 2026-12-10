@@ -11,6 +11,32 @@ const WATCHLIST_KEY = 'mp_watchlist_v1';
 const REPORTS_KEY = 'mp_reports_v1';
 const DETAILS_CACHE_KEY = 'mp_details_cache_v3';
 const CHART_CACHE_KEY = 'mp_chart_cache_v1';
+const POSITION_CALC_KEY = 'mp_position_calc_v1';
+
+export function getSavedPositionCalc(): { capital: string; riskPct: number } {
+  try {
+    const raw = window.localStorage.getItem(POSITION_CALC_KEY);
+    if (!raw) return { capital: '10000', riskPct: 1 };
+    const parsed = JSON.parse(raw) as { capital?: unknown; riskPct?: unknown };
+    const capital =
+      typeof parsed.capital === 'string' && parsed.capital.trim() ? parsed.capital.trim() : '10000';
+    const riskPct =
+      typeof parsed.riskPct === 'number' && Number.isFinite(parsed.riskPct) && parsed.riskPct > 0
+        ? parsed.riskPct
+        : 1;
+    return { capital, riskPct };
+  } catch {
+    return { capital: '10000', riskPct: 1 };
+  }
+}
+
+export function savePositionCalc(capital: string, riskPct: number): void {
+  try {
+    window.localStorage.setItem(POSITION_CALC_KEY, JSON.stringify({ capital, riskPct }));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const CLIENT_DETAILS_TTL_MS = 7 * 60 * 1000;
 
@@ -31,6 +57,7 @@ interface CachedChartSeries {
 
 const memoryDetailsCache = new Map<string, CachedAssetDetails>();
 const memoryChartCache = new Map<string, CachedChartSeries>();
+const inflightChartFetches = new Map<string, Promise<PricePoint[]>>();
 
 function detailsKey(assetId: string, assetType: string): string {
   return `${assetType.toLowerCase()}::${assetId.toLowerCase()}`;
@@ -170,6 +197,45 @@ export function saveCachedChartHistory(
   const stored = readSessionMap<CachedChartSeries>(CHART_CACHE_KEY);
   stored[key] = entry;
   writeSessionMap(CHART_CACHE_KEY, stored, 32);
+}
+
+export async function fetchChartHistoryDedup(
+  assetId: string,
+  assetType: string,
+  days: number,
+  force = false
+): Promise<PricePoint[]> {
+  if (!force) {
+    const cached = getCachedChartHistory(assetId, assetType, days);
+    if (cached && cached.length > 0) return cached;
+  }
+  const key = chartKey(assetId, assetType, days);
+  if (!force) {
+    const pending = inflightChartFetches.get(key);
+    if (pending) return pending;
+  }
+  const url = `/api/asset/${encodeURIComponent(assetId)}/history?days=${days}&asset_type=${encodeURIComponent(
+    assetType
+  )}${force ? '&force=1' : ''}`;
+  const req = fetch(url)
+    .then(async (r) => (r.ok ? ((await r.json()) as PricePoint[]) : []))
+    .then((pts) => {
+      if (Array.isArray(pts) && pts.length > 0) {
+        saveCachedChartHistory(assetId, assetType, days, pts);
+        return pts;
+      }
+      return [];
+    })
+    .catch(() => [] as PricePoint[])
+    .finally(() => {
+      if (inflightChartFetches.get(key) === req) {
+        inflightChartFetches.delete(key);
+      }
+    });
+  if (!force) {
+    inflightChartFetches.set(key, req);
+  }
+  return req;
 }
 
 export interface StoredWatchlistEntry {

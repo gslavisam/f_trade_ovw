@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart2,
   Home,
   MessageSquare,
   Search,
+  Sparkles,
   Target,
   X,
 } from 'lucide-react';
 import { DashboardTab } from './components/DashboardTab.tsx';
 import { DetailsView } from './components/DetailsView.tsx';
-import { ExplorePanel } from './components/ExplorePanel.tsx';
 import { InstrumentPickerModal } from './components/InstrumentPickerModal.tsx';
-import { ReportsTab } from './components/ReportsTab.tsx';
 import { SidebarWatchlist } from './components/SidebarWatchlist.tsx';
 import { TrackerTab } from './components/TrackerTab.tsx';
+
+const ExplorePanel = lazy(() =>
+  import('./components/ExplorePanel.tsx').then((m) => ({ default: m.ExplorePanel }))
+);
+const ReportsTab = lazy(() =>
+  import('./components/ReportsTab.tsx').then((m) => ({ default: m.ReportsTab }))
+);
 import type {
   AssetType,
   DashboardContext,
@@ -35,9 +41,11 @@ export default function App() {
     ticker: '',
   });
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [trackerRefreshKey, setTrackerRefreshKey] = useState(0);
   const [watchlistRefreshKey, setWatchlistRefreshKey] = useState(0);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [promptTrigger, setPromptTrigger] = useState<ExplorePromptTrigger | null>(null);
 
   // Global Search Bar state
@@ -46,10 +54,63 @@ export default function App() {
   const [searching, setSearching] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Keyboard shortcuts for fast pre-trade triage: '/' focus search, 'A' toggle AI drawer, 'Esc' close/back
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        if (searchOpen) {
+          setSearchOpen(false);
+          searchInputRef.current?.blur();
+        } else if (aiDrawerOpen) {
+          setAiDrawerOpen(false);
+        } else if (activeTab === 'home' && selectedAsset) {
+          setSelectedAsset(null);
+        }
+        return;
+      }
+
+      if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
+      } else if (e.key === 'a' || e.key === 'A') {
+        e.preventDefault();
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+          setActiveTab((prev) => (prev === 'chat' ? 'home' : 'chat'));
+        } else {
+          setAiDrawerOpen((v) => !v);
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [searchOpen, aiDrawerOpen, activeTab, selectedAsset]);
 
   function showToast(msg: string, isError = false) {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ msg, isError });
-    setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
   }
 
   function handleWatchlistChanged(msg?: string) {
@@ -84,8 +145,10 @@ export default function App() {
 
   function handleAskExplore(prompt: string) {
     setPromptTrigger({ id: Date.now(), prompt });
-    if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       setActiveTab('chat');
+    } else {
+      setAiDrawerOpen(true);
     }
   }
 
@@ -199,6 +262,7 @@ export default function App() {
           <form onSubmit={handleSearchSubmit}>
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
               value={globalQuery}
               onFocus={() => setSearchOpen(true)}
@@ -206,7 +270,7 @@ export default function App() {
                 setGlobalQuery(e.target.value);
                 setSearchOpen(true);
               }}
-              placeholder="Pretraži ticker ili instrument (NVDA, TSLA, BTC, ^GSPC, GC=F)..."
+              placeholder="Pretraži ticker (NVDA, BTC, ^GSPC, GC=F)...  [/]"
               className="w-full bg-[#161b26] border border-white/[0.09] rounded-lg pl-9 pr-8 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
             />
             {globalQuery && (
@@ -259,19 +323,18 @@ export default function App() {
         <nav className="hidden lg:flex items-center gap-1 shrink-0">
           {(
             [
-              { key: 'home', label: 'Tržište', hideXl: false },
-              { key: 'tracker', label: 'Tracker', hideXl: false },
-              { key: 'chat', label: 'Istraži', hideXl: true },
-              { key: 'reports', label: 'Izveštaji', hideXl: false },
+              { key: 'home', label: 'Tržište' },
+              { key: 'tracker', label: 'Tracker' },
+              { key: 'reports', label: 'Izveštaji' },
             ] as const
-          ).map(({ key, label, hideXl }) => {
+          ).map(({ key, label }) => {
             const active = activeTab === key;
             return (
               <button
                 key={key}
                 type="button"
                 onClick={() => switchTab(key)}
-                className={`${hideXl ? 'xl:hidden ' : ''}px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                   active
                     ? 'bg-blue-500/20 text-blue-300'
                     : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
@@ -281,6 +344,18 @@ export default function App() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setAiDrawerOpen((v) => !v)}
+            className={`ml-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors ${
+              aiDrawerOpen
+                ? 'bg-blue-500/20 text-blue-300 border-blue-400/35'
+                : 'bg-[#161b26] text-slate-200 border-white/[0.09] hover:bg-white/[0.06]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+            <span>Pitaj AI</span>
+          </button>
         </nav>
       </header>
 
@@ -344,19 +419,50 @@ export default function App() {
             )}
 
             {activeTab === 'chat' && (
-              <ExplorePanel
-                selectedAsset={selectedAsset}
-                promptTrigger={promptTrigger}
-                isMobileView
-              />
+              <Suspense
+                fallback={
+                  <div className="p-6 text-xs text-slate-400">Učitavanje AI asistenta...</div>
+                }
+              >
+                <ExplorePanel
+                  selectedAsset={selectedAsset}
+                  promptTrigger={promptTrigger}
+                  isMobileView
+                />
+              </Suspense>
             )}
 
-            {activeTab === 'reports' && <ReportsTab dashboardContext={dashboardContext} />}
+            {activeTab === 'reports' && (
+              <Suspense
+                fallback={
+                  <div className="p-6 text-xs text-slate-400">Učitavanje izveštaja...</div>
+                }
+              >
+                <ReportsTab dashboardContext={dashboardContext} />
+              </Suspense>
+            )}
           </div>
         </main>
 
-        {/* Right Contextual AI Panel ("Istražite") on xl+ desktop */}
-        <ExplorePanel selectedAsset={selectedAsset} promptTrigger={promptTrigger} />
+        {/* Right Collapsible Contextual AI Drawer on desktop */}
+        {aiDrawerOpen && (
+          <div className="hidden lg:block shrink-0">
+            <Suspense
+              fallback={
+                <div className="w-[360px] p-4 border-l border-white/[0.08] bg-[#10141c] text-xs text-slate-400">
+                  Učitavanje AI panela...
+                </div>
+              }
+            >
+              <ExplorePanel
+                selectedAsset={selectedAsset}
+                promptTrigger={promptTrigger}
+                isOpen={aiDrawerOpen}
+                onClose={() => setAiDrawerOpen(false)}
+              />
+            </Suspense>
+          </div>
+        )}
       </div>
 
       {/* Instrument Discovery & Picker Modal */}

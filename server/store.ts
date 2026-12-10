@@ -134,6 +134,13 @@ function initDatabase(): { db: DatabaseSync | null; dbPath: string; persistent: 
         meta_json TEXT,
         PRIMARY KEY (asset_id, asset_type)
       );
+
+      CREATE TABLE IF NOT EXISTS screener_snapshots (
+        cache_key TEXT PRIMARY KEY,
+        asset_type TEXT NOT NULL,
+        items_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `);
 
     // Ensure newer columns exist on pre-existing tables
@@ -169,7 +176,26 @@ export function getStorageInfo() {
   };
 }
 
-// Fast timed caches (kept in memory for sub-millisecond reads)
+// Fast timed caches (kept in memory for sub-millisecond reads, bounded to prevent unbounded growth)
+const MAX_TIMED_CACHE_ENTRIES = 500;
+
+function setBoundedTimedEntry<T>(map: Map<string, TimedEntry<T>>, key: string, entry: TimedEntry<T>): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_TIMED_CACHE_ENTRIES) {
+    const now = Date.now();
+    for (const [k, v] of map) {
+      if (v.expiresAt <= now) map.delete(k);
+    }
+    while (map.size >= MAX_TIMED_CACHE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, entry);
+}
+
 const priceHistoryStore = new Map<string, TimedEntry<PriceHistoryPoint[]>>();
 const newsSentimentStore = new Map<
   string,
@@ -200,6 +226,50 @@ const memoryDailyMeta = new Map<
   string,
   { coveredDays: number; lastSyncedTs: number; meta: Record<string, unknown> | null }
 >();
+const memoryScreenerSnapshots = new Map<string, { items: unknown[]; updatedAt: number }>();
+
+export const ScreenerSnapshotService = {
+  get<T = unknown>(cacheKey: string): { items: T[]; updatedAt: number } | null {
+    const key = String(cacheKey || '').trim();
+    if (!key) return null;
+    const db = sqliteState.db;
+    if (db) {
+      const row = db
+        .prepare('SELECT items_json, updated_at FROM screener_snapshots WHERE cache_key = ? LIMIT 1')
+        .get(key) as { items_json?: string; updated_at?: number } | undefined;
+      if (!row?.items_json) return null;
+      try {
+        const parsed = JSON.parse(row.items_json);
+        if (Array.isArray(parsed)) {
+          return { items: parsed as T[], updatedAt: Number(row.updated_at || 0) };
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+    const mem = memoryScreenerSnapshots.get(key);
+    return mem ? { items: mem.items as T[], updatedAt: mem.updatedAt } : null;
+  },
+
+  save<T = unknown>(cacheKey: string, assetType: string, items: T[], nowMs = Date.now()): void {
+    const key = String(cacheKey || '').trim();
+    if (!key || !Array.isArray(items) || items.length === 0) return;
+    const db = sqliteState.db;
+    if (db) {
+      db.prepare(`
+        INSERT INTO screener_snapshots (cache_key, asset_type, items_json, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+          asset_type = excluded.asset_type,
+          items_json = excluded.items_json,
+          updated_at = excluded.updated_at
+      `).run(key, String(assetType || 'crypto').toLowerCase(), JSON.stringify(items), Math.round(nowMs));
+      return;
+    }
+    memoryScreenerSnapshots.set(key, { items, updatedAt: Math.round(nowMs) });
+  },
+};
 
 export function toBarDay(tsMs?: number, fallbackDate?: string): string {
   if (typeof tsMs === 'number' && Number.isFinite(tsMs) && tsMs > 0) {
@@ -416,20 +486,18 @@ export const DailyHistoryService = {
     }
     // Exclude the newest day in delta (intraday candle moves continuously)
     const closedDelta = deltaBars.slice(0, -1);
-    let overlapCount = 0;
     for (const b of closedDelta) {
       if (!(b.price > 0)) continue;
       const day = toBarDay(b.ts, b.date);
       const oldPx = existingByDay.get(day);
       if (oldPx && oldPx > 0) {
-        overlapCount += 1;
         const diffPct = (Math.abs(b.price - oldPx) / oldPx) * 100;
         if (diffPct > tolerancePct) {
           return true;
         }
       }
     }
-    return overlapCount >= 2 ? false : false;
+    return false;
   },
 };
 
@@ -440,13 +508,14 @@ export const PriceHistoryCacheService = {
     if (entry && entry.expiresAt > Date.now()) {
       return entry.value;
     }
+    if (entry) priceHistoryStore.delete(key);
     return null;
   },
 
   saveHistory(assetId: string, period: string, data: PriceHistoryPoint[]): void {
     const key = `${assetId}_${period}`;
     const now = Date.now();
-    priceHistoryStore.set(key, {
+    setBoundedTimedEntry(priceHistoryStore, key, {
       value: data,
       cachedAt: now,
       expiresAt: now + 12 * 60 * 60 * 1000,
@@ -464,6 +533,7 @@ export const NewsAndSentimentService = {
         from_cache: true,
       };
     }
+    if (entry) newsSentimentStore.delete(assetId);
     return null;
   },
 
@@ -474,7 +544,7 @@ export const NewsAndSentimentService = {
     newsHeadlines: Array<{ text: string; sentiment?: string }>
   ): void {
     const now = Date.now();
-    newsSentimentStore.set(assetId, {
+    setBoundedTimedEntry(newsSentimentStore, assetId, {
       value: {
         sentiment_score: sentimentScore,
         sentiment_category: sentimentCategory,
@@ -822,6 +892,7 @@ export const AssetIndicatorCacheService = {
         from_cache: true,
       };
     }
+    if (entry) assetIndicatorStore.delete(key);
     return null;
   },
 
@@ -835,7 +906,7 @@ export const AssetIndicatorCacheService = {
   ): void {
     const key = `${assetId}_${assetType}`;
     const now = Date.now();
-    assetIndicatorStore.set(key, {
+    setBoundedTimedEntry(assetIndicatorStore, key, {
       value: {
         current_price: currentPrice,
         change_percent: changePercent,

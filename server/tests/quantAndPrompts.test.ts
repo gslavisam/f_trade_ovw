@@ -41,7 +41,15 @@ import {
 import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
 import { isStablecoinAsset } from '../types.ts';
-import { DailyHistoryService, type PriceHistoryPoint } from '../store.ts';
+import { SmartCache } from '../cacheManager.ts';
+import {
+  clampInt,
+  createRateLimiter,
+  isOriginAllowed,
+  normalizeAssetType,
+  parsePositiveId,
+} from '../middleware.ts';
+import { DailyHistoryService, ScreenerSnapshotService, type PriceHistoryPoint } from '../store.ts';
 import {
   buildExternalResearchLinks,
   buildTradingViewUrl,
@@ -1336,6 +1344,34 @@ describe('Sprint 1 Reliability: Stablecoins, Pullback vs Breakout, P0.2/P0.4/P0.
       'https://www.tradingview.com/chart/?symbol=SP%3ASPX'
     );
     assert.equal(
+      buildTradingViewUrl('^IXIC', 'index', '^IXIC'),
+      'https://www.tradingview.com/chart/?symbol=NASDAQ%3AIXIC'
+    );
+    assert.equal(
+      buildTradingViewUrl('^GDAXI', 'index', '^GDAXI'),
+      'https://www.tradingview.com/chart/?symbol=XETR%3ADAX'
+    );
+    assert.equal(
+      buildTradingViewUrl('^FTSE', 'index', '^FTSE'),
+      'https://www.tradingview.com/chart/?symbol=FTSE%3AUKX'
+    );
+    assert.equal(
+      buildTradingViewUrl('^FCHI', 'index', '^FCHI'),
+      'https://www.tradingview.com/chart/?symbol=EURONEXT%3APX1'
+    );
+    assert.equal(
+      buildTradingViewUrl('^STOXX50E', 'index', '^STOXX50E'),
+      'https://www.tradingview.com/chart/?symbol=TVC%3ASX5E'
+    );
+    assert.equal(
+      buildTradingViewUrl('^N225', 'index', '^N225'),
+      'https://www.tradingview.com/chart/?symbol=TVC%3ANI225'
+    );
+    assert.equal(
+      buildTradingViewUrl('^HSI', 'index', '^HSI'),
+      'https://www.tradingview.com/chart/?symbol=HSI%3AHSI'
+    );
+    assert.equal(
       buildTradingViewUrl('GC=F', 'commodity', 'gold'),
       'https://www.tradingview.com/chart/?symbol=COMEX%3AGC1!'
     );
@@ -1616,13 +1652,17 @@ describe('Audit fixes: 52W 1Y slicing, Intraday RVOL, ADX<18 Regime, Oscillator 
     ]);
 
     const openrouterFirst = getProviderCandidates({
-      ACTIVE_AI_PROVIDER: 'openrouter',
+      ACTIVE_AI_PROVIDER: 'openrouter,nvidia',
       ANTHROPIC_API_KEY: 'sk-ant-test-key-1234567890',
       ANTHROPIC_MODEL: 'claude-haiku-5-5',
       OPENROUTER_API_KEY: 'sk-or-test-key-1234567890',
+      NVIDIA_API_KEY: 'nvapi-test-key-1234567890',
+      NVIDIA_MODEL: 'z-ai/glm-5.3-flash',
     });
     assert.equal(openrouterFirst[0].provider, 'openrouter');
-    assert.equal(openrouterFirst[1].provider, 'anthropic');
+    assert.equal(openrouterFirst[1].provider, 'nvidia');
+    assert.deepEqual(openrouterFirst[1].models, ['z-ai/glm-5.3-flash']);
+    assert.equal(openrouterFirst[2].provider, 'anthropic');
   });
 
   it('computes independent SL distance & position size for Strategy A/B and checks Net Debt < 1.5x Operating CF under heavy CapEx', () => {
@@ -2132,20 +2172,25 @@ describe('Report Quality Audit & Option 1 Architecture', () => {
       'Prosečna cena akcije sa udelom promene.'
     );
 
-    // Strips hallucinated future-date SEC claims cleanly
+    // Strips hallucinated future-date SEC claims cleanly and normalizes decimal commas
     const cleaned = sanitizeNarrativeEnrichment({
-      daily_driver_summary: 'Prosječna cijena je skočila zbog AI predloga zakona u Kongresu.',
+      daily_driver_summary: 'Prosječna cijena je skočila za +3,99% na $476,88 uz promet od 3,858 BTC i prihod $133,75B (R:R 1:0,41).',
       anomaly_commentary: 'Prijave su datirane posle 08.12.2026.',
       signal_conflict_synthesis: 'Režim je TRANSITION, pa je NEUTRAL opravdan dok se ne probije SMA-20.',
       key_news_catalysts: [
-        { headline_topic: 'AI bezbednost', impact: 'BULLISH', why_it_matters: 'Pokrenuo jutarnji rast dionice.' },
+        { headline_topic: 'AI bezbednost', impact: 'BULLISH', why_it_matters: 'Pokrenuo jutarnji rast dionice od +2,50%.' },
       ],
     });
 
     assert.ok(cleaned);
     assert.match(cleaned.daily_driver_summary, /Prosečna cena/);
+    assert.match(cleaned.daily_driver_summary, /\+3\.99%/);
+    assert.match(cleaned.daily_driver_summary, /\$476\.88/);
+    assert.match(cleaned.daily_driver_summary, /3,858 BTC/);
+    assert.match(cleaned.daily_driver_summary, /\$133\.75B/);
+    assert.match(cleaned.daily_driver_summary, /1:0\.41/);
     assert.equal(cleaned.anomaly_commentary, null);
-    assert.match(cleaned.key_news_catalysts[0].why_it_matters, /akcije/);
+    assert.match(cleaned.key_news_catalysts[0].why_it_matters, /akcije od \+2\.50%/);
 
     const hist = makeHistory(210, 450, 0.0005, 'flat');
     const price = hist[hist.length - 1].price;
@@ -2168,15 +2213,71 @@ describe('Report Quality Audit & Option 1 Architecture', () => {
       l2Summary: 'N/A',
       news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
       poly: 'Nema aktivnih tržišta.',
+      tradingviewConsensus: {
+        symbol: 'NASDAQ:MSFT',
+        technicals_score: 0.35,
+        technicals_label: 'BUY',
+        ma_label: 'STRONG_BUY',
+        oscillators_label: 'NEUTRAL',
+        analyst_rating_label: 'STRONG_BUY',
+        analyst_rating_mark: 4.7,
+        analyst_total: 42,
+        price_target_avg: 580,
+        price_target_low: 500,
+        price_target_high: 650,
+        price_target_upside_pct: 25,
+        source: 'TradingView Scanner',
+      },
       regimeDetail: regime,
       narrativeEnrichment: cleaned,
+      aiModel: 'anthropic (claude-haiku-4-5-20251001)',
     });
 
     assert.equal(isCompleteReport(report), true);
     assert.match(report, /obim blizu 20D proseka/);
     assert.doesNotMatch(report, /nizak RVOL/i);
-    assert.match(report, /Glavni pokretač iz vesti \(AI JSON\)/);
-    assert.match(report, /Sažetak ključnih katalizatora \(AI JSON\)/);
+    assert.match(report, /\*\*AI obrada:\*\* anthropic \(claude-haiku-4-5-20251001\)/);
+    assert.match(report, /\*\*Glavni pokretač dana \(AI\):\*\*/);
+    assert.match(report, /\*\*Sažetak ključnih katalizatora \(AI\):\*\*/);
+    assert.match(report, /\*\*Sinteza signala \(AI\):\*\*/);
+    assert.doesNotMatch(report, /\(AI JSON\)/);
+    assert.doesNotMatch(report, /ENTRY_CAUTION \(ENTRY_CAUTION\)/);
+    assert.doesNotMatch(report, /\(\(/);
+    assert.doesNotMatch(report, / \|\| /);
+    assert.match(report, /\n- Cena \(/);
+    assert.match(report, /\n- \*\*Volumen & Tok:\*\*/);
+    assert.match(report, /TradingView & Wall Street Konsenzus \(NASDAQ:MSFT\)/);
+
+    const cryptoReport = buildQuantitativeReport({
+      instrumentName: 'Bitcoin',
+      ticker: 'BTC',
+      assetType: 'crypto',
+      price,
+      change: 1.25,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: 'TRANSITION',
+      rvol: 1.05,
+      obvTrend: 'AKUMULACIJA',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'Spread 0.01%',
+      news: { overall_sentiment: 0.5, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih tržišta.',
+      tradingviewConsensus: {
+        symbol: 'BINANCE:BTCUSDT',
+        technicals_score: 0.35,
+        technicals_label: 'BUY',
+        ma_label: 'STRONG_BUY',
+        oscillators_label: 'NEUTRAL',
+        source: 'TradingView Scanner',
+      },
+      regimeDetail: regime,
+    });
+    assert.match(cryptoReport, /TradingView Tehnički Konsenzus \(BINANCE:BTCUSDT\)/);
+    assert.doesNotMatch(cryptoReport, /\*\*AI obrada:\*\*/);
+    assert.doesNotMatch(cryptoReport, /\(AI\)/);
 
     const msgs = buildReportNarrativeEnrichmentMessages({
       instrumentName: 'Microsoft Corporation',
@@ -2196,7 +2297,225 @@ describe('Report Quality Audit & Option 1 Architecture', () => {
     assert.equal(msgs.length, 2);
     assert.match(msgs[0].content, /dividende NIJE izvor gap rizika/i);
   });
+
+  it('respects overhead SMA_50 in Breakout LONG, clarifies RANGE below SMA_200, flags FALLING MACD histogram, and marks stale news', () => {
+    const setup = calcSwingTradeSetup({
+      price: 280.06,
+      stance: 'NEUTRAL',
+      recommendation: 'HOLD',
+      indicators: {
+        ATR_14: 11.22,
+        SMA_20: 282.32,
+        SMA_50: 306.13,
+        SMA_200: 333.23,
+        High_52W: 404.47,
+        Low_52W: 260.69,
+        Swing_Low_20: 270.98,
+        Swing_High_20: 296.6,
+        BB_lower: 264.66,
+        BB_upper: 299.99,
+      },
+      marketStructure: {
+        nearest_support: 272.0,
+        nearest_resistance: 292.21,
+        support_levels: [272.0, 260.69],
+        resistance_levels: [292.21, 306.13, 333.23, 404.47],
+        dist_to_support_pct: 2.88,
+        dist_to_resistance_pct: 4.34,
+        dist_to_resistance_atr: 1.08,
+        dist_to_support_atr: 0.72,
+        entry_caution: false,
+        breakout_confirmed: false,
+      },
+    });
+    assert.ok(setup.breakout_strategy);
+    assert.equal(setup.breakout_strategy.target_1, 306.13);
+    assert.equal(setup.breakout_strategy.target_2, 333.23);
+    assert.ok(setup.breakout_strategy.risk_reward < 1.0);
+
+    assert.equal(
+      isQuotePageHeadline('Alphabet Inc. (GOOG) Stock Price, News, Quote & History - Yahoo! Finance Canada'),
+      true
+    );
+
+    const hist = makeHistory(210, 340, -0.0008, 'down');
+    const ind = {
+      ...computeFullIndicators(hist),
+      SMA_20: 282.32,
+      SMA_50: 306.13,
+      SMA_50_slope_pct: -3.72,
+      SMA_200: 333.23,
+      SMA_200_slope_pct: -1.21,
+      RSI_14: 44.0,
+      RSI_5d_change: -9.35,
+      MACD: -5.06,
+      MACD_signal: -7.26,
+      MACD_histogram: 2.2,
+      ADX_14: 16.9,
+      Plus_DI_14: 22.7,
+      Minus_DI_14: 28.7,
+      ATR_14: 11.22,
+      ATR_pct: 4.01,
+      High_52W: 404.47,
+      Low_52W: 260.69,
+    };
+    const report = buildQuantitativeReport({
+      instrumentName: 'Alphabet Inc.',
+      ticker: 'GOOG',
+      assetType: 'stock',
+      price: 280.06,
+      change: -1.38,
+      series: [276.58, 270.98, 272.44, 291.78, 296.6, 288.49, 287.74, 281.75, 283.98, 280.06],
+      ind,
+      trendRegime: 'RANGE',
+      rvol: 0.78,
+      obvTrend: 'NEUTRALNO',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: {
+        overall_sentiment: 0.35,
+        sentiment_category: 'NEGATIVE',
+        headlines: [
+          { text: 'Nasdaq opinion piece', sentiment: 'neutral', source: 'Nasdaq', age_label: 'pre 5d' },
+          { text: 'Alphabet earnings miss', sentiment: 'negative', source: 'Reuters', age_label: 'pre 6 ned.' },
+          { text: 'Alphabet capex report', sentiment: 'negative', source: 'CNBC', age_label: 'pre 6 ned.' },
+        ],
+      },
+      poly: 'Nema aktivnih tržišta.',
+      regimeDetail: {
+        adx14: 16.9,
+        plus_di: 22.7,
+        minus_di: 28.7,
+        sma200_slope_pct: -1.21,
+        sma50_slope_pct: -3.72,
+        rsi_change_5d: -9.35,
+        macd_hist_direction: 'FALLING',
+        divergence: 'NONE',
+        momentum_confirmation: 'PARTIAL',
+      },
+    });
+
+    assert.match(report, /Bočna konsolidacija unutar šire silazne strukture/);
+    assert.match(report, /3D smer je FALLING.*gubi zamah/);
+    assert.match(report, /Sentiment vesti:\*\* NEGATIVE \*\(napomena: većina vesti je starija od 14 dana/);
+    assert.match(report, /negativan medijski sentiment \(starije vesti >14d\)/);
+  });
 });
+
+describe('Security middleware, input validation, and SmartCache hardening', () => {
+  it('enforces safe CORS origins without breaking same-origin or local development', () => {
+    assert.equal(isOriginAllowed(undefined, 'localhost:3000', { NODE_ENV: 'production' }), true);
+    assert.equal(isOriginAllowed('https://app.example.com', 'app.example.com', { NODE_ENV: 'production' }), true);
+    assert.equal(isOriginAllowed('http://localhost:3000', '127.0.0.1:3000', { NODE_ENV: 'development' }), true);
+    assert.equal(isOriginAllowed('https://evil.example.com', 'app.example.com', { NODE_ENV: 'production' }), false);
+    assert.equal(
+      isOriginAllowed('https://trusted.example.com', 'app.example.com', {
+        NODE_ENV: 'production',
+        CORS_ALLOWED_ORIGINS: 'https://trusted.example.com',
+      }),
+      true
+    );
+  });
+
+  it('enforces rate limit window and resets after expiry', () => {
+    const limiter = createRateLimiter({ windowMs: 60_000, maxRequests: 2 });
+    const t0 = 1_700_000_000_000;
+    assert.equal(limiter.check('1.2.3.4', t0).allowed, true);
+    assert.equal(limiter.check('1.2.3.4', t0 + 1000).allowed, true);
+    assert.equal(limiter.check('1.2.3.4', t0 + 2000).allowed, false);
+    assert.equal(limiter.check('5.6.7.8', t0 + 2000).allowed, true);
+    assert.equal(limiter.check('1.2.3.4', t0 + 61_000).allowed, true);
+  });
+
+  it('clamps and validates API query/path parameters', () => {
+    assert.equal(clampInt('500', 10, 1, 50), 50);
+    assert.equal(clampInt('-5', 10, 1, 50), 1);
+    assert.equal(clampInt('abc', 10, 1, 50), 10);
+    assert.equal(normalizeAssetType('STOCK'), 'stock');
+    assert.equal(normalizeAssetType('invalid'), 'crypto');
+    assert.equal(parsePositiveId('42'), 42);
+    assert.equal(parsePositiveId('0'), null);
+    assert.equal(parsePositiveId('12abc'), null);
+  });
+
+  it('bounds SmartCache size, deduplicates concurrent getOrCompute, and separates AI keys by assetType/ticker', async () => {
+    const cache = new SmartCache(50);
+    for (let i = 0; i < 65; i++) {
+      cache.set(`k${i}`, i, 60);
+    }
+    assert.ok(cache.size() <= 50);
+
+    let calls = 0;
+    const [a, b] = await Promise.all([
+      cache.getOrCompute('shared-key', 60, async () => {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return { ok: true };
+      }),
+      cache.getOrCompute('shared-key', 60, async () => {
+        calls += 1;
+        return { ok: false };
+      }),
+    ]);
+    assert.equal(calls, 1);
+    assert.deepEqual(a, { ok: true });
+    assert.deepEqual(b, { ok: true });
+
+    const keyCrypto = cache.generateAiKey('Alpha', 100, 'crypto', 'ALP');
+    const keyStock = cache.generateAiKey('Alpha', 100, 'stock', 'ALP');
+    assert.notEqual(keyCrypto, keyStock);
+  });
+
+  it('includes Binance spot link for non-stablecoin crypto and persists screener snapshots in SQLite', () => {
+    const btcLinks = buildExternalResearchLinks('BTC', 'crypto', 'bitcoin');
+    assert.equal(
+      btcLinks.find((l) => l.id === 'binance')?.url,
+      'https://www.binance.com/en/trade/BTC_USDT?type=spot'
+    );
+    const usdtLinks = buildExternalResearchLinks('USDT', 'crypto', 'tether');
+    assert.equal(usdtLinks.find((l) => l.id === 'binance'), undefined);
+    const stockLinks = buildExternalResearchLinks('NVDA', 'stock', 'NVDA');
+    assert.equal(stockLinks.find((l) => l.id === 'binance'), undefined);
+
+    const testKey = 'screener_test_unit_snapshot';
+    const sample = [{ id: 'bitcoin', ticker: 'BTC', risk_reward: 2.4 }];
+    ScreenerSnapshotService.save(testKey, 'crypto', sample, 1_700_000_000_000);
+    const loaded = ScreenerSnapshotService.get<{ id: string; ticker: string; risk_reward: number }>(testKey);
+    assert.ok(loaded);
+    assert.equal(loaded.updatedAt, 1_700_000_000_000);
+    assert.deepEqual(loaded.items, sample);
+  });
+
+  it('parses TradingView multi-timeframe (1H/4H/1D/1W) confluence for crypto and stocks', () => {
+    const cryptoRow = parseTradingViewScannerRow(
+      'BINANCE:BTCUSDT',
+      [-0.55, -0.93, -0.18, -0.6, -0.4, -0.35],
+      70000,
+      false
+    );
+    assert.ok(cryptoRow?.mtf);
+    assert.equal(cryptoRow.mtf.h1?.label, 'STRONG_SELL');
+    assert.equal(cryptoRow.mtf.h4?.label, 'SELL');
+    assert.equal(cryptoRow.mtf.d1.label, 'STRONG_SELL');
+    assert.equal(cryptoRow.mtf.w1?.label, 'SELL');
+
+    const stockRow = parseTradingViewScannerRow(
+      'NASDAQ:NVDA',
+      [0.45, 0.7, 0.2, 160, 200, 120, 155, 1.4, 30, 10, 4, 0, 0, 44, 0.52, 0.31, 0.65],
+      130,
+      true
+    );
+    assert.ok(stockRow?.mtf);
+    assert.equal(stockRow.mtf.h1?.label, 'STRONG_BUY');
+    assert.equal(stockRow.mtf.h4?.label, 'BUY');
+    assert.equal(stockRow.mtf.d1.label, 'BUY');
+    assert.equal(stockRow.mtf.w1?.label, 'STRONG_BUY');
+    assert.equal(stockRow.analyst_total, 44);
+  });
+});
+
 
 
 

@@ -16,5 +16,5 @@
     "noUnusedParameters": false,
     "types": ["node"]
   },
-  "include": ["src", "server", "api", "server.ts"]
+  "include": ["src", "server", "shared", "api", "server.ts"]
 }

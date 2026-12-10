@@ -27,9 +27,10 @@ dist/
 build/
 *.egg-info/
 
-# IDE
+# IDE / AI Studio artifacts
 .vscode/
 .idea/
+.aistudio/
 
 # OS
 .DS_Store

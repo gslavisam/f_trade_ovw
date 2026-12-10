@@ -8,8 +8,10 @@ import {
   ChevronDown,
   ChevronRight,
   Coins,
+  Copy,
   Crosshair,
   ExternalLink,
+  FileText,
   Globe,
   Lightbulb,
   Newspaper,
@@ -22,16 +24,21 @@ import { PriceChart } from './PriceChart.tsx';
 import type {
   AIAnalysisResult,
   AssetTelemetry,
+  FullReport,
   MarketAsset,
   PricePoint,
   TrackedSnapshot,
   TradingViewSignalLabel,
 } from '../types.ts';
 import {
+  fetchChartHistoryDedup,
   getCachedAssetDetails,
   getCachedChartHistory,
+  getSavedPositionCalc,
   saveCachedAssetDetails,
   saveCachedChartHistory,
+  savePositionCalc,
+  upsertLocalReport,
   upsertLocalTracked,
 } from '../utils/localPersistence.ts';
 import {
@@ -112,18 +119,24 @@ export function DetailsView({
   const [historyLoading, setHistoryLoading] = useState(true);
 
   const [loading, setLoading] = useState(true);
+  const [deepLoading, setDeepLoading] = useState(false);
   const [analysis, setAnalysis] = useState<AIAnalysisResult | null>(null);
   const [telemetry, setTelemetry] = useState<AssetTelemetry | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tracking, setTracking] = useState(false);
+  const [savingReport, setSavingReport] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
   const [extMenuOpen, setExtMenuOpen] = useState(false);
   const extMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Position size calculator state
-  const [capitalInput, setCapitalInput] = useState<string>('10000');
-  const [riskPct, setRiskPct] = useState<number>(1);
+  // Position size calculator state (persisted in localStorage)
+  const [capitalInput, setCapitalInput] = useState<string>(() => getSavedPositionCalc().capital);
+  const [riskPct, setRiskPct] = useState<number>(() => getSavedPositionCalc().riskPct);
+
+  useEffect(() => {
+    savePositionCalc(capitalInput, riskPct);
+  }, [capitalInput, riskPct]);
 
   useEffect(() => {
     if (!extMenuOpen) return;
@@ -173,19 +186,12 @@ export function DetailsView({
     }
     let cancelled = false;
     setHistoryLoading(true);
-    fetch(
-      `/api/asset/${encodeURIComponent(assetId)}/history?days=${chartDays}&asset_type=${encodeURIComponent(
-        assetType
-      )}`
-    )
-      .then((r) => (r.ok ? r.json() : []))
+    fetchChartHistoryDedup(assetId, assetType, chartDays)
       .then((pts) => {
-        if (!cancelled && Array.isArray(pts)) {
+        if (!cancelled) {
           setHistory(pts);
-          saveCachedChartHistory(assetId, assetType, chartDays, pts);
         }
       })
-      .catch(() => {})
       .finally(() => {
         if (!cancelled) setHistoryLoading(false);
       });
@@ -211,6 +217,7 @@ export function DetailsView({
     let cancelled = false;
     async function load() {
       setLoading(true);
+      setDeepLoading(false);
       setError(null);
       setActiveSubTab('overview');
       if (cached?.telemetry) {
@@ -221,15 +228,50 @@ export function DetailsView({
       setAnalysis(null);
 
       try {
-        const cachedHist30 = getCachedChartHistory(assetId, assetType, 30);
-        const [histRes, telRes] = await Promise.all([
-          cachedHist30
-            ? Promise.resolve(null)
-            : fetch(
-                `/api/asset/${encodeURIComponent(assetId)}/history?days=30&asset_type=${encodeURIComponent(
-                  assetType
-                )}`
-              ),
+        // Phase 1: Fast deterministic brief (<300ms) so trader sees Verdict + levels immediately
+        const briefUrl = `/api/asset/${encodeURIComponent(assetId)}/brief?asset_type=${encodeURIComponent(
+          assetType
+        )}&name=${encodeURIComponent(asset.name)}&ticker=${encodeURIComponent(ticker)}&price=${encodeURIComponent(
+          String(asset.current_price || 0)
+        )}&change=${encodeURIComponent(String(asset.change_24h || 0))}`;
+
+        let briefTelemetry: AssetTelemetry | null = cached?.telemetry ?? null;
+        let briefAnalysis: AIAnalysisResult | null = null;
+        try {
+          const briefRes = await fetch(briefUrl);
+          if (!cancelled && briefRes.ok) {
+            const briefData = (await briefRes.json()) as {
+              telemetry?: AssetTelemetry | null;
+              analysis?: AIAnalysisResult | null;
+              live_price?: number;
+              change_24h?: number;
+            };
+            if (briefData.telemetry && !cached?.telemetry) {
+              briefTelemetry = briefData.telemetry;
+              setTelemetry(briefData.telemetry);
+            }
+            if (briefData.analysis) {
+              briefAnalysis = briefData.analysis;
+              setAnalysis(briefData.analysis);
+            }
+            if (briefData.live_price && briefData.live_price > 0 && !(asset.current_price > 0)) {
+              setLivePrice(briefData.live_price);
+              if (typeof briefData.change_24h === 'number') setLiveChange(briefData.change_24h);
+            }
+            if (briefData.analysis || briefData.telemetry) {
+              setLoading(false);
+            }
+          }
+        } catch {
+          // Non-fatal: fall through to full deep fetch below
+        }
+
+        if (cancelled) return;
+
+        // Phase 2: Background deep prefetch (SEC EDGAR, 750D Forecast, TradingView, RSS, L2/Futures, AI summary)
+        setDeepLoading(true);
+        const [hist30, telRes] = await Promise.all([
+          fetchChartHistoryDedup(assetId, assetType, 30),
           cached?.telemetry
             ? Promise.resolve(null)
             : fetch(
@@ -239,15 +281,7 @@ export function DetailsView({
               ),
         ]);
 
-        let hist30: PricePoint[] = cachedHist30 || [];
-        if (histRes && histRes.ok) {
-          hist30 = (await histRes.json()) as PricePoint[];
-          if (Array.isArray(hist30) && hist30.length > 0) {
-            saveCachedChartHistory(assetId, assetType, 30, hist30);
-          }
-        }
-
-        let nextTelemetry: AssetTelemetry | null = cached?.telemetry ?? null;
+        let nextTelemetry: AssetTelemetry | null = cached?.telemetry ?? briefTelemetry;
         if (telRes && telRes.ok) {
           nextTelemetry = (await telRes.json()) as AssetTelemetry;
           if (!cancelled) {
@@ -275,8 +309,10 @@ export function DetailsView({
 
         if (cancelled) return;
         if (!aiRes.ok) {
-          const errBody = await aiRes.json().catch(() => ({}));
-          setError(errBody.detail || 'Analiza trenutno nije dostupna');
+          if (!briefAnalysis) {
+            const errBody = await aiRes.json().catch(() => ({}));
+            setError(errBody.detail || 'Analiza trenutno nije dostupna');
+          }
         } else {
           const nextAnalysis = (await aiRes.json()) as AIAnalysisResult;
           setAnalysis(nextAnalysis);
@@ -292,7 +328,10 @@ export function DetailsView({
           setError(err instanceof Error ? err.message : 'Neočekivana greška');
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setDeepLoading(false);
+        }
       }
     }
     void load();
@@ -793,6 +832,100 @@ export function DetailsView({
             )}
           </div>
 
+          {!isStablecoin && tradeSetup && (
+            <button
+              type="button"
+              onClick={() => {
+                const summaryLine = `${ticker} (${tradeSetup.direction} · ${recVal}) | Cena: ${fmtPrice(
+                  currentPrice
+                )} | Entry: ${fmtPrice(tradeSetup.entry_low)}–${fmtPrice(
+                  tradeSetup.entry_high
+                )} | SL: ${fmtPrice(tradeSetup.stop_loss)} | T1: ${fmtPrice(
+                  tradeSetup.target_1
+                )} | T2: ${fmtPrice(tradeSetup.target_2)} | R:R 1:${tradeSetup.risk_reward.toFixed(2)}`;
+                if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                  void navigator.clipboard
+                    .writeText(summaryLine)
+                    .then(() => onShowToast('Nivoi kopirani u clipboard!'))
+                    .catch(() => onShowToast('Kopiranje nije uspelo.', true));
+                }
+              }}
+              title="Kopiraj Entry, Stop-Loss i Target nivoe u clipboard za brz unos na berzi"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+            >
+              <Copy className="w-3.5 h-3.5 text-slate-400" />
+              <span>Kopiraj nivoe</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={savingReport}
+            onClick={async () => {
+              if (savingReport) return;
+              setSavingReport(true);
+              try {
+                const res = await fetch('/api/analysis/run', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    instrument_name: asset.name || ticker,
+                    asset_type: assetType,
+                    ticker,
+                    save: true,
+                    force: false,
+                  }),
+                });
+                if (res.ok) {
+                  const data = (await res.json()) as {
+                    saved_report?: FullReport;
+                    instrument_name?: string;
+                    asset_type?: string;
+                    ticker?: string;
+                    current_price?: number;
+                    report?: string;
+                    ai_provider?: string;
+                  };
+                  if (data.saved_report) {
+                    upsertLocalReport(data.saved_report);
+                  } else if (data.report) {
+                    upsertLocalReport({
+                      id: Date.now(),
+                      instrument_name: data.instrument_name || asset.name || ticker,
+                      asset_type: data.asset_type || assetType,
+                      ticker: data.ticker || ticker,
+                      current_price: Number(data.current_price || currentPrice),
+                      ai_provider: data.ai_provider || 'quantitative-engine',
+                      report_text: data.report,
+                      preview: data.report.slice(0, 200),
+                      created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+                    });
+                  }
+                  onShowToast(`Izveštaj za ${ticker} je sačuvan u tabu Izveštaji!`);
+                } else {
+                  const err = await res.json().catch(() => ({}));
+                  onShowToast(err.detail || 'Greška pri generisanju izveštaja.', true);
+                }
+              } catch {
+                onShowToast('Mrežna greška pri čuvanju izveštaja.', true);
+              } finally {
+                setSavingReport(false);
+              }
+            }}
+            title="Generiši i sačuvaj puni Markdown izveštaj u tabu Izveštaji"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            <FileText className="w-3.5 h-3.5 text-slate-400" />
+            <span>{savingReport ? 'Čuvam...' : 'Izveštaj'}</span>
+          </button>
+
+          {deepLoading && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-400/20 text-[11px] font-medium text-blue-300">
+              <span className="w-3 h-3 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+              <span>Dublji kontekst...</span>
+            </span>
+          )}
+
           <button
             type="button"
             disabled={refreshing || loading}
@@ -835,7 +968,15 @@ export function DetailsView({
         {(
           [
             { key: 'overview', label: 'Swing Pregled' },
-            { key: 'indicators', label: 'Indikatori & L2' },
+            {
+              key: 'indicators',
+              label:
+                assetType === 'crypto'
+                  ? 'Indikatori & L2'
+                  : assetType === 'stock'
+                    ? 'Indikatori & Fundamenti'
+                    : 'Indikatori & Makro',
+            },
             { key: 'news', label: 'Vesti & Polymarket' },
             { key: 'forecast', label: 'Forecast' },
           ] as const
@@ -1285,16 +1426,50 @@ export function DetailsView({
               (tvConsensus.analyst_total ?? 0) > 0 && Boolean(tvConsensus.analyst_rating_label);
             const hasTarget =
               typeof tvConsensus.price_target_avg === 'number' && tvConsensus.price_target_avg > 0;
+            const mtfItems = tvConsensus.mtf
+              ? (
+                  [
+                    { key: '1H', data: tvConsensus.mtf.h1 },
+                    { key: '4H', data: tvConsensus.mtf.h4 },
+                    { key: '1D', data: tvConsensus.mtf.d1 },
+                    { key: '1W', data: tvConsensus.mtf.w1 },
+                  ] as const
+                ).filter((x): x is { key: '1H' | '4H' | '1D' | '1W'; data: NonNullable<typeof x.data> } =>
+                  Boolean(x.data)
+                )
+              : [];
+            const hasMtf = mtfItems.length >= 2;
             const counts = tvConsensus.analyst_counts;
             const upside = tvConsensus.price_target_upside_pct;
             const colCount = 1 + (hasAnalyst ? 1 : 0) + (hasTarget ? 1 : 0);
+            const cardTitle =
+              hasAnalyst || hasTarget
+                ? 'TradingView Technicals & Wall Street Konsenzus'
+                : hasMtf
+                  ? 'TradingView Multi-Timeframe Technicals'
+                  : 'TradingView Technicals';
+
+            const bullCount = mtfItems.filter(
+              (x) => x.data.label === 'BUY' || x.data.label === 'STRONG_BUY'
+            ).length;
+            const bearCount = mtfItems.filter(
+              (x) => x.data.label === 'SELL' || x.data.label === 'STRONG_SELL'
+            ).length;
+            const mtfSummary =
+              hasMtf && bullCount === mtfItems.length
+                ? `${bullCount}/${mtfItems.length} usklađeno (BULLISH)`
+                : hasMtf && bearCount === mtfItems.length
+                  ? `${bearCount}/${mtfItems.length} usklađeno (BEARISH)`
+                  : hasMtf
+                    ? `Konfluenca: ${bullCount} Buy · ${mtfItems.length - bullCount - bearCount} Neutral · ${bearCount} Sell`
+                    : '';
 
             return (
               <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-white">
                     <BarChart3 className="w-4 h-4 text-blue-400" />
-                    <span>TradingView Technicals &amp; Wall Street Konsenzus</span>
+                    <span>{cardTitle}</span>
                   </div>
                   <a
                     href={tvUrl}
@@ -1306,6 +1481,32 @@ export function DetailsView({
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 </div>
+
+                {hasMtf && (
+                  <div className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.06] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-400 font-medium">Multi-Timeframe Konfluenca</span>
+                      <span className="font-mono text-slate-300">{mtfSummary}</span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                      {mtfItems.map(({ key, data }) => (
+                        <div
+                          key={key}
+                          className="px-2.5 py-2 rounded-lg bg-[#131720] border border-white/[0.06] flex items-center justify-between gap-1.5"
+                        >
+                          <span className="text-[11px] font-mono font-bold text-slate-300">{key}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap ${tvSignalColorClass(
+                              data.label
+                            )}`}
+                          >
+                            {fmtTvSignalLabel(data.label)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div
                   className={`grid grid-cols-1 gap-2.5 ${
@@ -1405,199 +1606,221 @@ export function DetailsView({
 
       {/* Sub-Tab 2: Indikatori & L2 */}
       {activeSubTab === 'indicators' && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-            {[
-              {
-                label: 'Trend Režim (200D)',
-                val: trendRegime || 'RANGE',
-                hint:
-                  distSma200 !== null
-                    ? distSma200 >= 0
-                      ? `Cena +${distSma200.toFixed(1)}% iznad 200D proseka`
-                      : `Cena ${distSma200.toFixed(1)}% ispod 200D proseka`
-                    : sma50 !== null && sma200 !== null
-                      ? `SMA50 ${sma50 >= sma200 ? 'iznad' : 'ispod'} SMA200`
-                      : 'Dugoročni strukturni pravac',
-              },
-              {
-                label: 'ADX (14) & ±DI',
-                val:
-                  adx14 !== null
-                    ? `${adx14.toFixed(1)} (${plusDi !== null ? `+${plusDi.toFixed(0)}` : 'N/A'} / ${minusDi !== null ? `-${minusDi.toFixed(0)}` : 'N/A'})`
+        <div className="space-y-4">
+          {[
+            {
+              group: 'Trend & Struktura',
+              items: [
+                {
+                  label: 'Trend Režim (200D)',
+                  val: trendRegime || 'RANGE',
+                  hint:
+                    distSma200 !== null
+                      ? distSma200 >= 0
+                        ? `Cena +${distSma200.toFixed(1)}% iznad 200D proseka`
+                        : `Cena ${distSma200.toFixed(1)}% ispod 200D proseka`
+                      : sma50 !== null && sma200 !== null
+                        ? `SMA50 ${sma50 >= sma200 ? 'iznad' : 'ispod'} SMA200`
+                        : 'Dugoročni strukturni pravac',
+                },
+                {
+                  label: 'ADX (14) & ±DI',
+                  val:
+                    adx14 !== null
+                      ? `${adx14.toFixed(1)} (${plusDi !== null ? `+${plusDi.toFixed(0)}` : 'N/A'} / ${minusDi !== null ? `-${minusDi.toFixed(0)}` : 'N/A'})`
+                      : 'N/A',
+                  hint:
+                    adx14 === null
+                      ? 'Nedovoljno podataka za snagu trenda'
+                      : adx14 >= 25
+                        ? plusDi !== null && minusDi !== null && plusDi > minusDi
+                          ? 'Jak trend rasta — kupci vode (+DI)'
+                          : 'Jak trend pada — prodavci vode (-DI)'
+                        : adx14 < 18
+                          ? 'Bočno kretanje (range) bez jasnog trenda'
+                          : 'Umeren trend u nastajanju',
+                },
+                {
+                  label: 'SMA (50) / SMA (200)',
+                  val:
+                    sma50 !== null || sma200 !== null
+                      ? `${sma50 !== null ? fmtPrice(sma50) : 'N/A'} / ${sma200 !== null ? fmtPrice(sma200) : 'N/A'}`
+                      : 'N/A',
+                  hint:
+                    sma50 !== null && sma200 !== null
+                      ? sma50 >= sma200
+                        ? `Srednji prosek iznad dugoročnog (${sma50Slope !== null ? `50D ${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'podrška'})`
+                        : `Srednji prosek ispod dugoročnog (${sma50Slope !== null ? `50D ${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'pritisak'})`
+                      : 'Srednjoročni i dugoročni prosek',
+                },
+                {
+                  label: 'SMA (20) / EMA (20)',
+                  val:
+                    sma20 !== null && ema20 !== null
+                      ? `${fmtPrice(sma20)} / ${fmtPrice(ema20)}`
+                      : 'N/A',
+                  hint:
+                    sma20 === null
+                      ? 'Kratkoročni 20-dnevni proseci'
+                      : currentPrice >= sma20
+                        ? 'Cena iznad 20D proseka — kratkoročni plus'
+                        : 'Cena ispod 20D proseka — slabiji zamah',
+                },
+                {
+                  label: 'Struktura (Podrška / Otpor)',
+                  val: marketStructure
+                    ? `${fmtPrice(marketStructure.nearest_support)} / ${fmtPrice(marketStructure.nearest_resistance)}`
                     : 'N/A',
-                hint:
-                  adx14 === null
-                    ? 'Nedovoljno podataka za snagu trenda'
-                    : adx14 >= 25
-                      ? plusDi !== null && minusDi !== null && plusDi > minusDi
-                        ? 'Jak trend rasta — kupci vode (+DI)'
-                        : 'Jak trend pada — prodavci vode (-DI)'
-                      : adx14 < 18
-                        ? 'Bočno kretanje (range) bez jasnog trenda'
-                        : 'Umeren trend u nastajanju',
-              },
-              {
-                label: 'SMA (50) / SMA (200)',
-                val:
-                  sma50 !== null || sma200 !== null
-                    ? `${sma50 !== null ? fmtPrice(sma50) : 'N/A'} / ${sma200 !== null ? fmtPrice(sma200) : 'N/A'}`
-                    : 'N/A',
-                hint:
-                  sma50 !== null && sma200 !== null
-                    ? sma50 >= sma200
-                      ? `Srednji prosek iznad dugoročnog (${sma50Slope !== null ? `50D ${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'podrška'})`
-                      : `Srednji prosek ispod dugoročnog (${sma50Slope !== null ? `50D ${sma50Slope >= 0 ? '+' : ''}${sma50Slope.toFixed(1)}%` : 'pritisak'})`
-                    : 'Srednjoročni i dugoročni prosek',
-              },
-              {
-                label: 'Momentum & Divergencija (25D)',
-                val: momentumConf || 'PARTIAL',
-                hint: `RSI 5D ${rsi5d !== null ? `${rsi5d >= 0 ? 'jača (+' : 'slabi ('}${rsi5d.toFixed(1)})` : 'N/A'} · Hist: ${macdHistDir || 'FLAT'}${divergence && divergence !== 'NONE' ? ` · DIV ${divergence}` : ''}`,
-              },
-              {
-                label: 'Struktura (Podrška / Otpor)',
-                val: marketStructure
-                  ? `${fmtPrice(marketStructure.nearest_support)} / ${fmtPrice(marketStructure.nearest_resistance)}`
-                  : 'N/A',
-                hint: marketStructure
-                  ? marketStructure.entry_caution
-                    ? `Blizu zida otpora (+${marketStructure.dist_to_resistance_atr}×ATR) — oprez`
-                    : `Podrška -${marketStructure.dist_to_support_atr}×ATR · Otpor +${marketStructure.dist_to_resistance_atr}×ATR${marketStructure.breakout_confirmed ? ' · Proboj potvrđen' : ''}`
-                  : 'Ključni nivoi kupaca i prodavaca',
-              },
-              {
-                label: 'Relativni Volumen (RVOL)',
-                val: rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A',
-                hint:
-                  rvol === null
-                    ? 'Nedovoljno podataka o obimu'
-                    : rvol >= 1.5
-                      ? 'Visoka aktivnost velikih učesnika'
-                      : rvol >= 1.1
-                        ? 'Blago pojačano interesovanje tržišta'
-                        : 'Mirno trgovanje bez jačeg volumena',
-              },
-              {
-                label: 'OBV Tok (10D, ±12%)',
-                val: obvTrend || 'NEUTRALNO',
-                hint:
-                  obvTrend === 'AKUMULACIJA'
-                    ? `Kupci preuzimaju ponudu${telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined ? ` (+${telemetry.obv_trend_pct}%)` : ''}`
-                    : obvTrend === 'DISTRIBUCIJA'
-                      ? `Prodajni pritisak kroz volumen${telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined ? ` (${telemetry.obv_trend_pct}%)` : ''}`
-                      : 'Uravnotežen tok kupovine i prodaje',
-              },
-              {
-                label: '52W Opseg (Low – High)',
-                val: low52 !== null && high52 !== null ? `${fmtPrice(low52)} – ${fmtPrice(high52)}` : 'N/A',
-                hint:
-                  low52 !== null && high52 !== null && high52 > low52
-                    ? `Na ${Math.max(0, Math.min(100, Math.round(((currentPrice - low52) / (high52 - low52)) * 100)))}% godišnjeg raspona cene`
-                    : 'Godišnji raspon cene',
-              },
-              {
-                label: relStrength ? `RS vs ${relStrength.benchmark} (5D/20D/60D)` : 'Relativna snaga (20D/30D)',
-                val: relStrength
-                  ? `${relStrength.spread_pct >= 0 ? '+' : ''}${relStrength.spread_pct}% (${relStrength.status})`
-                  : 'Benchmark indeks',
-                hint: relStrength
-                  ? relStrength.status === 'OUTPERFORM'
-                    ? `Jači od ${relStrength.benchmark} za +${relStrength.spread_pct}% (30D)`
-                    : relStrength.status === 'UNDERPERFORM'
-                      ? `Slabiji od ${relStrength.benchmark} za ${relStrength.spread_pct}% (30D)`
-                      : `Prati kretanje ${relStrength.benchmark} (30D)`
-                  : 'Poređenje učinka sa tržištem',
-              },
-              {
-                label: 'RSI (14)',
-                val: rsi !== null ? rsi.toFixed(2) : 'N/A',
-                hint:
-                  rsi === null
-                    ? 'Nedovoljno podataka'
-                    : rsi > 70
-                      ? 'Prekupljeno (>70) — moguć kratak predah'
-                      : rsi < 30
-                        ? 'Preprodato (<30) — šansa za odbitak'
-                        : rsi >= 50
-                          ? 'Zdrav kupovni zamah bez pregrevanja'
-                          : 'Slabiji momentum — kupci čekaju potvrdu',
-              },
-              {
-                label: 'ATR (14)',
-                val: atr14 !== null ? `${fmtPrice(atr14)} (${atrPct?.toFixed(2) ?? '0'}%)` : 'N/A',
-                hint:
-                  atrPct === null
-                    ? 'Prosečan dnevni raspon kretanja'
-                    : atrPct > 4.5
-                      ? 'Visoke oscilacije — potreban širi Stop'
-                      : atrPct < 1.8
-                        ? 'Mirna dnevna amplituda cene'
-                        : 'Umeren dnevni raspon za swing',
-              },
-              {
-                label: 'SMA (20) / EMA (20)',
-                val:
-                  sma20 !== null && ema20 !== null
-                    ? `${fmtPrice(sma20)} / ${fmtPrice(ema20)}`
-                    : 'N/A',
-                hint:
-                  sma20 === null
-                    ? 'Kratkoročni 20-dnevni proseci'
-                    : currentPrice >= sma20
-                      ? 'Cena iznad 20D proseka — kratkoročni plus'
-                      : 'Cena ispod 20D proseka — slabiji zamah',
-              },
-              {
-                label: 'MACD',
-                val: macd !== null ? macd.toFixed(3) : 'N/A',
-                hint:
-                  macd !== null && macdSig !== null
-                    ? macd >= macdSig
-                      ? `Iznad Signal (${macdSig.toFixed(2)}) — pozitivan tok`
-                      : `Ispod Signal (${macdSig.toFixed(2)}) — oprez`
-                    : 'Linija zamaha',
-              },
-              {
-                label: 'Bollinger opseg',
-                val: bbLow !== null && bbUp !== null ? `${fmtPrice(bbLow)} – ${fmtPrice(bbUp)}` : 'N/A',
-                hint:
-                  bbUp !== null && bbLow !== null
-                    ? currentPrice >= bbUp * 0.99
-                      ? 'Uz gornju granicu — moguća kratka pauza'
-                      : currentPrice <= bbLow * 1.01
-                        ? 'Uz donju granicu — zona potencijalne podrške'
-                        : 'Unutar normalnog opsega volatilnosti'
-                    : 'Opseg volatilnosti (2σ)',
-              },
-              {
-                label: 'Stochastic K / Williams %R',
-                val:
-                  stochK !== null && willR !== null
-                    ? `${stochK.toFixed(1)} / ${willR.toFixed(1)}`
-                    : 'N/A',
-                hint:
-                  stochK === null
-                    ? 'Brzi oscilator za tajming ulaza'
-                    : stochK > 80
-                      ? 'Kratkoročno pregrejano (>80)'
-                      : stochK < 20
-                        ? 'Kratkoročno preprodato (<20)'
-                        : 'Uravnotežen kratkoročni tajming',
-              },
-            ].map((item) => (
-              <div
-                key={item.label}
-                className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08] space-y-1"
-              >
-                <div className="text-[11px] text-slate-400">{item.label}</div>
-                <div className="text-xs font-bold text-white font-mono tabular-nums truncate">
-                  {item.val}
-                </div>
-                <div className="text-[11px] text-slate-400/90 leading-snug line-clamp-2">{item.hint}</div>
+                  hint: marketStructure
+                    ? marketStructure.entry_caution
+                      ? `Blizu zida otpora (+${marketStructure.dist_to_resistance_atr}×ATR) — oprez`
+                      : `Podrška -${marketStructure.dist_to_support_atr}×ATR · Otpor +${marketStructure.dist_to_resistance_atr}×ATR${marketStructure.breakout_confirmed ? ' · Proboj potvrđen' : ''}`
+                    : 'Ključni nivoi kupaca i prodavaca',
+                },
+                {
+                  label: '52W Opseg (Low – High)',
+                  val: low52 !== null && high52 !== null ? `${fmtPrice(low52)} – ${fmtPrice(high52)}` : 'N/A',
+                  hint:
+                    low52 !== null && high52 !== null && high52 > low52
+                      ? `Na ${Math.max(0, Math.min(100, Math.round(((currentPrice - low52) / (high52 - low52)) * 100)))}% godišnjeg raspona cene`
+                      : 'Godišnji raspon cene',
+                },
+              ],
+            },
+            {
+              group: 'Momentum & Relativna snaga',
+              items: [
+                {
+                  label: 'Momentum & Divergencija (25D)',
+                  val: momentumConf || 'PARTIAL',
+                  hint: `RSI 5D ${rsi5d !== null ? `${rsi5d >= 0 ? 'jača (+' : 'slabi ('}${rsi5d.toFixed(1)})` : 'N/A'} · Hist: ${macdHistDir || 'FLAT'}${divergence && divergence !== 'NONE' ? ` · DIV ${divergence}` : ''}`,
+                },
+                {
+                  label: 'RSI (14)',
+                  val: rsi !== null ? rsi.toFixed(2) : 'N/A',
+                  hint:
+                    rsi === null
+                      ? 'Nedovoljno podataka'
+                      : rsi > 70
+                        ? 'Prekupljeno (>70) — moguć kratak predah'
+                        : rsi < 30
+                          ? 'Preprodato (<30) — šansa za odbitak'
+                          : rsi >= 50
+                            ? 'Zdrav kupovni zamah bez pregrevanja'
+                            : 'Slabiji momentum — kupci čekaju potvrdu',
+                },
+                {
+                  label: 'MACD',
+                  val: macd !== null ? macd.toFixed(3) : 'N/A',
+                  hint:
+                    macd !== null && macdSig !== null
+                      ? macd >= macdSig
+                        ? `Iznad Signal (${macdSig.toFixed(2)}) — pozitivan tok`
+                        : `Ispod Signal (${macdSig.toFixed(2)}) — oprez`
+                      : 'Linija zamaha',
+                },
+                {
+                  label: 'Stochastic K / Williams %R',
+                  val:
+                    stochK !== null && willR !== null
+                      ? `${stochK.toFixed(1)} / ${willR.toFixed(1)}`
+                      : 'N/A',
+                  hint:
+                    stochK === null
+                      ? 'Brzi oscilator za tajming ulaza'
+                      : stochK > 80
+                        ? 'Kratkoročno pregrejano (>80)'
+                        : stochK < 20
+                          ? 'Kratkoročno preprodato (<20)'
+                          : 'Uravnotežen kratkoročni tajming',
+                },
+                {
+                  label: relStrength ? `RS vs ${relStrength.benchmark} (5D/20D/60D)` : 'Relativna snaga (20D/30D)',
+                  val: relStrength
+                    ? `${relStrength.spread_pct >= 0 ? '+' : ''}${relStrength.spread_pct}% (${relStrength.status})`
+                    : 'Benchmark indeks',
+                  hint: relStrength
+                    ? relStrength.status === 'OUTPERFORM'
+                      ? `Jači od ${relStrength.benchmark} za +${relStrength.spread_pct}% (30D)`
+                      : relStrength.status === 'UNDERPERFORM'
+                        ? `Slabiji od ${relStrength.benchmark} za ${relStrength.spread_pct}% (30D)`
+                        : `Prati kretanje ${relStrength.benchmark} (30D)`
+                    : 'Poređenje učinka sa tržištem',
+                },
+              ],
+            },
+            {
+              group: 'Volumen & Volatilnost',
+              items: [
+                {
+                  label: 'Relativni Volumen (RVOL)',
+                  val: rvol !== null ? `${rvol.toFixed(2)}x` : 'N/A',
+                  hint:
+                    rvol === null
+                      ? 'Nedovoljno podataka o obimu'
+                      : rvol >= 1.5
+                        ? 'Visoka aktivnost velikih učesnika'
+                        : rvol >= 1.1
+                          ? 'Blago pojačano interesovanje tržišta'
+                          : 'Mirno trgovanje bez jačeg volumena',
+                },
+                {
+                  label: 'OBV Tok (10D, ±12%)',
+                  val: obvTrend || 'NEUTRALNO',
+                  hint:
+                    obvTrend === 'AKUMULACIJA'
+                      ? `Kupci preuzimaju ponudu${telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined ? ` (+${telemetry.obv_trend_pct}%)` : ''}`
+                      : obvTrend === 'DISTRIBUCIJA'
+                        ? `Prodajni pritisak kroz volumen${telemetry?.obv_trend_pct !== null && telemetry?.obv_trend_pct !== undefined ? ` (${telemetry.obv_trend_pct}%)` : ''}`
+                        : 'Uravnotežen tok kupovine i prodaje',
+                },
+                {
+                  label: 'ATR (14)',
+                  val: atr14 !== null ? `${fmtPrice(atr14)} (${atrPct?.toFixed(2) ?? '0'}%)` : 'N/A',
+                  hint:
+                    atrPct === null
+                      ? 'Prosečan dnevni raspon kretanja'
+                      : atrPct > 4.5
+                        ? 'Visoke oscilacije — potreban širi Stop'
+                        : atrPct < 1.8
+                          ? 'Mirna dnevna amplituda cene'
+                          : 'Umeren dnevni raspon za swing',
+                },
+                {
+                  label: 'Bollinger opseg',
+                  val: bbLow !== null && bbUp !== null ? `${fmtPrice(bbLow)} – ${fmtPrice(bbUp)}` : 'N/A',
+                  hint:
+                    bbUp !== null && bbLow !== null
+                      ? currentPrice >= bbUp * 0.99
+                        ? 'Uz gornju granicu — moguća kratka pauza'
+                        : currentPrice <= bbLow * 1.01
+                          ? 'Uz donju granicu — zona potencijalne podrške'
+                          : 'Unutar normalnog opsega volatilnosti'
+                      : 'Opseg volatilnosti (2σ)',
+                },
+              ],
+            },
+          ].map(({ group, items }) => (
+            <div key={group} className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-0.5">
+                {group}
               </div>
-            ))}
-          </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {items.map((item) => (
+                  <div
+                    key={item.label}
+                    className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08] space-y-1"
+                  >
+                    <div className="text-[11px] text-slate-400">{item.label}</div>
+                    <div className="text-xs font-bold text-white font-mono tabular-nums truncate">
+                      {item.val}
+                    </div>
+                    <div className="text-[11px] text-slate-400/90 leading-snug line-clamp-2">{item.hint}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
 
           {/* Cumulative L2 Order Book or Live Macro Context & Futures / Relative Strength */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -1961,28 +2184,31 @@ export function DetailsView({
             </div>
           )}
 
-          {/* Indicator Interpretation Guide */}
-          <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Collapsible Indicator Interpretation Guide */}
+          <details className="group p-4 rounded-xl bg-[#131720] border border-white/[0.08]">
+            <summary className="list-none cursor-pointer flex flex-wrap items-center justify-between gap-2 select-none">
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
                 <Lightbulb className="w-4 h-4 text-amber-400" />
                 <span>Vodič i tumačenje indikatora</span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 transition-transform group-open:rotate-180" />
               </div>
               <button
                 type="button"
-                onClick={() =>
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
                   onAskExplore(
                     `Protumači trenutne tehničke indikatore za ${asset.name} (${ticker}): Trend režim ${trendRegime || 'N/A'}, RSI(14)=${rsi ?? 'N/A'}, RVOL=${rvol ?? 'N/A'}x, OBV=${obvTrend || 'N/A'}, ATR=${atrPct ?? 'N/A'}% i šta to konkretno znači za swing trgovanje.`
-                  )
-                }
+                  );
+                }}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Objasni AI za {ticker}</span>
               </button>
-            </div>
+            </summary>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 divide-y md:divide-y-0 border-t border-white/[0.06] pt-2 text-xs">
+            <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-x-6 divide-y md:divide-y-0 border-t border-white/[0.06] pt-2 text-xs">
               {[
                 {
                   name: 'Trend Režim (200D) & SMA (50 / 200)',
@@ -2031,7 +2257,7 @@ export function DetailsView({
                 </div>
               ))}
             </div>
-          </div>
+          </details>
         </div>
       )}
 

@@ -5,6 +5,7 @@ import {
   Bitcoin,
   Brain,
   Check,
+  ExternalLink,
   Flame,
   Gauge,
   LineChart,
@@ -31,6 +32,7 @@ import {
   removeLocalWatchlist,
   upsertLocalTracked,
 } from '../utils/localPersistence.ts';
+import { buildExternalResearchLinks, buildTradingViewUrl } from '../utils/tradingView.ts';
 
 interface DashboardTabProps {
   selectedAssetType: AssetType;
@@ -45,7 +47,7 @@ interface DashboardTabProps {
   onShowToast: (msg: string, isError?: boolean) => void;
 }
 
-type ScreenerFilter = 'ALL' | 'ACTIONABLE' | 'UPTREND' | 'DOWNTREND' | 'RR2';
+type ScreenerFilter = 'ALL' | 'ACTIONABLE' | 'IN_ENTRY' | 'UPTREND' | 'DOWNTREND' | 'RR2' | 'EARNINGS';
 type ScreenerSort = 'DEFAULT' | 'BEST_RR' | 'DIST_ASC' | 'CHANGE_DESC' | 'RSI_ASC';
 
 const COLOR_MAP: Record<string, string> = {
@@ -126,6 +128,7 @@ export function DashboardTab({
   const [cards, setCards] = useState<StatCard[]>([]);
   const [assets, setAssets] = useState<MarketAsset[]>([]);
   const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerAsset>>({});
+  const [screenerUpdatedAt, setScreenerUpdatedAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [screenerLoading, setScreenerLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -166,6 +169,7 @@ export function DashboardTab({
           `/api/market/screener?limit=10&asset_type=${selectedAssetType}${force ? '&force=1' : ''}`
         );
         if (signalObj?.cancelled || !res.ok) return;
+        const updatedHdr = Number(res.headers.get('X-Screener-Updated-At') || 0);
         const rows = (await res.json()) as ScreenerAsset[];
         if (signalObj?.cancelled || !Array.isArray(rows)) return;
         const nextMap: Record<string, ScreenerAsset> = {};
@@ -173,6 +177,7 @@ export function DashboardTab({
           nextMap[r.id] = r;
         }
         setScreenerMap(nextMap);
+        setScreenerUpdatedAt(updatedHdr > 0 ? updatedHdr : Date.now());
       } catch {
         // Non-fatal: base price list remains usable
       } finally {
@@ -345,6 +350,12 @@ export function DashboardTab({
         const action = sc.trade_action || sc.recommendation;
         return action === 'BUY' || action === 'SELL';
       }
+      if (screenerFilter === 'IN_ENTRY') {
+        return !sc.is_stablecoin && sc.trend_regime !== 'STABLECOIN' && Boolean(sc.in_entry_zone);
+      }
+      if (screenerFilter === 'EARNINGS') {
+        return Boolean(sc.earnings_alert);
+      }
       if (screenerFilter === 'UPTREND') {
         return sc.trend_regime === 'UPTREND' || sc.trend_regime === 'STRONG_UPTREND';
       }
@@ -382,13 +393,24 @@ export function DashboardTab({
     });
   }, [enrichedAssets, filterQuery, screenerFilter, screenerSort]);
 
-  const rr2Count = useMemo(
-    () =>
-      Object.values(screenerMap).filter(
-        (s) => !s.is_stablecoin && s.trend_regime !== 'STABLECOIN' && s.risk_reward >= 2.0
-      ).length,
-    [screenerMap]
-  );
+  const triageCounts = useMemo(() => {
+    const vals = Object.values(screenerMap);
+    let inEntry = 0;
+    let rr2 = 0;
+    let actionable = 0;
+    let earnings = 0;
+    for (const s of vals) {
+      const stable = Boolean(s.is_stablecoin || s.trend_regime === 'STABLECOIN');
+      if (!stable && s.in_entry_zone) inEntry += 1;
+      if (!stable && s.risk_reward >= 2.0) rr2 += 1;
+      const action = s.trade_action || s.recommendation;
+      if (action === 'BUY' || action === 'SELL') actionable += 1;
+      if (s.earnings_alert) earnings += 1;
+    }
+    return { inEntry, rr2, actionable, earnings };
+  }, [screenerMap]);
+
+  const rr2Count = triageCounts.rr2;
 
   return (
     <div className="space-y-5 pb-6">
@@ -458,6 +480,57 @@ export function DashboardTab({
         </div>
       )}
 
+      {/* Quick 1-Click Pre-Trade Triage Strip */}
+      {!screenerLoading && Object.keys(screenerMap).length > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+          {(
+            [
+              {
+                key: 'IN_ENTRY',
+                label: 'U Entry zoni',
+                count: triageCounts.inEntry,
+                tone: 'text-emerald-300 border-emerald-400/25 bg-emerald-400/5',
+              },
+              {
+                key: 'RR2',
+                label: 'R:R ≥ 1:2.0',
+                count: triageCounts.rr2,
+                tone: 'text-blue-300 border-blue-400/25 bg-blue-400/5',
+              },
+              {
+                key: 'ACTIONABLE',
+                label: 'Akcionabilni (BUY/SELL)',
+                count: triageCounts.actionable,
+                tone: 'text-purple-300 border-purple-400/25 bg-purple-400/5',
+              },
+              {
+                key: 'EARNINGS',
+                label: 'Earnings <72h',
+                count: triageCounts.earnings,
+                tone: 'text-amber-300 border-amber-400/25 bg-amber-400/5',
+              },
+            ] as const
+          ).map(({ key, label, count, tone }) => {
+            const active = screenerFilter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setScreenerFilter((prev) => (prev === key ? 'ALL' : key))}
+                className={`px-3 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-2 ${
+                  active
+                    ? 'bg-blue-500/20 border-blue-400/50 text-white'
+                    : `${tone} hover:bg-white/[0.06]`
+                }`}
+              >
+                <span className="text-[11px] font-semibold truncate">{label}</span>
+                <span className="text-sm font-bold font-mono shrink-0">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* High-Density Swing Screener Table */}
       <div className="rounded-xl bg-[#131720] border border-white/[0.08] overflow-hidden">
         <div className="px-4 py-3 border-b border-white/[0.07] space-y-2.5">
@@ -473,6 +546,12 @@ export function DashboardTab({
               ) : (
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                   {filteredAndSorted.length}/{assets.length} · R:R≥1:2.0 ({rr2Count})
+                  {screenerUpdatedAt
+                    ? (() => {
+                        const mins = Math.max(0, Math.round((Date.now() - screenerUpdatedAt) / 60_000));
+                        return mins < 1 ? ' · osveženo upravo' : ` · pre ${mins}m`;
+                      })()
+                    : ''}
                 </span>
               )}
             </div>
@@ -828,6 +907,38 @@ export function DashboardTab({
                           {isPositive ? '+' : ''}
                           {change.toFixed(2)}%
                         </span>
+                        <a
+                          href={buildTradingViewUrl(a.ticker, String(a.asset_type || selectedAssetType), a.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          title={`Otvori ${a.ticker} na TradingView-u`}
+                          aria-label={`Otvori ${a.ticker} na TradingView-u`}
+                          className="p-1 rounded text-slate-400 hover:text-blue-300 hover:bg-blue-500/15 transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                        {!isStable &&
+                          String(a.asset_type || selectedAssetType).toLowerCase() === 'crypto' &&
+                          (() => {
+                            const binanceLink = buildExternalResearchLinks(a.ticker, 'crypto', a.id).find(
+                              (l) => l.id === 'binance'
+                            );
+                            if (!binanceLink) return null;
+                            return (
+                              <a
+                                href={binanceLink.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                title={`Otvori ${a.ticker} na Binance Spot`}
+                                aria-label={`Otvori ${a.ticker} na Binance Spot`}
+                                className="px-1 py-0.5 rounded text-[10px] font-mono font-bold text-amber-400/80 hover:text-amber-300 hover:bg-amber-400/15 transition-colors"
+                              >
+                                BN
+                              </a>
+                            );
+                          })()}
                         {sc && !isStable && (
                           <button
                             type="button"

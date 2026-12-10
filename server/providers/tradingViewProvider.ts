@@ -38,20 +38,38 @@ const US_EXCHANGES = new Set(['NASDAQ', 'NYSE', 'AMEX', 'CBOE', 'BATS', 'NYSEARC
 const INDEX_SCANNER_MAP: Record<string, string> = {
   '^GSPC': 'SP:SPX',
   SPX: 'SP:SPX',
+  GSPC: 'SP:SPX',
   'S-P-500': 'SP:SPX',
   '^DJI': 'DJ:DJI',
   DJI: 'DJ:DJI',
+  'DOW-JONES': 'DJ:DJI',
   '^IXIC': 'NASDAQ:IXIC',
   IXIC: 'NASDAQ:IXIC',
   '^NDX': 'NASDAQ:NDX',
   NDX: 'NASDAQ:NDX',
+  'NASDAQ-100': 'NASDAQ:NDX',
   '^RUT': 'TVC:RUT',
   RUT: 'TVC:RUT',
+  'RUSSELL-2000': 'TVC:RUT',
   '^VIX': 'CBOE:VIX',
   VIX: 'CBOE:VIX',
   '^GDAXI': 'XETR:DAX',
+  GDAXI: 'XETR:DAX',
+  DAX: 'XETR:DAX',
   '^FTSE': 'FTSE:UKX',
+  FTSE: 'FTSE:UKX',
+  UKX: 'FTSE:UKX',
+  '^FCHI': 'EURONEXT:PX1',
+  FCHI: 'EURONEXT:PX1',
+  CAC40: 'EURONEXT:PX1',
+  '^STOXX50E': 'TVC:SX5E',
+  STOXX50E: 'TVC:SX5E',
+  SX5E: 'TVC:SX5E',
   '^N225': 'TVC:NI225',
+  N225: 'TVC:NI225',
+  NI225: 'TVC:NI225',
+  '^HSI': 'HSI:HSI',
+  HSI: 'HSI:HSI',
 };
 
 const COMMODITY_SCANNER_MAP: Record<string, string> = {
@@ -59,10 +77,17 @@ const COMMODITY_SCANNER_MAP: Record<string, string> = {
   GOLD: 'COMEX:GC1!',
   'SI=F': 'COMEX:SI1!',
   SILVER: 'COMEX:SI1!',
+  'PL=F': 'NYMEX:PL1!',
+  'PA=F': 'NYMEX:PA1!',
   'CL=F': 'NYMEX:CL1!',
   WTI: 'NYMEX:CL1!',
+  'BZ=F': 'ICEEUR:BRN1!',
+  BRENT: 'ICEEUR:BRN1!',
   'NG=F': 'NYMEX:NG1!',
   'HG=F': 'COMEX:HG1!',
+  'ZW=F': 'CBOT:ZW1!',
+  'ZC=F': 'CBOT:ZC1!',
+  'KC=F': 'ICEUS:KC1!',
 };
 
 interface TvSymbolSearchItem {
@@ -160,6 +185,25 @@ export function parseTradingViewScannerRow(
     }
   }
 
+  const mtfOffset = includeAnalyst ? 14 : 3;
+  const toTf = (raw: number | null | undefined) =>
+    typeof raw === 'number' && Number.isFinite(raw)
+      ? { score: Number(raw.toFixed(3)), label: classifyTradingViewScore(raw) }
+      : null;
+  if (row.length > mtfOffset) {
+    const h1 = toTf(row[mtfOffset]);
+    const h4 = toTf(row[mtfOffset + 1]);
+    const w1 = toTf(row[mtfOffset + 2]);
+    if (h1 || h4 || w1) {
+      out.mtf = {
+        h1,
+        h4,
+        d1: { score: Number(scoreAll.toFixed(3)), label: classifyTradingViewScore(scoreAll) },
+        w1,
+      };
+    }
+  }
+
   return out;
 }
 
@@ -207,7 +251,7 @@ export const TradingViewProvider = {
     const idUpper = (assetId || '').trim().toUpperCase();
     if (!t) return null;
 
-    const cacheKey = `tv_consensus_v1_${type}_${t}_${idUpper}`;
+    const cacheKey = `tv_consensus_v3_${type}_${t}_${idUpper}`;
     const cached = force ? null : marketCache.get<TradingViewConsensusInfo>(cacheKey);
     if (cached) {
       if (cached.price_target_avg && currentPrice > 0) {
@@ -241,15 +285,16 @@ export const TradingViewProvider = {
     } else if (type === 'index') {
       tvSymbol = INDEX_SCANNER_MAP[idUpper] || INDEX_SCANNER_MAP[t] || '';
       if (!tvSymbol) return null;
-      endpoint = 'https://scanner.tradingview.com/cfd/scan';
+      endpoint = 'https://scanner.tradingview.com/global/scan';
     } else if (type === 'commodity') {
       tvSymbol = COMMODITY_SCANNER_MAP[idUpper] || COMMODITY_SCANNER_MAP[t] || '';
       if (!tvSymbol) return null;
-      endpoint = 'https://scanner.tradingview.com/cfd/scan';
+      endpoint = 'https://scanner.tradingview.com/futures/scan';
     } else {
       return null;
     }
 
+    const mtfColumns = ['Recommend.All|60', 'Recommend.All|240', 'Recommend.All|1W'];
     const columns = includeAnalyst
       ? [
           'Recommend.All',
@@ -266,8 +311,9 @@ export const TradingViewProvider = {
           'recommendation_under',
           'recommendation_sell',
           'recommendation_total',
+          ...mtfColumns,
         ]
-      : ['Recommend.All', 'Recommend.MA', 'Recommend.Other'];
+      : ['Recommend.All', 'Recommend.MA', 'Recommend.Other', ...mtfColumns];
 
     try {
       const res = await fetch(endpoint, {
