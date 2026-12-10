@@ -324,17 +324,17 @@ export function InstrumentPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-2.5 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl bg-[#131720] border border-white/[0.1] shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[90dvh] sm:max-h-[86vh] flex flex-col rounded-2xl bg-[#131720] border border-white/[0.1] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-white">
+        <div className="px-4 py-3 sm:px-5 sm:py-4 border-b border-white/[0.08] flex items-start sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-bold text-white">
               Dodaj instrument & Otkrij tržište
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -345,22 +345,22 @@ export function InstrumentPickerModal({
             type="button"
             onClick={onClose}
             aria-label="Zatvori"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Controls: Class Tabs + Search + Discovery Mode */}
-        <div className="px-5 py-3.5 border-b border-white/[0.07] space-y-3 bg-[#10141c]">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="inline-flex items-center bg-[#0d1016] border border-white/[0.08] rounded-lg p-0.5">
+        <div className="px-4 py-3 sm:px-5 sm:py-3.5 border-b border-white/[0.07] space-y-2.5 sm:space-y-3 bg-[#10141c]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap sm:inline-flex items-center gap-1 bg-[#0d1016] border border-white/[0.08] rounded-lg p-1 w-full sm:w-auto">
               {ASSET_TABS.map(({ key, label }) => (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setActiveType(key)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  className={`flex-1 sm:flex-initial text-center whitespace-nowrap px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
                     activeType === key
                       ? 'bg-blue-500/20 text-blue-300'
                       : 'text-slate-400 hover:text-slate-200'
@@ -372,19 +372,19 @@ export function InstrumentPickerModal({
             </div>
 
             {!isSearchMode && (
-              <div className="inline-flex items-center gap-1 bg-[#0d1016] border border-white/[0.08] rounded-lg p-0.5">
+              <div className="flex flex-wrap sm:inline-flex items-center gap-1 bg-[#0d1016] border border-white/[0.08] rounded-lg p-1 w-full sm:w-auto">
                 {DISCOVERY_MODES.map(({ key, label, Icon }) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setMode(key)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    className={`flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
                       mode === key
                         ? 'bg-emerald-500/15 text-emerald-300'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{label}</span>
                   </button>
                 ))}
@@ -393,20 +393,21 @@ export function InstrumentPickerModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative w-full sm:flex-1 min-w-0">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={`Pretraži ticker ili naziv (npr. TSLA, AMD, PEPE, ^N225, BZ=F)...`}
-                className="w-full bg-[#0d1016] border border-white/[0.09] rounded-lg pl-9 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
+                placeholder="Pretraži ticker ili naziv (TSLA, AMD, PEPE, ^N225)..."
+                className="w-full bg-[#0d1016] border border-white/[0.09] rounded-lg pl-9 pr-8 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  aria-label="Obriši pretragu"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -417,7 +418,7 @@ export function InstrumentPickerModal({
               <button
                 type="button"
                 onClick={() => setSearchAllClasses((prev) => !prev)}
-                className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                className={`px-3 py-2 rounded-lg text-xs font-semibold border whitespace-nowrap transition-colors ${
                   searchAllClasses
                     ? 'bg-blue-500/15 border-blue-400/30 text-blue-300'
                     : 'bg-[#0d1016] border-white/[0.08] text-slate-400 hover:text-slate-200'
@@ -451,9 +452,9 @@ export function InstrumentPickerModal({
                 return (
                   <div
                     key={key}
-                    className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition-colors"
+                    className="px-3.5 sm:px-5 py-3 flex items-center justify-between gap-2 sm:gap-3 hover:bg-white/[0.03] transition-colors"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                       {hasHttp ? (
                         <img
                           src={item.icon}
@@ -467,22 +468,22 @@ export function InstrumentPickerModal({
                       )}
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-white truncate">{item.name}</div>
-                        <div className="text-[11px] font-mono text-slate-400">
+                        <div className="text-[11px] font-mono text-slate-400 truncate">
                           {item.ticker} · {item.asset_type.toUpperCase()}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       {isAdded ? (
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleRemove(item.id, item.asset_type, item.ticker)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 hover:bg-red-500/15 hover:text-red-300 hover:border-red-400/30 transition-colors"
+                          className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 hover:bg-red-500/15 hover:text-red-300 hover:border-red-400/30 transition-colors"
                           title="Kliknite da uklonite iz liste"
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          <Check className="w-3.5 h-3.5 shrink-0" />
                           <span>Dodato</span>
                         </button>
                       ) : (
@@ -490,9 +491,9 @@ export function InstrumentPickerModal({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleAdd(item)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-500/15 text-blue-300 border border-blue-400/30 hover:bg-blue-500/25 transition-colors disabled:opacity-50"
+                          className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-blue-500/15 text-blue-300 border border-blue-400/30 hover:bg-blue-500/25 transition-colors disabled:opacity-50"
                         >
-                          <Plus className="w-3.5 h-3.5" />
+                          <Plus className="w-3.5 h-3.5 shrink-0" />
                           <span>{isBusy ? 'Dodajem...' : 'Dodaj'}</span>
                         </button>
                       )}
@@ -501,10 +502,10 @@ export function InstrumentPickerModal({
                         type="button"
                         disabled={isOpening}
                         onClick={() => void handleOpen(item)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] transition-colors disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] transition-colors disabled:opacity-50"
                       >
                         <span>{isOpening ? '...' : 'Otvori'}</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                       </button>
                     </div>
                   </div>
@@ -536,12 +537,12 @@ export function InstrumentPickerModal({
               return (
                 <div
                   key={key}
-                  className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition-colors"
+                  className="px-3.5 sm:px-5 py-3 flex items-center justify-between gap-2 sm:gap-3 hover:bg-white/[0.03] transition-colors"
                 >
                   <button
                     type="button"
                     onClick={() => void handleOpen(item)}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 text-left"
                   >
                     {hasHttp ? (
                       <img
@@ -556,7 +557,7 @@ export function InstrumentPickerModal({
                     )}
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-white truncate">{item.name}</div>
-                      <div className="text-[11px] font-mono text-slate-400">
+                      <div className="text-[11px] font-mono text-slate-400 truncate">
                         {item.ticker}
                         {item.volume_24h && item.volume_24h > 0
                           ? ` · Vol ${formatCompactVolume(item.volume_24h)}`
@@ -565,7 +566,7 @@ export function InstrumentPickerModal({
                     </div>
                   </button>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
                     {price > 0 && (
                       <div className="text-right tabular-nums hidden sm:block">
                         <div className="text-xs font-mono font-semibold text-white">
@@ -597,13 +598,13 @@ export function InstrumentPickerModal({
                             item.ticker
                           )
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 hover:bg-red-500/15 hover:text-red-300 hover:border-red-400/30 transition-colors"
+                        className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 hover:bg-red-500/15 hover:text-red-300 hover:border-red-400/30 transition-colors"
                         title="Kliknite da uklonite iz kategorije"
                       >
                         {isBusy ? (
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
                         ) : (
-                          <Check className="w-3.5 h-3.5" />
+                          <Check className="w-3.5 h-3.5 shrink-0" />
                         )}
                         <span>Dodato</span>
                       </button>
@@ -620,9 +621,9 @@ export function InstrumentPickerModal({
                             icon: item.icon,
                           })
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-500/15 text-blue-300 border border-blue-400/30 hover:bg-blue-500/25 transition-colors disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-blue-500/15 text-blue-300 border border-blue-400/30 hover:bg-blue-500/25 transition-colors disabled:opacity-50"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus className="w-3.5 h-3.5 shrink-0" />
                         <span>{isBusy ? '...' : 'Dodaj'}</span>
                       </button>
                     )}
@@ -630,10 +631,10 @@ export function InstrumentPickerModal({
                     <button
                       type="button"
                       onClick={() => void handleOpen(item)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] transition-colors"
+                      className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] transition-colors"
                     >
                       <span>Otvori</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   </div>
                 </div>
@@ -643,14 +644,14 @@ export function InstrumentPickerModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-2.5 border-t border-white/[0.07] bg-[#10141c] flex items-center justify-between text-[11px] text-slate-400">
-          <span>
+        <div className="px-4 sm:px-5 py-2.5 border-t border-white/[0.07] bg-[#10141c] flex items-center justify-between gap-3 text-[11px] text-slate-400">
+          <span className="min-w-0">
             Dodati instrumenti ostaju trajno sačuvani u vašoj kategoriji ({customWatchlist.length} dodatih).
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="font-semibold text-slate-300 hover:text-white transition-colors"
+            className="font-semibold text-slate-300 hover:text-white transition-colors shrink-0 py-1 px-2"
           >
             Zatvori
           </button>

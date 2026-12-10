@@ -597,7 +597,7 @@ export function DetailsView({
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
         <div className="flex items-center gap-2 text-xs text-slate-200 min-w-0">
           <Sparkles className="w-4 h-4 text-blue-400 shrink-0" />
-          <span className="truncate">
+          <span className="line-clamp-2 sm:truncate">
             Zašto se cena za <strong className="text-white">{ticker}</strong> pomerila{' '}
             <span className={isPositive ? 'text-green-400 font-semibold' : 'text-red-400 font-semibold'}>
               {isPositive ? '+' : ''}
@@ -631,7 +631,7 @@ export function DetailsView({
               Detektovan Earnings prozor (&lt;72h) — povišen rizik gap volatilnosti
             </div>
             {earningsHeadline && (
-              <div className="text-slate-300 truncate">{earningsHeadline}</div>
+              <div className="text-slate-300 line-clamp-2 sm:truncate">{earningsHeadline}</div>
             )}
           </div>
         </div>
@@ -691,11 +691,11 @@ export function DetailsView({
                 <Coins className="w-4 h-4" />
               </div>
             )}
-            <h1 className="text-2xl font-bold text-white truncate">{asset.name || ticker}</h1>
+            <h1 className="text-xl sm:text-2xl font-bold text-white truncate">{asset.name || ticker}</h1>
           </div>
 
-          <div className="flex flex-wrap items-baseline gap-3 pt-0.5">
-            <span className="text-3xl font-bold text-white font-mono tabular-nums">
+          <div className="flex flex-wrap items-baseline gap-2.5 sm:gap-3 pt-0.5">
+            <span className="text-2xl sm:text-3xl font-bold text-white font-mono tabular-nums">
               {fmtPrice(currentPrice)}
             </span>
             <span
@@ -767,13 +767,13 @@ export function DetailsView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full xl:w-auto">
           <a
             href={tvUrl}
             target="_blank"
             rel="noopener noreferrer"
             title="Otvori interaktivni grafikon na TradingView-u u novom tabu"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5 text-blue-400" />
             <span>TradingView</span>
@@ -784,7 +784,7 @@ export function DetailsView({
             target="_blank"
             rel="noopener noreferrer"
             title="Otvori RTH Analyzer (Market Profile / VAH / VAL / POC) u novom tabu"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
             <span>RTH Analyzer</span>
@@ -797,7 +797,7 @@ export function DetailsView({
               aria-expanded={extMenuOpen}
               aria-haspopup="menu"
               title="Dodatni eksterni alati za istraživanje instrumenta"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
             >
               <Globe className="w-3.5 h-3.5 text-slate-400" />
               <span>Spoljni linkovi</span>
@@ -809,7 +809,7 @@ export function DetailsView({
             {extMenuOpen && (
               <div
                 role="menu"
-                className="absolute right-0 mt-1.5 w-64 rounded-xl border border-white/[0.12] bg-[#151a24] shadow-2xl py-1.5 z-50"
+                className="absolute left-0 md:left-auto md:right-0 mt-1.5 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-white/[0.12] bg-[#151a24] shadow-2xl py-1.5 z-50"
               >
                 {externalLinks.map((item) => (
                   <a
@@ -851,7 +851,7 @@ export function DetailsView({
                 }
               }}
               title="Kopiraj Entry, Stop-Loss i Target nivoe u clipboard za brz unos na berzi"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
             >
               <Copy className="w-3.5 h-3.5 text-slate-400" />
               <span>Kopiraj nivoe</span>
@@ -913,7 +913,7 @@ export function DetailsView({
               }
             }}
             title="Generiši i sačuvaj puni Markdown izveštaj u tabu Izveštaji"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <FileText className="w-3.5 h-3.5 text-slate-400" />
             <span>{savingReport ? 'Čuvam...' : 'Izveštaj'}</span>
@@ -931,7 +931,7 @@ export function DetailsView({
             disabled={refreshing || loading}
             onClick={() => void handleForceRefresh()}
             title="Prisilno osveži živu cenu, indikatore, vesti i AI swing analizu (keš važi 7 min)"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-white/[0.1] bg-[#131720] hover:bg-white/[0.06] disabled:opacity-50 text-slate-200 text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-blue-400' : ''}`} />
             <span>{refreshing ? 'Osvežavanje...' : 'Osveži podatke'}</span>
@@ -946,7 +946,7 @@ export function DetailsView({
                 ? 'Stablecoin parovi nisu namenjeni swing praćenju u Trackeru'
                 : 'Sačuvaj trenutni swing setup u Trackeru'
             }
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <Plus className="w-4 h-4" />
             <span>{isStablecoin ? 'Stablecoin (Bez trackera)' : 'Zaprati u Trackeru'}</span>
@@ -1159,10 +1159,10 @@ export function DetailsView({
                               key={strat.name}
                               className="p-3 rounded-lg bg-[#0d1016] border border-white/[0.07] space-y-1.5 text-xs"
                             >
-                              <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="font-semibold text-white">{strat.label}</span>
                                 <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold whitespace-nowrap ${
                                     strat.status === 'ACTIVE'
                                       ? 'bg-green-400/15 text-green-300'
                                       : strat.status === 'CONDITIONAL'
@@ -1174,7 +1174,7 @@ export function DetailsView({
                                 </span>
                               </div>
                               <div className="text-[11px] text-slate-300">{strat.condition}</div>
-                              <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 pt-1 text-[11px] font-mono tabular-nums text-slate-300">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 pt-1 text-[11px] font-mono tabular-nums text-slate-300">
                                 <span>
                                   Ulaz: <strong className="text-white">{fmtPrice(strat.entry_low)}–{fmtPrice(strat.entry_high)}</strong>
                                 </span>
@@ -1280,7 +1280,7 @@ export function DetailsView({
 
               {/* Stance & Summary */}
               <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-400 font-medium">Tržišni stav (Outlook)</span>
                   <div className="flex items-center gap-2">
                     <span className={`font-bold ${stanceColor}`}>{stanceVal}</span>
@@ -1364,7 +1364,7 @@ export function DetailsView({
                 </div>
               ) : (
                 <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                       <TrendingUp className="w-4 h-4 text-blue-400" />
                       <span>Swing Ciljevi &amp; Horizont</span>
@@ -2265,7 +2265,7 @@ export function DetailsView({
       {activeSubTab === 'news' && (
         <div className="space-y-3">
           <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
                 <Newspaper className="w-4 h-4 text-blue-400" />
                 <span>Najnovije vesti i ponderisani sentiment</span>

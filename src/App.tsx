@@ -12,6 +12,8 @@ import {
 import { DashboardTab } from './components/DashboardTab.tsx';
 import { DetailsView } from './components/DetailsView.tsx';
 import { InstrumentPickerModal } from './components/InstrumentPickerModal.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { SidebarWatchlist } from './components/SidebarWatchlist.tsx';
 import { TrackerTab } from './components/TrackerTab.tsx';
 
@@ -241,7 +243,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#0d1016] text-slate-100 flex flex-col">
       {/* Single-Row Top Bar (Top Bar Contract) */}
-      <header className="h-14 border-b border-white/[0.08] bg-[#10141c] sticky top-0 z-40 px-4 flex items-center justify-between gap-4">
+      <header className="h-14 border-b border-white/[0.08] bg-[#10141c] sticky top-0 z-40 px-2.5 sm:px-4 flex items-center justify-between gap-2 sm:gap-4">
         {/* Left: Brand Wordmark */}
         <button
           type="button"
@@ -249,16 +251,19 @@ export default function App() {
             setSelectedAsset(null);
             setActiveTab('home');
           }}
-          className="flex items-center gap-2 text-left shrink-0 whitespace-nowrap"
+          aria-label="Market Pulse početna"
+          className="flex items-center gap-2 text-left shrink-0 whitespace-nowrap min-h-[36px]"
         >
-          <div className="w-7 h-7 rounded-lg bg-blue-600/20 border border-blue-400/30 flex items-center justify-center text-blue-400">
+          <div className="w-8 h-8 sm:w-7 sm:h-7 rounded-lg bg-blue-600/20 border border-blue-400/30 flex items-center justify-center text-blue-400">
             <Activity className="w-4 h-4" />
           </div>
-          <span className="text-sm font-bold tracking-tight text-white">Market Pulse</span>
+          <span className="hidden sm:inline text-sm font-bold tracking-tight text-white">
+            Market Pulse
+          </span>
         </button>
 
         {/* Center: Global Asset Search */}
-        <div ref={searchWrapRef} className="relative flex-1 max-w-md">
+        <div ref={searchWrapRef} className="relative flex-1 min-w-0 max-w-md">
           <form onSubmit={handleSearchSubmit}>
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -270,8 +275,8 @@ export default function App() {
                 setGlobalQuery(e.target.value);
                 setSearchOpen(true);
               }}
-              placeholder="Pretraži ticker (NVDA, BTC, ^GSPC, GC=F)...  [/]"
-              className="w-full bg-[#161b26] border border-white/[0.09] rounded-lg pl-9 pr-8 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
+              placeholder="Pretraži ticker (NVDA, BTC, ^GSPC)..."
+              className="w-full h-9 sm:h-8 bg-[#161b26] border border-white/[0.09] rounded-lg pl-9 pr-8 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
             />
             {globalQuery && (
               <button
@@ -280,7 +285,8 @@ export default function App() {
                   setGlobalQuery('');
                   setSearchResults([]);
                 }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                aria-label="Obriši pretragu"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -288,7 +294,7 @@ export default function App() {
           </form>
 
           {searchOpen && globalQuery.trim().length >= 2 && (
-            <div className="absolute left-0 right-0 top-10 rounded-xl bg-[#151a24] border border-white/[0.12] shadow-2xl overflow-hidden z-50">
+            <div className="fixed left-2.5 right-2.5 top-[3.75rem] sm:absolute sm:left-0 sm:right-0 sm:top-10 rounded-xl bg-[#151a24] border border-white/[0.12] shadow-2xl overflow-hidden z-50">
               {searching ? (
                 <div className="px-3.5 py-3 text-xs text-slate-400">Pretraga tržišta...</div>
               ) : searchResults.length === 0 ? (
@@ -319,44 +325,50 @@ export default function App() {
           )}
         </div>
 
-        {/* Right: Concise Top Nav Controls (desktop) */}
-        <nav className="hidden lg:flex items-center gap-1 shrink-0">
-          {(
-            [
-              { key: 'home', label: 'Tržište' },
-              { key: 'tracker', label: 'Tracker' },
-              { key: 'reports', label: 'Izveštaji' },
-            ] as const
-          ).map(({ key, label }) => {
-            const active = activeTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => switchTab(key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                  active
-                    ? 'bg-blue-500/20 text-blue-300'
-                    : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setAiDrawerOpen((v) => !v)}
-            className={`ml-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors ${
-              aiDrawerOpen
-                ? 'bg-blue-500/20 text-blue-300 border-blue-400/35'
-                : 'bg-[#161b26] text-slate-200 border-white/[0.09] hover:bg-white/[0.06]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-            <span>Pitaj AI</span>
-          </button>
-        </nav>
+        {/* Right: Concise Top Nav Controls + PWA Install */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <nav className="hidden lg:flex items-center gap-1 shrink-0">
+            {(
+              [
+                { key: 'home', label: 'Tržište' },
+                { key: 'tracker', label: 'Tracker' },
+                { key: 'reports', label: 'Izveštaji' },
+              ] as const
+            ).map(({ key, label }) => {
+              const active = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => switchTab(key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-blue-500/20 text-blue-300'
+                      : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setAiDrawerOpen((v) => !v)}
+              className={`ml-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors ${
+                aiDrawerOpen
+                  ? 'bg-blue-500/20 text-blue-300 border-blue-400/35'
+                  : 'bg-[#161b26] text-slate-200 border-white/[0.09] hover:bg-white/[0.06]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+              <span>Pitaj AI</span>
+            </button>
+          </nav>
+          <PWAInstallButton
+            variant="header"
+            onInstalled={() => showToast('Market Pulse je instaliran na uređaj!')}
+          />
+        </div>
       </header>
 
       {/* 3-Column Desktop Workspace */}
@@ -379,7 +391,13 @@ export default function App() {
         />
 
         {/* Center Workspace */}
-        <main className="flex-1 min-w-0 px-4 lg:px-6 pt-5 pb-20 lg:pb-8">
+        <main
+          className={`flex-1 min-w-0 px-3 sm:px-4 lg:px-6 lg:pt-5 lg:pb-8 ${
+            activeTab === 'chat'
+              ? 'pt-2.5 pb-[calc(4.25rem+env(safe-area-inset-bottom))]'
+              : 'pt-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
           <div className="max-w-5xl mx-auto">
             {activeTab === 'home' && selectedAsset && (
               <DetailsView
@@ -480,7 +498,7 @@ export default function App() {
       {/* Snackbar Toast */}
       {toast && (
         <div
-          className={`fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg text-xs font-semibold text-white shadow-lg ${
+          className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg text-xs font-semibold text-white shadow-lg max-w-[calc(100vw-2rem)] text-center ${
             toast.isError ? 'bg-red-700' : 'bg-emerald-700'
           }`}
         >
@@ -488,8 +506,17 @@ export default function App() {
         </div>
       )}
 
+      {/* Mobile Install Prompt Banner & Offline Status (hidden on Chat tab so it never covers input) */}
+      {activeTab !== 'chat' && !pickerOpen && (
+        <PWAInstallButton
+          variant="mobile-banner"
+          onInstalled={() => showToast('Market Pulse je instaliran na uređaj!')}
+        />
+      )}
+      <OfflineIndicator />
+
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-[#10141c] border-t border-white/[0.08] px-2 py-1.5 grid grid-cols-4 z-40">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-[#10141c] border-t border-white/[0.08] px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] grid grid-cols-4 z-40">
         {(
           [
             { key: 'home', label: 'Tržište', Icon: Home },

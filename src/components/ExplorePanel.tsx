@@ -176,8 +176,8 @@ export function ExplorePanel({
     <section
       className={
         isMobileView
-          ? 'flex flex-col h-[calc(100vh-140px)] space-y-3'
-          : 'flex flex-col w-[360px] shrink-0 border-l border-white/[0.08] bg-[#10141c] h-[calc(100vh-56px)] sticky top-14'
+          ? 'flex flex-col h-[calc(100dvh-8.25rem-env(safe-area-inset-bottom))] min-h-[320px] rounded-xl bg-[#10141c] border border-white/[0.08] overflow-hidden'
+          : 'flex flex-col w-[360px] shrink-0 border-l border-white/[0.08] bg-[#10141c] h-[calc(100dvh-56px)] sticky top-14'
       }
     >
       {/* Panel Header */}
@@ -259,8 +259,8 @@ export function ExplorePanel({
                 );
               }
               return (
-                <div key={idx} className="space-y-2">
-                  <div className="bg-[#161b26] border border-white/[0.06] text-slate-200 text-xs px-3.5 py-2.5 rounded-xl markdown-body">
+                <div key={idx} className="space-y-2 min-w-0">
+                  <div className="bg-[#161b26] border border-white/[0.06] text-slate-200 text-xs px-3.5 py-2.5 rounded-xl markdown-body overflow-x-auto break-words">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                   </div>
                 </div>
@@ -338,7 +338,7 @@ export function ExplorePanel({
       </div>
 
       {/* Bottom Input */}
-      <div className="p-3 border-t border-white/[0.08] bg-[#10141c]">
+      <div className="p-2.5 sm:p-3 border-t border-white/[0.08] bg-[#10141c] shrink-0">
         <form onSubmit={handleFormSubmit} className="flex items-center gap-2">
           <input
             type="text"
@@ -349,13 +349,13 @@ export function ExplorePanel({
                 ? `Pitajte za ${ticker}...`
                 : 'Postavite dodatno pitanje...'
             }
-            className="flex-1 bg-[#161b26] border border-white/[0.1] rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
+            className="flex-1 min-w-0 bg-[#161b26] border border-white/[0.1] rounded-xl px-3.5 py-2 text-[16px] sm:text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400"
           />
           <button
             type="submit"
             disabled={sending || !input.trim()}
             title="Pošalji"
-            className="w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition-colors"
+            className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition-colors"
           >
             <Send className="w-4 h-4" />
           </button>
