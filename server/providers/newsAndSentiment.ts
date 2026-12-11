@@ -2,6 +2,7 @@ import { marketCache } from '../cacheManager.ts';
 import {
   extractRssItems,
   formatCompactUsd,
+  isEtfAsset,
   type BinanceFuturesMetrics,
   type NewsEventType,
   type OrderBookZones,
@@ -386,9 +387,28 @@ export async function getBinanceFuturesMetrics(ticker: string, force = false): P
   }
 }
 
+export function shouldEmitEarningsAlert(params: {
+  assetType: string;
+  ticker?: string;
+  assetName?: string;
+  title: string;
+  ageHours: number;
+}): boolean {
+  const normType = (params.assetType || 'crypto').toLowerCase();
+  if (normType !== 'stock') return false;
+  if (isEtfAsset(params.ticker, params.assetName, normType)) return false;
+  if (params.ageHours > 72) return false;
+  const earningsRegex =
+    /\b(quarterly results|10-q|10-k|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|reports?\s+(?:q[1-4]\s+)?earnings|upcoming earnings|ahead of earnings|earnings call|guidance|revenue beat)\b/i;
+  const retrospectiveEarningsRegex =
+    /\b(since last earnings|since earnings|after its latest earnings|dividend|ex-dividend|weeks ago|months ago)\b/i;
+  return earningsRegex.test(params.title) && !retrospectiveEarningsRegex.test(params.title);
+}
+
 export async function getNewsAndSentiment(assetName: string, assetType = 'crypto', ticker?: string, force = false) {
   const normType = (assetType || 'crypto').toLowerCase();
   const cleanTicker = (ticker || '').trim().toUpperCase();
+  const isEtf = normType === 'stock' && isEtfAsset(cleanTicker, assetName, normType);
   const cacheKey = `news_v6_${normType}_${(cleanTicker || assetName).toLowerCase()}`;
   const cached = force
     ? null
@@ -403,7 +423,7 @@ export async function getNewsAndSentiment(assetName: string, assetType = 'crypto
 
   const suffixMap: Record<string, string> = {
     crypto: 'cryptocurrency price',
-    stock: 'stock earnings market',
+    stock: isEtf ? 'ETF sector fund market' : 'stock earnings market',
     index: 'stock market index',
     commodity: 'commodity futures price',
   };
@@ -439,8 +459,6 @@ export async function getNewsAndSentiment(assetName: string, assetType = 'crypto
     const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`\\b${escaped}\\b`, 'i').test(textLower);
   };
-  const earningsRegex = /\b(quarterly results|10-q|10-k|q[1-4]\s*(?:20\d\d|results|earnings|beat|miss)|reports?\s+(?:q[1-4]\s+)?earnings|upcoming earnings|ahead of earnings|earnings call|guidance|revenue beat)\b/i;
-  const retrospectiveEarningsRegex = /\b(since last earnings|since earnings|after its latest earnings|dividend|ex-dividend|weeks ago|months ago)\b/i;
 
   const rawItems: Array<{ title: string; link?: string; source?: string; pub_ts?: number; age_label?: string; defaultSource: string }> = [];
   await Promise.all([
@@ -486,9 +504,24 @@ export async function getNewsAndSentiment(assetName: string, assetType = 'crypto
     '^GSPC': ['s&p', 'sp500', 'wall street', 'stocks'],
     '^DJI': ['dow', 'wall street', 'stocks'],
     '^IXIC': ['nasdaq', 'tech stocks', 'wall street'],
+    '^NDX': ['nasdaq', 'nasdaq 100', 'tech stocks'],
+    '^RUT': ['russell', 'small cap', 'stocks'],
+    '^SOX': ['semiconductor', 'chip', 'phlx', 'ai chips'],
+    '^GDAXI': ['dax', 'frankfurt', 'german stocks'],
+    '^STOXX50E': ['stoxx', 'european stocks', 'eurozone'],
+    '^N225': ['nikkei', 'tokyo', 'japan stocks'],
     'GC=F': ['gold', 'bullion'],
     'CL=F': ['oil', 'crude', 'wti', 'opec'],
+    'BZ=F': ['brent', 'crude', 'oil', 'opec'],
+    'NG=F': ['natural gas', 'natgas', 'lng'],
     'SI=F': ['silver'],
+    'HG=F': ['copper'],
+    'ZW=F': ['wheat', 'grain', 'usda'],
+    'ZC=F': ['corn', 'grain', 'usda'],
+    'ZS=F': ['soybean', 'soybeans', 'usda'],
+    'KC=F': ['coffee', 'arabica'],
+    'CC=F': ['cocoa'],
+    'SB=F': ['sugar'],
   };
   const matchTerms = Array.from(
     new Set([
@@ -540,10 +573,13 @@ export async function getNewsAndSentiment(assetName: string, assetType = 'crypto
     else if (sentiment === 'negative') weightedNeg += weight;
 
     if (
-      normType === 'stock' &&
-      ageHours <= 72 &&
-      earningsRegex.test(item.title) &&
-      !retrospectiveEarningsRegex.test(item.title)
+      shouldEmitEarningsAlert({
+        assetType: normType,
+        ticker: cleanTicker,
+        assetName,
+        title: item.title,
+        ageHours,
+      })
     ) {
       earningsAlert = true;
       if (!earningsHeadline) earningsHeadline = item.title;

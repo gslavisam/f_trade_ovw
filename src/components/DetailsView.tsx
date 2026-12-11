@@ -21,14 +21,15 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { PriceChart } from './PriceChart.tsx';
-import type {
-  AIAnalysisResult,
-  AssetTelemetry,
-  FullReport,
-  MarketAsset,
-  PricePoint,
-  TrackedSnapshot,
-  TradingViewSignalLabel,
+import {
+  isEtfAsset,
+  type AIAnalysisResult,
+  type AssetTelemetry,
+  type FullReport,
+  type MarketAsset,
+  type PricePoint,
+  type TrackedSnapshot,
+  type TradingViewSignalLabel,
 } from '../types.ts';
 import {
   fetchChartHistoryDedup,
@@ -679,7 +680,10 @@ export function DetailsView({
             </button>
             <span>/</span>
             <span className="font-mono text-slate-300">
-              {ticker} · {ASSET_TYPE_LABELS[assetType] || assetType.toUpperCase()}
+              {ticker} ·{' '}
+              {assetType === 'stock' && isEtfAsset(ticker, asset.name, assetType)
+                ? 'ETF'
+                : ASSET_TYPE_LABELS[assetType] || assetType.toUpperCase()}
             </span>
           </div>
 
@@ -1826,15 +1830,25 @@ export function DetailsView({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {assetType !== 'crypto' && macroContext ? (
               <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-white">
                     <Globe className="w-4 h-4 text-emerald-400" />
-                    <span>Makro kontekst (DXY &amp; US 10Y Prinos)</span>
+                    <span>Makro kontekst (DXY, US 10Y &amp; VIX)</span>
                   </div>
-                  <span className="text-[11px] font-mono text-slate-400">Yahoo Finance Live</span>
+                  <span
+                    className={`text-[11px] font-mono font-semibold ${
+                      macroContext.risk_mood === 'RISK_ON'
+                        ? 'text-emerald-400'
+                        : macroContext.risk_mood === 'RISK_OFF'
+                          ? 'text-red-400'
+                          : 'text-amber-300'
+                    }`}
+                  >
+                    {macroContext.risk_mood_label || 'Yahoo Finance Live'}
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono tabular-nums">
                   {macroContext.dxy && (
                     <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
                       <div className="text-[11px] text-slate-400 font-sans">US Dollar Index (DXY)</div>
@@ -1871,7 +1885,33 @@ export function DetailsView({
                       </div>
                     </div>
                   )}
-                  <div className="col-span-2 text-slate-300 leading-relaxed font-sans text-xs">
+                  {macroContext.vix && (
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400 font-sans">VIX Volatilnost</div>
+                      <div
+                        className={`font-bold mt-0.5 ${
+                          macroContext.vix.value >= 25
+                            ? 'text-red-400'
+                            : macroContext.vix.value >= 20
+                              ? 'text-amber-400'
+                              : 'text-emerald-400'
+                        }`}
+                      >
+                        {macroContext.vix.value.toFixed(2)}
+                      </div>
+                      <div
+                        className={`text-[11px] mt-0.5 ${
+                          macroContext.vix.change_1d_pct >= 0 ? 'text-red-400' : 'text-green-400'
+                        }`}
+                      >
+                        1D {macroContext.vix.change_1d_pct >= 0 ? '+' : ''}
+                        {macroContext.vix.change_1d_pct.toFixed(2)}% · 20D{' '}
+                        {macroContext.vix.change_20d_pct >= 0 ? '+' : ''}
+                        {macroContext.vix.change_20d_pct.toFixed(2)}%
+                      </div>
+                    </div>
+                  )}
+                  <div className="sm:col-span-3 text-slate-300 leading-relaxed font-sans text-xs">
                     {macroContext.regime}
                   </div>
                 </div>

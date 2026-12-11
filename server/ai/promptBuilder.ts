@@ -1,5 +1,6 @@
 import {
   formatCompactUsd,
+  isEtfAsset,
   isStablecoinAsset,
   type BinanceFuturesMetrics,
   type DataQualityInfo,
@@ -27,11 +28,18 @@ export function getAssetClassPromptGuidelines(assetType: string, ticker: string,
   const isBtc = norm === 'crypto' && (tUpper === 'BTC' || idLower === 'bitcoin' || idLower === 'btc');
   const isSp500 = norm === 'index' && (tUpper === '^GSPC' || tUpper === 'SPX' || idLower === '^gspc');
   const isStable = isStablecoinAsset(idLower, tUpper, '', norm);
+  const isEtf = norm === 'stock' && isEtfAsset(tUpper, assetId, norm);
 
   if (isStable) {
     return `**Specifične smernice za STABLECOIN (${tUpper || 'USD-pegged'}):**
 - OVO JE STABLECOIN vezan za $1.00 — ZABRANJENO je davati smerne swing BUY/SELL preporuke, Target 1/2 za rast cene ili R:R odnose.
 - Fokusiraj se ISKLJUČIVO na stabilnost pega oko $1.00 (odstupanje u %), 24h likvidnost/obim, dubinu tržišta, regulatorne vesti i rizik izdavaoca/rezervi (depeg risk).`;
+  }
+
+  if (isEtf) {
+    return `**Specifične smernice za SEKTORSKE I TEMATSKE ETF-OVE (${tUpper || 'ETF'}):**
+- Ovo je ETF fond (diverzifikovana korpa sektora, obveznica ili roba) — nema pojedinačni korporativni earnings gap niti pojedinačni SEC 10-K bilans rizik.
+- Fokusiraj analizu na **sektorsku rotaciju** (prelivanje kapitala između ciklika, tehnologije, energije, finansija, defanzive i obveznica), 5D/20D(30D)/60D relativnu snagu u odnosu na S&P 500, RVOL i OBV tok novca, kao i makro korelaciju sa DXY, US 10Y prinosom i VIX indeksom straha.`;
   }
 
   if (norm === 'crypto') {

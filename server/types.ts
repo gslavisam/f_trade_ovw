@@ -1,5 +1,6 @@
 import type {
   DataQualityInfo,
+  InstrumentKind,
   MarketOutlook,
   SetupQuality,
   SetupStatus,
@@ -8,6 +9,8 @@ import type {
   TrendRegime,
 } from '../shared/types.ts';
 
+export { CURATED_ETF_CATALOG, isEtfAsset } from '../shared/types.ts';
+
 export type {
   AssetType,
   BinanceFuturesMetrics,
@@ -15,8 +18,10 @@ export type {
   ForecastEngineResult,
   ForecastModelName,
   HorizonForecastResult,
+  InstrumentKind,
   MacroContextInfo,
   MacroMetricPoint,
+  MacroRiskMood,
   MarketOutlook,
   MarketStructureInfo,
   NewsEventType,
@@ -48,6 +53,7 @@ export interface MarketAssetItem {
   change_24h: number;
   icon: string;
   asset_type: string;
+  instrument_kind?: InstrumentKind;
   is_custom?: boolean;
 }
 

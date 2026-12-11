@@ -23,6 +23,7 @@ import {
   type TrackedSnapshot,
   WatchlistService,
 } from './store.ts';
+import { isEtfAsset } from './types.ts';
 
 export const apiRouter = express.Router();
 
@@ -55,6 +56,19 @@ apiRouter.get('/market/global', async (req, res) => {
     );
     if (!data) {
       return res.status(500).json({ detail: 'Greška pri dohvatanju globalnih podataka' });
+    }
+    return res.json(data);
+  } catch (err) {
+    return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška na serveru' });
+  }
+});
+
+apiRouter.get('/market/macro', async (req, res) => {
+  try {
+    const force = req.query.force === '1' || req.query.force === 'true';
+    const data = await MultiAssetDataProvider.getMacroContext(force);
+    if (!data) {
+      return res.status(503).json({ detail: 'Makro kontekst (DXY / US10Y / VIX) trenutno nije dostupan.' });
     }
     return res.json(data);
   } catch (err) {
@@ -95,6 +109,10 @@ async function getCombinedMarketAssets(assetType: string, limit: number): Promis
             name: det.name || row.asset_name,
             ticker: det.ticker || row.ticker,
             icon: det.icon || row.icon || '',
+            instrument_kind:
+              row.asset_type.toLowerCase() === 'stock'
+                ? det.instrument_kind || (isEtfAsset(det.ticker || row.ticker, det.name || row.asset_name, 'stock') ? 'etf' : 'equity')
+                : undefined,
             is_custom: true,
           };
         }
@@ -111,6 +129,12 @@ async function getCombinedMarketAssets(assetType: string, limit: number): Promis
         change_24h: 0,
         icon: row.icon || '',
         asset_type: row.asset_type,
+        instrument_kind:
+          row.asset_type.toLowerCase() === 'stock'
+            ? isEtfAsset(row.ticker, row.asset_name, 'stock')
+              ? 'etf'
+              : 'equity'
+            : undefined,
         is_custom: true,
       };
     })
@@ -160,14 +184,22 @@ async function computeAndPersistScreener(
 
 export async function warmDefaultScreenerSnapshots(): Promise<void> {
   const rev = WatchlistService.getRevision();
-  const assetTypes: Array<'crypto' | 'stock'> = ['crypto', 'stock'];
-  for (const assetType of assetTypes) {
-    const cacheKey = `screener_v3_${assetType}_10_v${rev}`;
+  const targets: Array<{ assetType: 'crypto' | 'stock'; limit: number }> = [
+    { assetType: 'crypto', limit: 10 },
+    { assetType: 'stock', limit: 25 },
+  ];
+  for (const { assetType, limit } of targets) {
+    const cacheKey = `screener_v3_${assetType}_${limit}_v${rev}`;
     try {
-      await computeAndPersistScreener(assetType, 10, cacheKey, false);
+      await computeAndPersistScreener(assetType, limit, cacheKey, false);
     } catch {
       // non-fatal background warm-up
     }
+  }
+  try {
+    await MultiAssetDataProvider.getMacroContext(false);
+  } catch {
+    // non-fatal background warm-up
   }
 }
 
@@ -213,8 +245,8 @@ apiRouter.get('/market/discover', async (req, res) => {
     const assetType = normalizeAssetType(req.query.asset_type, 'crypto');
     const rawMode = String(req.query.mode || 'trending').toLowerCase();
     const mode = (
-      rawMode === 'most_traded' || rawMode === 'movers' ? rawMode : 'trending'
-    ) as 'trending' | 'most_traded' | 'movers';
+      rawMode === 'most_traded' || rawMode === 'movers' || rawMode === 'etf' ? rawMode : 'trending'
+    ) as 'trending' | 'most_traded' | 'movers' | 'etf';
 
     const cacheKey = `discover_${assetType}_${mode}`;
     const data = await marketCache.getOrCompute(

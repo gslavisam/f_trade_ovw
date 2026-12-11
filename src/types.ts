@@ -3,6 +3,7 @@ import type {
   BinanceFuturesMetrics,
   DataQualityInfo,
   ForecastEngineResult,
+  InstrumentKind,
   MacroContextInfo,
   MarketOutlook,
   MarketStructureInfo,
@@ -20,6 +21,8 @@ import type {
   TrendRegime,
 } from '../shared/types.ts';
 
+export { CURATED_ETF_CATALOG, isEtfAsset } from '../shared/types.ts';
+
 export type {
   AssetType,
   BinanceFuturesMetrics,
@@ -27,8 +30,10 @@ export type {
   ForecastEngineResult,
   ForecastModelName,
   HorizonForecastResult,
+  InstrumentKind,
   MacroContextInfo,
   MacroMetricPoint,
+  MacroRiskMood,
   MarketOutlook,
   MarketStructureInfo,
   NewsEventType,
@@ -65,7 +70,7 @@ export interface GlobalMarketResponse {
   cards: StatCard[];
 }
 
-export type DiscoveryMode = 'trending' | 'most_traded' | 'movers';
+export type DiscoveryMode = 'trending' | 'most_traded' | 'movers' | 'etf';
 
 export interface MarketAsset {
   id: string;
@@ -77,6 +82,7 @@ export interface MarketAsset {
   change_24h: number;
   icon?: string;
   asset_type: AssetType | string;
+  instrument_kind?: InstrumentKind;
   is_custom?: boolean;
 }
 
@@ -85,6 +91,7 @@ export interface SearchAssetResult {
   name: string;
   ticker: string;
   asset_type: AssetType | string;
+  instrument_kind?: InstrumentKind;
   icon?: string;
 }
 

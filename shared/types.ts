@@ -1,4 +1,68 @@
 export type AssetType = 'crypto' | 'stock' | 'index' | 'commodity';
+export type InstrumentKind = 'equity' | 'etf';
+export type MacroRiskMood = 'RISK_ON' | 'NEUTRAL' | 'RISK_OFF';
+
+export const CURATED_ETF_CATALOG: ReadonlyArray<{
+  ticker: string;
+  name: string;
+  sector: string;
+}> = [
+  { ticker: 'XLK', name: 'Technology Select Sector SPDR Fund', sector: 'Tehnologija' },
+  { ticker: 'XLE', name: 'Energy Select Sector SPDR Fund', sector: 'Energija' },
+  { ticker: 'XLF', name: 'Financial Select Sector SPDR Fund', sector: 'Finansije' },
+  { ticker: 'XLV', name: 'Health Care Select Sector SPDR Fund', sector: 'Zdravstvo' },
+  { ticker: 'XLI', name: 'Industrial Select Sector SPDR Fund', sector: 'Industrija' },
+  { ticker: 'SMH', name: 'VanEck Semiconductor ETF', sector: 'Poluprovodnici' },
+  { ticker: 'SPY', name: 'SPDR S&P 500 ETF Trust', sector: 'Široko tržište' },
+  { ticker: 'QQQ', name: 'Invesco QQQ Trust', sector: 'Nasdaq 100' },
+  { ticker: 'IWM', name: 'iShares Russell 2000 ETF', sector: 'Small Cap' },
+  { ticker: 'TLT', name: 'iShares 20+ Year Treasury Bond ETF', sector: 'Obveznice' },
+  { ticker: 'GLD', name: 'SPDR Gold Shares', sector: 'Zlato ETF' },
+  { ticker: 'SLV', name: 'iShares Silver Trust', sector: 'Srebro ETF' },
+];
+
+const ETF_TICKER_SET = new Set<string>([
+  ...CURATED_ETF_CATALOG.map((e) => e.ticker),
+  'XLP',
+  'XLY',
+  'XLU',
+  'XLB',
+  'XLRE',
+  'XLC',
+  'DIA',
+  'VOO',
+  'VTI',
+  'VEA',
+  'EEM',
+  'IEF',
+  'SHY',
+  'HYG',
+  'LQD',
+  'USO',
+  'UNG',
+  'ARKK',
+  'GDX',
+  'SOXX',
+]);
+
+export function isEtfAsset(
+  tickerOrId?: string,
+  name?: string,
+  assetType?: string
+): boolean {
+  const normType = (assetType || '').trim().toLowerCase();
+  if (normType && normType !== 'stock') return false;
+  const upper = (tickerOrId || '').trim().toUpperCase();
+  if (upper && ETF_TICKER_SET.has(upper)) return true;
+  const n = (name || '').trim();
+  if (
+    n &&
+    /\b(ETF|SPDR|iShares|Invesco QQQ|VanEck|Select Sector|Treasury Bond ETF)\b/i.test(n)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export type TrendRegime =
   | 'STRONG_UPTREND'
@@ -248,6 +312,9 @@ export interface MacroMetricPoint {
 export interface MacroContextInfo {
   dxy: MacroMetricPoint | null;
   us10y: MacroMetricPoint | null;
+  vix?: MacroMetricPoint | null;
+  risk_mood?: MacroRiskMood;
+  risk_mood_label?: string;
   regime: string;
   summary: string;
 }

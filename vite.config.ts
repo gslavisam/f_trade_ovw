@@ -20,11 +20,21 @@ function disableHmrWebsocketPlugin(): Plugin {
         wsDisabled &&
         (cleanId.endsWith('/vite/dist/client/client.mjs') || cleanId.endsWith('/@vite/client'))
       ) {
-        return {
-          code: code.replace(
+        const patched = code
+          .replace(
             'transport.connect(createHMRHandler(handleMessage));',
             '/* HMR WebSocket disabled */',
-          ),
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;',
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("invoke was called before connect");',
+            'else return;',
+          );
+        return {
+          code: patched,
           map: null,
         };
       }

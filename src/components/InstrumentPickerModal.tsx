@@ -4,17 +4,19 @@ import {
   ArrowUpRight,
   Check,
   Flame,
+  Layers,
   Plus,
   Search,
   Trash2,
   TrendingUp,
   X,
 } from 'lucide-react';
-import type {
-  AssetType,
-  DiscoveryMode,
-  MarketAsset,
-  SearchAssetResult,
+import {
+  isEtfAsset,
+  type AssetType,
+  type DiscoveryMode,
+  type MarketAsset,
+  type SearchAssetResult,
 } from '../types.ts';
 import {
   getLocalWatchlist,
@@ -51,10 +53,12 @@ const DISCOVERY_MODES: Array<{
   key: DiscoveryMode;
   label: string;
   Icon: typeof Flame;
+  stockOnly?: boolean;
 }> = [
   { key: 'trending', label: 'U trendu', Icon: Flame },
   { key: 'most_traded', label: 'Najviše se trguje', Icon: Activity },
   { key: 'movers', label: 'Najveći skokovi', Icon: TrendingUp },
+  { key: 'etf', label: 'Sektorski ETF-ovi', Icon: Layers, stockOnly: true },
 ];
 
 function formatCompactVolume(val?: number): string {
@@ -91,10 +95,19 @@ export function InstrumentPickerModal({
   useEffect(() => {
     if (isOpen) {
       setActiveType(initialAssetType);
+      if (initialAssetType !== 'stock') {
+        setMode((prev) => (prev === 'etf' ? 'trending' : prev));
+      }
       setQuery('');
       setSearchResults([]);
     }
   }, [isOpen, initialAssetType]);
+
+  useEffect(() => {
+    if (activeType !== 'stock' && mode === 'etf') {
+      setMode('trending');
+    }
+  }, [activeType, mode]);
 
   // Close on Escape
   useEffect(() => {
@@ -373,21 +386,23 @@ export function InstrumentPickerModal({
 
             {!isSearchMode && (
               <div className="flex flex-wrap sm:inline-flex items-center gap-1 bg-[#0d1016] border border-white/[0.08] rounded-lg p-1 w-full sm:w-auto">
-                {DISCOVERY_MODES.map(({ key, label, Icon }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setMode(key)}
-                    className={`flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                      mode === key
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{label}</span>
-                  </button>
-                ))}
+                {DISCOVERY_MODES.filter((m) => !m.stockOnly || activeType === 'stock').map(
+                  ({ key, label, Icon }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setMode(key)}
+                      className={`flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                        mode === key
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  )
+                )}
               </div>
             )}
           </div>
@@ -469,7 +484,11 @@ export function InstrumentPickerModal({
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-white truncate">{item.name}</div>
                         <div className="text-[11px] font-mono text-slate-400 truncate">
-                          {item.ticker} · {item.asset_type.toUpperCase()}
+                          {item.ticker} ·{' '}
+                          {item.instrument_kind === 'etf' ||
+                          isEtfAsset(item.ticker, item.name, item.asset_type)
+                            ? 'ETF'
+                            : item.asset_type.toUpperCase()}
                         </div>
                       </div>
                     </div>
@@ -559,6 +578,9 @@ export function InstrumentPickerModal({
                       <div className="text-sm font-semibold text-white truncate">{item.name}</div>
                       <div className="text-[11px] font-mono text-slate-400 truncate">
                         {item.ticker}
+                        {(item.instrument_kind === 'etf' ||
+                          isEtfAsset(item.ticker, item.name, String(item.asset_type || activeType))) &&
+                          ' · ETF'}
                         {item.volume_24h && item.volume_24h > 0
                           ? ` · Vol ${formatCompactVolume(item.volume_24h)}`
                           : ''}

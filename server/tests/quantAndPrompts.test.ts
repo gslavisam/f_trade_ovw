@@ -21,11 +21,16 @@ import {
 } from '../quant/calculator.ts';
 import { getProviderCandidates } from '../ai/llmRouter.ts';
 import {
+  deriveMacroRiskMood,
   evaluateDataQuality,
   inferUsMarketSession,
   MultiAssetDataProvider,
 } from '../providers/marketDataProvider.ts';
-import { classifyNewsEventType, isQuotePageHeadline } from '../providers/newsAndSentiment.ts';
+import {
+  classifyNewsEventType,
+  isQuotePageHeadline,
+  shouldEmitEarningsAlert,
+} from '../providers/newsAndSentiment.ts';
 import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
 import {
   classifyAnalystMark,
@@ -38,9 +43,10 @@ import {
   normalizeEkavicaText,
   sanitizeNarrativeEnrichment,
 } from '../quant/reportBuilder.ts';
+import { computeScreenerHeaderCards } from '../../shared/screenerStats.ts';
 import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
-import { isStablecoinAsset } from '../types.ts';
+import { isEtfAsset, isStablecoinAsset } from '../types.ts';
 import { SmartCache } from '../cacheManager.ts';
 import {
   clampInt,
@@ -2516,8 +2522,256 @@ describe('Security middleware, input validation, and SmartCache hardening', () =
   });
 });
 
+describe('Sector/Thematic ETFs & Macro VIX Risk Mood', () => {
+  it('detects curated and heuristic ETFs under stock while excluding crypto/index/commodity and single equities', () => {
+    assert.equal(isEtfAsset('XLK', 'Technology Select Sector SPDR Fund', 'stock'), true);
+    assert.equal(isEtfAsset('SMH', 'VanEck Semiconductor ETF', 'stock'), true);
+    assert.equal(isEtfAsset('TLT', 'iShares 20+ Year Treasury Bond ETF', 'stock'), true);
+    assert.equal(isEtfAsset('NVDA', 'NVIDIA Corporation', 'stock'), false);
+    assert.equal(isEtfAsset('XLK', 'Technology Select Sector SPDR Fund', 'crypto'), false);
+  });
 
+  it('never triggers earnings_alert for ETFs and emits dedicated ETF swing guidelines', () => {
+    assert.equal(
+      shouldEmitEarningsAlert({
+        assetType: 'stock',
+        ticker: 'XLK',
+        assetName: 'Technology Select Sector SPDR Fund',
+        title: 'XLK rallies as Microsoft beats Q3 earnings estimates',
+        ageHours: 4,
+      }),
+      false
+    );
+    assert.equal(
+      shouldEmitEarningsAlert({
+        assetType: 'stock',
+        ticker: 'NVDA',
+        assetName: 'NVIDIA Corporation',
+        title: 'NVIDIA reports Q3 earnings beat ahead of guidance call',
+        ageHours: 4,
+      }),
+      true
+    );
 
+    const etfGuide = getAssetClassPromptGuidelines('stock', 'XLE', 'XLE');
+    assert.match(etfGuide, /SEKTORSKE I TEMATSKE ETF-OVE/i);
+    assert.match(etfGuide, /sektorsku rotaciju/i);
+  });
+
+  it('derives RISK_ON, NEUTRAL, and RISK_OFF regimes from VIX, DXY, and US 10Y yield', () => {
+    const riskOn = deriveMacroRiskMood({
+      dxy: { symbol: 'DX-Y.NYB', label: 'DXY', value: 101.2, change_1d_pct: -0.3, change_20d_pct: -1.4, unit: '' },
+      us10y: { symbol: '^TNX', label: 'US 10Y', value: 4.05, change_1d_pct: -0.9, change_20d_pct: -3.2, unit: '%' },
+      vix: { symbol: '^VIX', label: 'VIX', value: 14.2, change_1d_pct: -2.1, change_20d_pct: -8.0, unit: '' },
+    });
+    assert.equal(riskOn.risk_mood, 'RISK_ON');
+    assert.equal(riskOn.risk_mood_label, 'RISK-ON');
+
+    const riskOff = deriveMacroRiskMood({
+      dxy: { symbol: 'DX-Y.NYB', label: 'DXY', value: 106.5, change_1d_pct: 0.4, change_20d_pct: 1.9, unit: '' },
+      us10y: { symbol: '^TNX', label: 'US 10Y', value: 4.78, change_1d_pct: 1.1, change_20d_pct: 4.5, unit: '%' },
+      vix: { symbol: '^VIX', label: 'VIX', value: 26.8, change_1d_pct: 9.4, change_20d_pct: 22.0, unit: '' },
+    });
+    assert.equal(riskOff.risk_mood, 'RISK_OFF');
+    assert.equal(riskOff.risk_mood_label, 'RISK-OFF');
+    assert.match(riskOff.regime, /VIX 26\.80/);
+
+    const neutral = deriveMacroRiskMood({
+      dxy: { symbol: 'DX-Y.NYB', label: 'DXY', value: 103.5, change_1d_pct: 0.05, change_20d_pct: 0.2, unit: '' },
+      us10y: { symbol: '^TNX', label: 'US 10Y', value: 4.25, change_1d_pct: -0.1, change_20d_pct: 0.4, unit: '%' },
+      vix: { symbol: '^VIX', label: 'VIX', value: 17.5, change_1d_pct: 1.2, change_20d_pct: 2.0, unit: '' },
+    });
+    assert.equal(neutral.risk_mood, 'NEUTRAL');
+  });
+});
+
+describe('Screener Header Metric Cards (Option 2)', () => {
+  it('computes 200D regime breadth, clickable top mover, clickable best R:R, and 24h basket breadth for stocks/ETFs', () => {
+    const cards = computeScreenerHeaderCards({
+      assetType: 'stock',
+      screenerLoading: false,
+      scopeLabel: 'ETF-ova',
+      items: [
+        {
+          id: 'XLK',
+          ticker: 'XLK',
+          name: 'Technology Select Sector SPDR Fund',
+          current_price: 230,
+          change_24h: 1.4,
+          isEtf: true,
+          screener: { trend_regime: 'UPTREND', direction: 'LONG', risk_reward: 2.1, in_entry_zone: false },
+        },
+        {
+          id: 'SMH',
+          ticker: 'SMH',
+          name: 'VanEck Semiconductor ETF',
+          current_price: 255,
+          change_24h: -3.2,
+          isEtf: true,
+          screener: { trend_regime: 'STRONG_UPTREND', direction: 'LONG', risk_reward: 3.4, in_entry_zone: true },
+        },
+        {
+          id: 'TLT',
+          ticker: 'TLT',
+          name: 'iShares 20+ Year Treasury Bond ETF',
+          current_price: 92,
+          change_24h: 0.6,
+          isEtf: true,
+          screener: { trend_regime: 'DOWNTREND', direction: 'SHORT', risk_reward: 1.8, in_entry_zone: false },
+        },
+      ],
+    });
+
+    assert.equal(cards.length, 4);
+    assert.equal(cards[0].id, 'regime_200d');
+    assert.equal(cards[0].value, '67%');
+    assert.equal(cards[0].subtitle, '2 od 3 ETF-ova u uptrendu');
+
+    assert.equal(cards[1].id, 'top_mover');
+    assert.equal(cards[1].value, '-3.20%');
+    assert.equal(cards[1].targetAssetId, 'SMH');
+
+    assert.equal(cards[2].id, 'best_rr');
+    assert.equal(cards[2].value, '1:3.4');
+    assert.equal(cards[2].targetAssetId, 'SMH');
+    assert.match(cards[2].subtitle, /SMH · LONG · Entry zona/);
+
+    assert.equal(cards[3].id, 'breadth_24h');
+    assert.equal(cards[3].value, '67%');
+    assert.equal(cards[3].subtitle, '2 u plusu · 1 u minusu');
+  });
+
+  it('excludes stablecoins and includes BTC Dom & Fear & Greed card for crypto', () => {
+    const cards = computeScreenerHeaderCards({
+      assetType: 'crypto',
+      screenerLoading: false,
+      cryptoGlobal: { btcDominance: 57.4, fearGreedValue: 38, fearGreedLabel: 'Fear' },
+      items: [
+        {
+          id: 'bitcoin',
+          ticker: 'BTC',
+          name: 'Bitcoin',
+          current_price: 95000,
+          change_24h: 2.5,
+          screener: { trend_regime: 'UPTREND', direction: 'LONG', risk_reward: 2.6, in_entry_zone: false },
+        },
+        {
+          id: 'tether',
+          ticker: 'USDT',
+          name: 'Tether',
+          current_price: 1.0,
+          change_24h: 0.01,
+          screener: { trend_regime: 'STABLECOIN', direction: 'NEUTRAL', risk_reward: 0, in_entry_zone: false, is_stablecoin: true },
+        },
+      ],
+    });
+
+    assert.equal(cards[0].value, '100%');
+    assert.equal(cards[0].subtitle, '1 od 1 u uptrendu');
+    assert.equal(cards[1].targetAssetId, 'bitcoin');
+    assert.equal(cards[2].value, '1:2.6');
+    assert.equal(cards[3].id, 'crypto_global');
+    assert.equal(cards[3].value, '57.4%');
+    assert.equal(cards[3].subtitle, 'Fear & Greed: 38 · Fear');
+    assert.equal(cards[3].tone, 'negative');
+  });
+
+  it('shows clean scanning state while screener is loading', () => {
+    const cards = computeScreenerHeaderCards({
+      assetType: 'index',
+      screenerLoading: true,
+      items: [
+        {
+          id: '^GSPC',
+          ticker: 'SPX',
+          name: 'S&P 500',
+          current_price: 6000,
+          change_24h: 0.45,
+          screener: null,
+        },
+      ],
+    });
+
+    assert.equal(cards[0].value, 'Skenira...');
+    assert.equal(cards[1].value, '+0.45%');
+    assert.equal(cards[2].value, 'Skenira...');
+    assert.equal(cards[3].value, '100%');
+  });
+});
+
+describe('Expanded Commodity Futures & Serbian/English Aliases', () => {
+  it('resolves agricultural and soft commodity aliases including Serbian diacritics', () => {
+    assert.deepEqual(MultiAssetDataProvider.resolveAsset('soja', 'commodity'), {
+      asset_type: 'commodity',
+      asset_id: 'ZS=F',
+    });
+    assert.deepEqual(MultiAssetDataProvider.resolveAsset('kakao', 'commodity'), {
+      asset_type: 'commodity',
+      asset_id: 'CC=F',
+    });
+    assert.deepEqual(MultiAssetDataProvider.resolveAsset('šećer', 'commodity'), {
+      asset_type: 'commodity',
+      asset_id: 'SB=F',
+    });
+    assert.deepEqual(MultiAssetDataProvider.resolveAsset('pšenica', 'commodity'), {
+      asset_type: 'commodity',
+      asset_id: 'ZW=F',
+    });
+    assert.deepEqual(MultiAssetDataProvider.resolveAsset('bakar', 'commodity'), {
+      asset_type: 'commodity',
+      asset_id: 'HG=F',
+    });
+  });
+});
+
+describe('AI Hardware, Cloud & Software Stock Watchlist Expansion', () => {
+  it('resolves new AI/tech aliases and keeps all individual equities distinct from ETFs', () => {
+    const pairs: Array<[string, string]> = [
+      ['broadcom', 'AVGO'],
+      ['tsmc', 'TSM'],
+      ['micron', 'MU'],
+      ['palantir', 'PLTR'],
+      ['arista', 'ANET'],
+      ['marvell', 'MRVL'],
+      ['servicenow', 'NOW'],
+      ['snowflake', 'SNOW'],
+    ];
+    for (const [alias, expectedTicker] of pairs) {
+      assert.deepEqual(MultiAssetDataProvider.resolveAsset(alias, 'stock'), {
+        asset_type: 'stock',
+        asset_id: expectedTicker,
+      });
+      assert.equal(isEtfAsset(expectedTicker, expectedTicker, 'stock'), false);
+    }
+  });
+});
+
+describe('Global & Sector Index Watchlist Expansion', () => {
+  it('resolves index search aliases and maps ^SOX / ^VXN TradingView symbols', () => {
+    const pairs: Array<[string, string]> = [
+      ['ndx', '^NDX'],
+      ['russell', '^RUT'],
+      ['sox', '^SOX'],
+      ['stoxx', '^STOXX50E'],
+      ['nikkei', '^N225'],
+      ['vxn', '^VXN'],
+    ];
+    for (const [alias, expectedTicker] of pairs) {
+      assert.deepEqual(MultiAssetDataProvider.resolveAsset(alias, 'index'), {
+        asset_type: 'index',
+        asset_id: expectedTicker,
+      });
+    }
+    assert.equal(
+      buildTradingViewUrl('^SOX', 'index', '^SOX'),
+      'https://www.tradingview.com/chart/?symbol=NASDAQ%3ASOX'
+    );
+    assert.equal(
+      buildTradingViewUrl('^VXN', 'index', '^VXN'),
+      'https://www.tradingview.com/chart/?symbol=CBOE%3AVXN'
+    );
+  });
+});
 
 
 

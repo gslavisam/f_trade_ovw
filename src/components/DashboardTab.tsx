@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  BarChart3,
+  ArrowUpRight,
   Bitcoin,
-  Brain,
   Check,
   ExternalLink,
   Flame,
-  Gauge,
-  LineChart,
+  Globe,
   PieChart,
   Plus,
   RefreshCw,
@@ -18,14 +16,21 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import type {
-  AssetType,
-  GlobalMarketResponse,
-  MarketAsset,
-  ScreenerAsset,
-  StatCard,
-  TrackedSnapshot,
+import {
+  isEtfAsset,
+  type AssetType,
+  type GlobalMarketResponse,
+  type MacroContextInfo,
+  type MarketAsset,
+  type ScreenerAsset,
+  type TrackedSnapshot,
 } from '../types.ts';
+import {
+  computeScreenerHeaderCards,
+  type CryptoGlobalSummary,
+  type ScreenerHeaderCard,
+  type ScreenerHeaderTone,
+} from '../../shared/screenerStats.ts';
 import {
   getLocalTracked,
   getLocalWatchlist,
@@ -49,53 +54,30 @@ interface DashboardTabProps {
 
 type ScreenerFilter = 'ALL' | 'ACTIONABLE' | 'IN_ENTRY' | 'UPTREND' | 'DOWNTREND' | 'RR2' | 'EARNINGS';
 type ScreenerSort = 'DEFAULT' | 'BEST_RR' | 'DIST_ASC' | 'CHANGE_DESC' | 'RSI_ASC';
+type EquitySubFilter = 'ALL' | 'EQUITY' | 'ETF';
 
-const COLOR_MAP: Record<string, string> = {
-  BLUE_400: 'text-blue-400',
-  PURPLE_400: 'text-purple-400',
-  ORANGE_400: 'text-orange-400',
-  GREEN_400: 'text-green-400',
-  RED_400: 'text-red-400',
-  AMBER_400: 'text-amber-400',
-  GREY_400: 'text-slate-400',
-  WHITE: 'text-white',
+const TONE_COLOR_MAP: Record<ScreenerHeaderTone, string> = {
+  positive: 'text-emerald-400',
+  negative: 'text-red-400',
+  neutral: 'text-amber-400',
+  info: 'text-blue-400',
 };
 
-function renderStatIcon(iconName: string, colorClass: string) {
-  const cls = `w-4 h-4 ${colorClass}`;
-  switch (iconName) {
-    case 'PIE_CHART':
-      return <PieChart className={cls} />;
-    case 'BAR_CHART':
-      return <BarChart3 className={cls} />;
-    case 'CURRENCY_BITCOIN':
-      return <Bitcoin className={cls} />;
-    case 'LOCAL_FIRE_DEPARTMENT':
-      return <Flame className={cls} />;
-    case 'DONUT_SMALL':
-      return <PieChart className={cls} />;
-    case 'PSYCHOLOGY':
-      return <Brain className={cls} />;
-    case 'SHOW_CHART':
+function renderHeaderCardIcon(cardId: ScreenerHeaderCard['id'], colorClass: string) {
+  const cls = `w-4 h-4 shrink-0 ${colorClass}`;
+  switch (cardId) {
+    case 'regime_200d':
       return <TrendingUp className={cls} />;
-    case 'SPEED':
-      return <Gauge className={cls} />;
+    case 'top_mover':
+      return <Flame className={cls} />;
+    case 'best_rr':
+      return <Target className={cls} />;
+    case 'crypto_global':
+      return <Bitcoin className={cls} />;
+    case 'breadth_24h':
     default:
-      return <LineChart className={cls} />;
+      return <PieChart className={cls} />;
   }
-}
-
-function formatStatValue(value: number, formatName: string): string {
-  const val = Number.isFinite(value) ? value : 0;
-  if (formatName === 'currency_trillion') return `$${(val / 1e12).toFixed(2)}T`;
-  if (formatName === 'currency_billion') return `$${(val / 1e9).toFixed(1)}B`;
-  if (formatName === 'currency') {
-    return `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  }
-  if (formatName === 'percent') return `${val.toFixed(1)}%`;
-  if (formatName === 'percent_signed') return `${val >= 0 ? '+' : ''}${val.toFixed(2)}%`;
-  if (formatName === 'integer') return `${Math.round(val)}`;
-  return String(value);
 }
 
 function formatCompactMoney(val?: number): string {
@@ -125,7 +107,9 @@ export function DashboardTab({
   onTrackedChange,
   onShowToast,
 }: DashboardTabProps) {
-  const [cards, setCards] = useState<StatCard[]>([]);
+  const [cryptoGlobal, setCryptoGlobal] = useState<CryptoGlobalSummary | null>(null);
+  const [macroContext, setMacroContext] = useState<MacroContextInfo | null>(null);
+  const [macroLoading, setMacroLoading] = useState(true);
   const [assets, setAssets] = useState<MarketAsset[]>([]);
   const [screenerMap, setScreenerMap] = useState<Record<string, ScreenerAsset>>({});
   const [screenerUpdatedAt, setScreenerUpdatedAt] = useState<number | null>(null);
@@ -133,6 +117,7 @@ export function DashboardTab({
   const [screenerLoading, setScreenerLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
+  const [equitySubFilter, setEquitySubFilter] = useState<EquitySubFilter>('ALL');
   const [screenerFilter, setScreenerFilter] = useState<ScreenerFilter>('ALL');
   const [screenerSort, setScreenerSort] = useState<ScreenerSort>('DEFAULT');
   const [removingKey, setRemovingKey] = useState<string | null>(null);
@@ -140,6 +125,12 @@ export function DashboardTab({
   const [trackedIds, setTrackedIds] = useState<Set<string>>(() => {
     return new Set(getLocalTracked().map((t) => t.asset_id.toLowerCase()));
   });
+
+  useEffect(() => {
+    if (selectedAssetType !== 'stock') {
+      setEquitySubFilter('ALL');
+    }
+  }, [selectedAssetType]);
 
   useEffect(() => {
     let cancelled = false;
@@ -161,12 +152,37 @@ export function DashboardTab({
     };
   }, [trackerRefreshKey]);
 
+  const loadMacro = useCallback(async (force = false, signalObj?: { cancelled: boolean }) => {
+    try {
+      const res = await fetch(`/api/market/macro${force ? '?force=1' : ''}`);
+      if (signalObj?.cancelled || !res.ok) return;
+      const data = (await res.json()) as MacroContextInfo;
+      if (!signalObj?.cancelled && data) {
+        setMacroContext(data);
+      }
+    } catch {
+      // non-fatal macro strip
+    } finally {
+      if (!signalObj?.cancelled) setMacroLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const signalObj = { cancelled: false };
+    void loadMacro(false, signalObj);
+    return () => {
+      signalObj.cancelled = true;
+    };
+  }, [loadMacro]);
+
+  const fetchLimit = selectedAssetType === 'stock' ? 25 : 10;
+
   const loadScreener = useCallback(
     async (force = false, signalObj?: { cancelled: boolean }) => {
       setScreenerLoading(true);
       try {
         const res = await fetch(
-          `/api/market/screener?limit=10&asset_type=${selectedAssetType}${force ? '&force=1' : ''}`
+          `/api/market/screener?limit=${fetchLimit}&asset_type=${selectedAssetType}${force ? '&force=1' : ''}`
         );
         if (signalObj?.cancelled || !res.ok) return;
         const updatedHdr = Number(res.headers.get('X-Screener-Updated-At') || 0);
@@ -184,7 +200,7 @@ export function DashboardTab({
         if (!signalObj?.cancelled) setScreenerLoading(false);
       }
     },
-    [selectedAssetType]
+    [selectedAssetType, fetchLimit]
   );
 
   useEffect(() => {
@@ -203,15 +219,27 @@ export function DashboardTab({
             body: JSON.stringify({ items: localWatch }),
           }).catch(() => null);
         }
+        if (selectedAssetType !== 'crypto') {
+          setCryptoGlobal(null);
+        }
         const [globalRes, topRes] = await Promise.all([
-          fetch(`/api/market/global?asset_type=${selectedAssetType}`),
-          fetch(`/api/market/top?limit=10&asset_type=${selectedAssetType}`),
+          selectedAssetType === 'crypto'
+            ? fetch('/api/market/global?asset_type=crypto').catch(() => null)
+            : Promise.resolve(null),
+          fetch(`/api/market/top?limit=${fetchLimit}&asset_type=${selectedAssetType}`),
         ]);
         if (signalObj.cancelled) return;
 
-        if (globalRes.ok) {
+        if (globalRes && globalRes.ok) {
           const gData = (await globalRes.json()) as GlobalMarketResponse;
-          setCards((gData.cards || []).slice(0, 4));
+          const gCards = gData.cards || [];
+          const domCard = gCards.find((c) => c.title === 'BTC Dom');
+          const fgCard = gCards.find((c) => c.title === 'Fear & Greed');
+          setCryptoGlobal({
+            btcDominance: domCard ? domCard.value : null,
+            fearGreedValue: fgCard ? fgCard.value : null,
+            fearGreedLabel: fgCard ? fgCard.subtitle : null,
+          });
         }
 
         if (topRes.ok) {
@@ -231,14 +259,14 @@ export function DashboardTab({
           setScreenerLoading(false);
         }
       } finally {
-        if (!signalObj.cancelled) setLoading(false);
+        if (!signalObj?.cancelled) setLoading(false);
       }
     }
     void load();
     return () => {
       signalObj.cancelled = true;
     };
-  }, [selectedAssetType, watchlistRefreshKey, loadScreener]);
+  }, [selectedAssetType, watchlistRefreshKey, fetchLimit, loadScreener]);
 
   async function handleRemoveCustom(
     e: React.MouseEvent,
@@ -331,16 +359,44 @@ export function DashboardTab({
 
   const enrichedAssets = useMemo(
     () =>
-      assets.map((a) => ({
-        base: a,
-        sc: screenerMap[a.id] || null,
-      })),
-    [assets, screenerMap]
+      assets.map((a) => {
+        const sc = screenerMap[a.id] || null;
+        const isEtf =
+          selectedAssetType === 'stock' &&
+          (a.instrument_kind === 'etf' ||
+            sc?.instrument_kind === 'etf' ||
+            isEtfAsset(a.ticker, a.name, String(a.asset_type || selectedAssetType)));
+        return {
+          base: a,
+          sc,
+          isEtf,
+        };
+      }),
+    [assets, screenerMap, selectedAssetType]
   );
+
+  const equityCounts = useMemo(() => {
+    let equities = 0;
+    let etfs = 0;
+    for (const item of enrichedAssets) {
+      if (item.isEtf) etfs += 1;
+      else equities += 1;
+    }
+    return { all: enrichedAssets.length, equities, etfs };
+  }, [enrichedAssets]);
+
+  const classScopedAssets = useMemo(() => {
+    if (selectedAssetType !== 'stock' || equitySubFilter === 'ALL') {
+      return enrichedAssets;
+    }
+    return enrichedAssets.filter((item) =>
+      equitySubFilter === 'ETF' ? item.isEtf : !item.isEtf
+    );
+  }, [enrichedAssets, selectedAssetType, equitySubFilter]);
 
   const filteredAndSorted = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
-    const filtered = enrichedAssets.filter(({ base, sc }) => {
+    const filtered = classScopedAssets.filter(({ base, sc }) => {
       if (q && !base.name.toLowerCase().includes(q) && !base.ticker.toLowerCase().includes(q)) {
         return false;
       }
@@ -391,26 +447,69 @@ export function DashboardTab({
       }
       return 0;
     });
-  }, [enrichedAssets, filterQuery, screenerFilter, screenerSort]);
+  }, [classScopedAssets, filterQuery, screenerFilter, screenerSort]);
 
   const triageCounts = useMemo(() => {
-    const vals = Object.values(screenerMap);
     let inEntry = 0;
     let rr2 = 0;
     let actionable = 0;
     let earnings = 0;
-    for (const s of vals) {
-      const stable = Boolean(s.is_stablecoin || s.trend_regime === 'STABLECOIN');
-      if (!stable && s.in_entry_zone) inEntry += 1;
-      if (!stable && s.risk_reward >= 2.0) rr2 += 1;
-      const action = s.trade_action || s.recommendation;
+    for (const { sc } of classScopedAssets) {
+      if (!sc) continue;
+      const stable = Boolean(sc.is_stablecoin || sc.trend_regime === 'STABLECOIN');
+      if (!stable && sc.in_entry_zone) inEntry += 1;
+      if (!stable && sc.risk_reward >= 2.0) rr2 += 1;
+      const action = sc.trade_action || sc.recommendation;
       if (action === 'BUY' || action === 'SELL') actionable += 1;
-      if (s.earnings_alert) earnings += 1;
+      if (sc.earnings_alert) earnings += 1;
     }
     return { inEntry, rr2, actionable, earnings };
-  }, [screenerMap]);
+  }, [classScopedAssets]);
 
   const rr2Count = triageCounts.rr2;
+
+  const assetById = useMemo(() => {
+    const map = new Map<string, MarketAsset>();
+    for (const a of assets) {
+      map.set(a.id, a);
+    }
+    return map;
+  }, [assets]);
+
+  const headerCards = useMemo(() => {
+    const scopeLabel =
+      selectedAssetType === 'stock'
+        ? equitySubFilter === 'ETF'
+          ? 'ETF-ova'
+          : equitySubFilter === 'EQUITY'
+            ? 'akcija'
+            : undefined
+        : undefined;
+
+    return computeScreenerHeaderCards({
+      assetType: selectedAssetType,
+      items: classScopedAssets.map(({ base, sc, isEtf }) => ({
+        id: base.id,
+        ticker: base.ticker,
+        name: base.name,
+        current_price: base.current_price,
+        change_24h: base.change_24h,
+        isEtf,
+        screener: sc
+          ? {
+              trend_regime: sc.trend_regime,
+              direction: sc.direction,
+              risk_reward: sc.risk_reward,
+              in_entry_zone: sc.in_entry_zone,
+              is_stablecoin: sc.is_stablecoin,
+            }
+          : null,
+      })),
+      screenerLoading,
+      scopeLabel,
+      cryptoGlobal,
+    });
+  }, [selectedAssetType, equitySubFilter, classScopedAssets, screenerLoading, cryptoGlobal]);
 
   return (
     <div className="space-y-5 pb-6">
@@ -450,7 +549,7 @@ export function DashboardTab({
         </div>
       </div>
 
-      {/* 4-Column Metric Strip */}
+      {/* 4-Column Screener Metric Strip */}
       {loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {Array.from({ length: 4 }).map((_, i) => (
@@ -459,24 +558,174 @@ export function DashboardTab({
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {cards.map((c, idx) => {
-            const colorClass = COLOR_MAP[c.color] || 'text-white';
+          {headerCards.map((c) => {
+            const colorClass = TONE_COLOR_MAP[c.tone] || 'text-white';
+            const targetAsset = c.targetAssetId ? assetById.get(c.targetAssetId) : undefined;
+            if (targetAsset) {
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => onSelectAsset(targetAsset)}
+                  title={`Otvori detalje za ${targetAsset.ticker}`}
+                  className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08] hover:border-white/[0.18] hover:bg-[#171c28] text-left space-y-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-400"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {renderHeaderCardIcon(c.id, colorClass)}
+                      <span className="text-[11px] font-medium text-slate-400 truncate">
+                        {c.title}
+                      </span>
+                    </div>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  </div>
+                  <div className="text-lg font-bold text-white font-mono tabular-nums">
+                    {c.value}
+                  </div>
+                  <div className={`text-[11px] ${colorClass} truncate`}>{c.subtitle}</div>
+                </button>
+              );
+            }
             return (
               <div
-                key={`${c.title}-${idx}`}
+                key={c.id}
                 className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08] space-y-1"
               >
                 <div className="flex items-center gap-1.5">
-                  {renderStatIcon(c.icon, colorClass)}
+                  {renderHeaderCardIcon(c.id, colorClass)}
                   <span className="text-[11px] font-medium text-slate-400 truncate">{c.title}</span>
                 </div>
                 <div className="text-lg font-bold text-white font-mono tabular-nums">
-                  {formatStatValue(c.value, c.format)}
+                  {c.value}
                 </div>
                 <div className={`text-[11px] ${colorClass} truncate`}>{c.subtitle}</div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Compact Makro Traka (US10Y, DXY, VIX & Risk Mood) */}
+      {(macroLoading || macroContext) && (
+        <div className="rounded-xl bg-[#131720] border border-white/[0.08] px-3.5 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
+              <Globe className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span>Makro traka · Obveznice, Dolar &amp; Volatilnost</span>
+            </div>
+            {macroContext && (
+              <span className="text-slate-400 truncate max-w-full sm:max-w-[65%]" title={macroContext.regime}>
+                {macroContext.regime}
+              </span>
+            )}
+          </div>
+
+          {macroLoading && !macroContext ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div key={idx} className="h-11 rounded-lg bg-[#0d1016] border border-white/[0.05]" />
+              ))}
+            </div>
+          ) : (
+            macroContext && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 tabular-nums">
+                <div className="px-2.5 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium text-slate-400 truncate">US 10Y Prinos</div>
+                    <div className="text-xs font-mono font-bold text-white">
+                      {macroContext.us10y ? `${macroContext.us10y.value.toFixed(2)}%` : '—'}
+                    </div>
+                  </div>
+                  {macroContext.us10y && (
+                    <div className="text-right font-mono text-[10px] shrink-0">
+                      <div className={macroContext.us10y.change_1d_pct >= 0 ? 'text-amber-400' : 'text-emerald-400'}>
+                        1D {macroContext.us10y.change_1d_pct >= 0 ? '+' : ''}
+                        {macroContext.us10y.change_1d_pct.toFixed(2)}%
+                      </div>
+                      <div className="text-slate-500">
+                        20D {macroContext.us10y.change_20d_pct >= 0 ? '+' : ''}
+                        {macroContext.us10y.change_20d_pct.toFixed(1)}%
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-2.5 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium text-slate-400 truncate">US Dollar (DXY)</div>
+                    <div className="text-xs font-mono font-bold text-white">
+                      {macroContext.dxy ? macroContext.dxy.value.toFixed(2) : '—'}
+                    </div>
+                  </div>
+                  {macroContext.dxy && (
+                    <div className="text-right font-mono text-[10px] shrink-0">
+                      <div className={macroContext.dxy.change_1d_pct >= 0 ? 'text-amber-400' : 'text-emerald-400'}>
+                        1D {macroContext.dxy.change_1d_pct >= 0 ? '+' : ''}
+                        {macroContext.dxy.change_1d_pct.toFixed(2)}%
+                      </div>
+                      <div className="text-slate-500">
+                        20D {macroContext.dxy.change_20d_pct >= 0 ? '+' : ''}
+                        {macroContext.dxy.change_20d_pct.toFixed(1)}%
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-2.5 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium text-slate-400 truncate">VIX Strah</div>
+                    <div
+                      className={`text-xs font-mono font-bold ${
+                        macroContext.vix && macroContext.vix.value >= 25
+                          ? 'text-red-400'
+                          : macroContext.vix && macroContext.vix.value >= 20
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                      }`}
+                    >
+                      {macroContext.vix ? macroContext.vix.value.toFixed(2) : '—'}
+                    </div>
+                  </div>
+                  {macroContext.vix && (
+                    <div className="text-right font-mono text-[10px] shrink-0">
+                      <div className={macroContext.vix.change_1d_pct >= 0 ? 'text-red-400' : 'text-emerald-400'}>
+                        1D {macroContext.vix.change_1d_pct >= 0 ? '+' : ''}
+                        {macroContext.vix.change_1d_pct.toFixed(2)}%
+                      </div>
+                      <div className="text-slate-500">
+                        20D {macroContext.vix.change_20d_pct >= 0 ? '+' : ''}
+                        {macroContext.vix.change_20d_pct.toFixed(1)}%
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-2.5 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium text-slate-400 truncate">Makro Risk Mood</div>
+                    <div
+                      className={`text-xs font-mono font-bold ${
+                        macroContext.risk_mood === 'RISK_ON'
+                          ? 'text-emerald-400'
+                          : macroContext.risk_mood === 'RISK_OFF'
+                            ? 'text-red-400'
+                            : 'text-amber-300'
+                      }`}
+                    >
+                      {macroContext.risk_mood_label || 'NEUTRAL'}
+                    </div>
+                  </div>
+                  <div className="text-right text-[10px] text-slate-400 leading-tight shrink-0">
+                    {macroContext.risk_mood === 'RISK_ON'
+                      ? 'Podrška riziku'
+                      : macroContext.risk_mood === 'RISK_OFF'
+                        ? 'Defanzivan režim'
+                        : 'Uravnotežen'}
+                  </div>
+                </div>
+              </div>
+            )
+          )}
         </div>
       )}
 
@@ -545,7 +794,7 @@ export function DashboardTab({
                 </span>
               ) : (
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                  {filteredAndSorted.length}/{assets.length} · R:R≥1:2.0 ({rr2Count})
+                  {filteredAndSorted.length}/{classScopedAssets.length} · R:R≥1:2.0 ({rr2Count})
                   {screenerUpdatedAt
                     ? (() => {
                         const mins = Math.max(0, Math.round((Date.now() - screenerUpdatedAt) / 60_000));
@@ -568,7 +817,10 @@ export function DashboardTab({
               </div>
               <button
                 type="button"
-                onClick={() => void loadScreener(true)}
+                onClick={() => {
+                  void loadScreener(true);
+                  void loadMacro(true);
+                }}
                 disabled={screenerLoading}
                 title="Osveži kvantitativni skener"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#0d1016] text-slate-300 border border-white/[0.08] hover:text-white hover:border-white/[0.18] transition-colors disabled:opacity-50"
@@ -589,29 +841,56 @@ export function DashboardTab({
 
           {/* Screener Filter & Sort Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <div className="inline-flex flex-wrap items-center bg-[#0d1016] border border-white/[0.08] rounded-lg p-0.5 gap-0.5">
-              {(
-                [
-                  { key: 'ALL', label: 'Svi' },
-                  { key: 'ACTIONABLE', label: 'BUY / SELL' },
-                  { key: 'UPTREND', label: 'UPTREND' },
-                  { key: 'DOWNTREND', label: 'DOWNTREND' },
-                  { key: 'RR2', label: 'R:R ≥ 1:2.0' },
-                ] as const
-              ).map(({ key, label }) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setScreenerFilter(key)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                    screenerFilter === key
-                      ? 'bg-blue-500/20 text-blue-300'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedAssetType === 'stock' && (
+                <div className="inline-flex items-center bg-[#0d1016] border border-white/[0.08] rounded-lg p-0.5 gap-0.5">
+                  {(
+                    [
+                      { key: 'ALL', label: `Sve (${equityCounts.all})` },
+                      { key: 'EQUITY', label: `Akcije (${equityCounts.equities})` },
+                      { key: 'ETF', label: `ETF-ovi (${equityCounts.etfs})` },
+                    ] as const
+                  ).map(({ key, label }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setEquitySubFilter(key)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                        equitySubFilter === key
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="inline-flex flex-wrap items-center bg-[#0d1016] border border-white/[0.08] rounded-lg p-0.5 gap-0.5">
+                {(
+                  [
+                    { key: 'ALL', label: 'Svi' },
+                    { key: 'ACTIONABLE', label: 'BUY / SELL' },
+                    { key: 'UPTREND', label: 'UPTREND' },
+                    { key: 'DOWNTREND', label: 'DOWNTREND' },
+                    { key: 'RR2', label: 'R:R ≥ 1:2.0' },
+                  ] as const
+                ).map(({ key, label }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setScreenerFilter(key)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      screenerFilter === key
+                        ? 'bg-blue-500/20 text-blue-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5 text-xs">
@@ -655,7 +934,7 @@ export function DashboardTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
-              {filteredAndSorted.map(({ base: a, sc }) => {
+              {filteredAndSorted.map(({ base: a, sc, isEtf }) => {
                 const price = a.current_price || 0;
                 const change = a.change_24h || 0;
                 const isPositive = change >= 0;
@@ -720,7 +999,7 @@ export function DashboardTab({
                           </div>
                           <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5">
                             <span>
-                              {a.ticker || 'UNK'} · {(a.asset_type || selectedAssetType).toUpperCase()}
+                              {a.ticker || 'UNK'} · {isEtf ? 'ETF' : (a.asset_type || selectedAssetType).toUpperCase()}
                             </span>
                             {sc && (
                               <span className="sm:hidden text-slate-300">
@@ -889,7 +1168,8 @@ export function DashboardTab({
                     </td>
 
                     <td className="py-2.5 px-3 text-right text-sm font-semibold text-white font-mono tabular-nums">
-                      ${price.toLocaleString('en-US', {
+                      {String(a.asset_type || selectedAssetType).toLowerCase() === 'index' ? '' : '$'}
+                      {price.toLocaleString('en-US', {
                         minimumFractionDigits: price > 0 && price < 1 ? 4 : 2,
                         maximumFractionDigits: price > 0 && price < 1 ? 4 : 2,
                       })}

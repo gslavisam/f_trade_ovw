@@ -41,6 +41,7 @@ import {
 } from '../store.ts';
 import {
   formatCompactUsd,
+  isEtfAsset,
   isStablecoinAsset,
   type MacroContextInfo,
   type MarketAssetItem,
@@ -219,6 +220,7 @@ export const AIServiceProvider = {
       resolved.asset_type === 'commodity' ||
       resolved.asset_type === 'stock';
     const isStock = resolved.asset_type === 'stock';
+    const isEtf = isStock && isEtfAsset(ticker || resolved.asset_id, assetName, resolved.asset_type);
 
     const [histBundle, news, l2Zones, futures, polymarket, premiumNews, macroContext, secFund] = await Promise.all([
       MultiAssetDataProvider.getHistoryWithMeta(resolved.asset_id, resolved.asset_type, 750, force),
@@ -228,7 +230,7 @@ export const AIServiceProvider = {
       PolymarketProvider.getStructuredOdds(assetName || ticker, resolved.asset_type, ticker),
       resolved.asset_type === 'crypto' ? PremiumNewsProvider.getPremiumNews(assetName || ticker) : Promise.resolve([]),
       needsMacro ? MultiAssetDataProvider.getMacroContext(force) : Promise.resolve(null),
-      isStock ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, 0, force).catch(() => null) : Promise.resolve(null),
+      isStock && !isEtf ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, 0, force).catch(() => null) : Promise.resolve(null),
     ]);
 
     const hist260 = histBundle.history;
@@ -388,6 +390,7 @@ export const AIServiceProvider = {
       resolved.asset_type === 'commodity' ||
       resolved.asset_type === 'stock';
     const isStock = resolved.asset_type === 'stock';
+    const isEtf = isStock && isEtfAsset(ticker || resolved.asset_id, assetName, resolved.asset_type);
 
     const [histBundle, l2Zones, futures, newsSentimentData, polymarketOdds, premiumNews, macroContext, secFund] = await Promise.all([
       !force && historyData.length >= 210
@@ -399,7 +402,7 @@ export const AIServiceProvider = {
       PolymarketProvider.getMarketOdds(assetName, resolved.asset_type, ticker),
       resolved.asset_type === 'crypto' ? PremiumNewsProvider.getPremiumNews(assetName) : Promise.resolve([]),
       needsMacro ? MultiAssetDataProvider.getMacroContext(force) : Promise.resolve(null),
-      isStock ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, cena, force).catch(() => null) : Promise.resolve(null),
+      isStock && !isEtf ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, cena, force).catch(() => null) : Promise.resolve(null),
     ]);
 
     const hist260 = histBundle.history.length >= historyData.length ? histBundle.history : historyData;
@@ -626,7 +629,7 @@ export const AIServiceProvider = {
             ? `SEC EDGAR (${telemetry.sec_fundamentals.latest_form || 'filing'}): Prihod ${telemetry.sec_fundamentals.revenue ? formatCompactUsd(telemetry.sec_fundamentals.revenue) : 'N/A'}, FCF ${telemetry.sec_fundamentals.free_cash_flow ? formatCompactUsd(telemetry.sec_fundamentals.free_cash_flow) : 'N/A'}`
             : '',
           telemetry.macro_context
-            ? `Makro kontekst (DXY & 10Y prinos): ${telemetry.macro_context.summary}`
+            ? `Makro kontekst (DXY, 10Y prinos & VIX): ${telemetry.macro_context.summary}`
             : '',
           telemetry.futures
             ? `Binance Futures: Funding ${telemetry.futures.funding_rate_pct}%, OI ${formatCompactUsd(telemetry.futures.open_interest_usd)} (${telemetry.futures.bias})`
@@ -848,9 +851,14 @@ export const AIServiceProvider = {
         });
 
         const metrics = deriveScreenerMetrics(effectivePrice, fullIndicators, quant);
+        const instrumentKind =
+          normType === 'stock'
+            ? asset.instrument_kind || (isEtfAsset(asset.ticker, asset.name, normType) ? 'etf' : 'equity')
+            : undefined;
 
         return {
           ...asset,
+          instrument_kind: instrumentKind,
           current_price: effectivePrice,
           trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
           adx14: regime.adx14,
@@ -858,7 +866,7 @@ export const AIServiceProvider = {
           ...metrics,
           rvol: regime.rvol,
           obv_trend: regime.obv_trend,
-          earnings_alert: Boolean(cachedNews?.earnings_alert),
+          earnings_alert: instrumentKind === 'etf' ? false : Boolean(cachedNews?.earnings_alert),
         };
       })
     );
@@ -1041,6 +1049,7 @@ export const FinancialAgentService = {
       resolved.asset_type === 'commodity' ||
       resolved.asset_type === 'stock';
     const isStock = resolved.asset_type === 'stock';
+    const isEtf = isStock && isEtfAsset(ticker || resolved.asset_id, instrumentName, resolved.asset_type);
 
     const [newsResult, polyResult, l2Zones, futures, relativeStrength, macroContext, secFund, tvConsensus] = await Promise.all([
       getNewsAndSentiment(instrumentName, normalized, ticker || resolved.asset_id, force).catch(() => ({
@@ -1055,7 +1064,7 @@ export const FinancialAgentService = {
       resolved.asset_type === 'crypto' ? getBinanceFuturesMetrics(ticker, force) : Promise.resolve(null),
       MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, marketData.history || []),
       needsMacro ? MultiAssetDataProvider.getMacroContext(force) : Promise.resolve(null),
-      isStock ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, price, force).catch(() => null) : Promise.resolve(null),
+      isStock && !isEtf ? SecEdgarProvider.getFundamentals(ticker || resolved.asset_id, price, force).catch(() => null) : Promise.resolve(null),
       TradingViewProvider.getConsensus(
         resolved.asset_id,
         resolved.asset_type,

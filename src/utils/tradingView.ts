@@ -20,8 +20,12 @@ export function buildTradingViewUrl(
       symbol = 'DJ:DJI';
     } else if (t === 'RUT' || t === '^RUT' || id === '^rut' || id === 'russell-2000') {
       symbol = 'TVC:RUT';
+    } else if (t === 'SOX' || t === '^SOX' || id === '^sox') {
+      symbol = 'NASDAQ:SOX';
     } else if (t === 'VIX' || t === '^VIX' || id === '^vix') {
       symbol = 'CBOE:VIX';
+    } else if (t === 'VXN' || t === '^VXN' || id === '^vxn') {
+      symbol = 'CBOE:VXN';
     } else if (t === 'GDAXI' || t === '^GDAXI' || t === 'DAX' || id === '^gdaxi') {
       symbol = 'XETR:DAX';
     } else if (t === 'FTSE' || t === '^FTSE' || t === 'UKX' || id === '^ftse') {
@@ -58,8 +62,14 @@ export function buildTradingViewUrl(
       symbol = 'CBOT:ZW1!';
     } else if (t === 'ZC=F') {
       symbol = 'CBOT:ZC1!';
+    } else if (t === 'ZS=F') {
+      symbol = 'CBOT:ZS1!';
     } else if (t === 'KC=F') {
       symbol = 'ICEUS:KC1!';
+    } else if (t === 'CC=F') {
+      symbol = 'ICEUS:CC1!';
+    } else if (t === 'SB=F') {
+      symbol = 'ICEUS:SB1!';
     } else {
       symbol = t.replace(/=F$/, '');
     }
@@ -112,8 +122,12 @@ export function buildExternalResearchLinks(
       googleUrl = 'https://www.google.com/finance/quote/.DJI:INDEXDJX';
     } else if (t === 'RUT' || t === '^RUT' || id === '^rut' || id === 'russell-2000') {
       googleUrl = 'https://www.google.com/finance/quote/RUT:INDEXRUSSELL';
+    } else if (t === 'SOX' || t === '^SOX' || id === '^sox') {
+      googleUrl = 'https://www.google.com/finance/quote/SOX:INDEXNASDAQ';
     } else if (t === 'VIX' || t === '^VIX' || id === '^vix') {
       googleUrl = 'https://www.google.com/finance/quote/VIX:INDEXCBOE';
+    } else if (t === 'VXN' || t === '^VXN' || id === '^vxn') {
+      googleUrl = 'https://www.google.com/finance/quote/VXN:INDEXCBOE';
     } else if (t === 'GDAXI' || t === '^GDAXI' || id === '^gdaxi') {
       googleUrl = 'https://www.google.com/finance/quote/DAX:INDEXDB';
     } else if (t === 'FTSE' || t === '^FTSE' || id === '^ftse') {

@@ -2,10 +2,13 @@ import { marketCache } from '../cacheManager.ts';
 import { sliceTrailingOneYear } from '../quant/calculator.ts';
 import { DailyHistoryService, type PriceHistoryPoint } from '../store.ts';
 import {
+  CURATED_ETF_CATALOG,
   formatChartDate,
+  isEtfAsset,
   type DataQualityInfo,
   type MacroContextInfo,
   type MacroMetricPoint,
+  type MacroRiskMood,
   type MarketAssetItem,
   type RelativeStrengthInfo,
 } from '../types.ts';
@@ -418,14 +421,25 @@ const KNOWN_META: Record<string, { name: string; approxMarketCap?: number }> = {
   META: { name: 'Meta Platforms, Inc.', approxMarketCap: 1.5e12 },
   TSLA: { name: 'Tesla, Inc.', approxMarketCap: 1.1e12 },
   AVGO: { name: 'Broadcom Inc.', approxMarketCap: 8.5e11 },
+  TSM: { name: 'Taiwan Semiconductor Manufacturing Company Limited', approxMarketCap: 9.8e11 },
   AMD: { name: 'Advanced Micro Devices, Inc.', approxMarketCap: 2.5e11 },
+  MU: { name: 'Micron Technology, Inc.', approxMarketCap: 1.2e11 },
+  MRVL: { name: 'Marvell Technology, Inc.', approxMarketCap: 8.5e10 },
+  PLTR: { name: 'Palantir Technologies Inc.', approxMarketCap: 2.0e11 },
+  ANET: { name: 'Arista Networks, Inc.', approxMarketCap: 1.3e11 },
+  NOW: { name: 'ServiceNow, Inc.', approxMarketCap: 2.0e11 },
+  SNOW: { name: 'Snowflake Inc.', approxMarketCap: 6.0e10 },
   JPM: { name: 'JPMorgan Chase & Co.', approxMarketCap: 6.8e11 },
   NFLX: { name: 'Netflix, Inc.', approxMarketCap: 3.8e11 },
+  ...Object.fromEntries(CURATED_ETF_CATALOG.map((etf) => [etf.ticker, { name: etf.name }])),
   '^GSPC': { name: 'S&P 500', approxMarketCap: 49e12 },
   '^IXIC': { name: 'NASDAQ Composite', approxMarketCap: 28e12 },
+  '^NDX': { name: 'NASDAQ-100', approxMarketCap: 26e12 },
   '^DJI': { name: 'Dow Jones Industrial Average', approxMarketCap: 16e12 },
   '^RUT': { name: 'Russell 2000', approxMarketCap: 3.1e12 },
+  '^SOX': { name: 'PHLX Semiconductor Index', approxMarketCap: 7.5e12 },
   '^VIX': { name: 'CBOE Volatility Index (VIX)' },
+  '^VXN': { name: 'CBOE Nasdaq-100 Volatility Index (VXN)' },
   '^GDAXI': { name: 'DAX PERFORMANCE-INDEX', approxMarketCap: 2.2e12 },
   '^FTSE': { name: 'FTSE 100', approxMarketCap: 2.8e12 },
   '^FCHI': { name: 'CAC 40 (Paris)', approxMarketCap: 2.6e12 },
@@ -442,7 +456,10 @@ const KNOWN_META: Record<string, { name: string; approxMarketCap?: number }> = {
   'HG=F': { name: 'Copper Futures' },
   'ZW=F': { name: 'Wheat Futures' },
   'ZC=F': { name: 'Corn Futures' },
+  'ZS=F': { name: 'Soybean Futures' },
   'KC=F': { name: 'Coffee Futures' },
+  'CC=F': { name: 'Cocoa Futures' },
+  'SB=F': { name: 'Sugar #11 Futures' },
 };
 
 const STOCK_ICONS: Record<string, string> = {
@@ -464,31 +481,182 @@ const INSTRUMENT_ALIASES: Record<string, [string, string]> = {
   gold: ['commodity', 'GC=F'],
   zlato: ['commodity', 'GC=F'],
   silver: ['commodity', 'SI=F'],
+  srebro: ['commodity', 'SI=F'],
+  platinum: ['commodity', 'PL=F'],
+  platina: ['commodity', 'PL=F'],
+  palladium: ['commodity', 'PA=F'],
+  paladijum: ['commodity', 'PA=F'],
   oil: ['commodity', 'CL=F'],
   nafta: ['commodity', 'CL=F'],
+  wti: ['commodity', 'CL=F'],
+  brent: ['commodity', 'BZ=F'],
+  gas: ['commodity', 'NG=F'],
+  natgas: ['commodity', 'NG=F'],
+  'prirodni gas': ['commodity', 'NG=F'],
+  copper: ['commodity', 'HG=F'],
+  bakar: ['commodity', 'HG=F'],
+  wheat: ['commodity', 'ZW=F'],
+  psenica: ['commodity', 'ZW=F'],
+  corn: ['commodity', 'ZC=F'],
+  kukuruz: ['commodity', 'ZC=F'],
+  soybean: ['commodity', 'ZS=F'],
+  soybeans: ['commodity', 'ZS=F'],
+  soja: ['commodity', 'ZS=F'],
+  coffee: ['commodity', 'KC=F'],
+  kafa: ['commodity', 'KC=F'],
+  cocoa: ['commodity', 'CC=F'],
+  kakao: ['commodity', 'CC=F'],
+  sugar: ['commodity', 'SB=F'],
+  secer: ['commodity', 'SB=F'],
   sp500: ['index', '^GSPC'],
   's&p500': ['index', '^GSPC'],
   nasdaq: ['index', '^IXIC'],
+  ndx: ['index', '^NDX'],
+  nasdaq100: ['index', '^NDX'],
+  'nasdaq-100': ['index', '^NDX'],
   dow: ['index', '^DJI'],
+  rut: ['index', '^RUT'],
+  russell: ['index', '^RUT'],
+  russell2000: ['index', '^RUT'],
+  sox: ['index', '^SOX'],
+  semiconductor: ['index', '^SOX'],
+  dax: ['index', '^GDAXI'],
+  gdaxi: ['index', '^GDAXI'],
+  stoxx: ['index', '^STOXX50E'],
+  eurostoxx: ['index', '^STOXX50E'],
+  ftse: ['index', '^FTSE'],
+  nikkei: ['index', '^N225'],
+  n225: ['index', '^N225'],
+  vix: ['index', '^VIX'],
+  vxn: ['index', '^VXN'],
   nvda: ['stock', 'NVDA'],
   nvidia: ['stock', 'NVDA'],
   msft: ['stock', 'MSFT'],
   aapl: ['stock', 'AAPL'],
   tsla: ['stock', 'TSLA'],
   amzn: ['stock', 'AMZN'],
+  avgo: ['stock', 'AVGO'],
+  broadcom: ['stock', 'AVGO'],
+  tsm: ['stock', 'TSM'],
+  tsmc: ['stock', 'TSM'],
+  amd: ['stock', 'AMD'],
+  mu: ['stock', 'MU'],
+  micron: ['stock', 'MU'],
+  mrvl: ['stock', 'MRVL'],
+  marvell: ['stock', 'MRVL'],
+  pltr: ['stock', 'PLTR'],
+  palantir: ['stock', 'PLTR'],
+  anet: ['stock', 'ANET'],
+  arista: ['stock', 'ANET'],
+  now: ['stock', 'NOW'],
+  servicenow: ['stock', 'NOW'],
+  snow: ['stock', 'SNOW'],
+  snowflake: ['stock', 'SNOW'],
+  xlk: ['stock', 'XLK'],
+  xle: ['stock', 'XLE'],
+  xlf: ['stock', 'XLF'],
+  xlv: ['stock', 'XLV'],
+  xli: ['stock', 'XLI'],
+  smh: ['stock', 'SMH'],
+  spy: ['stock', 'SPY'],
+  qqq: ['stock', 'QQQ'],
+  iwm: ['stock', 'IWM'],
+  tlt: ['stock', 'TLT'],
+  gld: ['stock', 'GLD'],
+  slv: ['stock', 'SLV'],
 };
 
 const DEFAULT_WATCHLIST: Record<string, string[]> = {
   crypto: ['bitcoin', 'ethereum', 'solana', 'ripple', 'cardano', 'dogecoin'],
-  stock: ['NVDA', 'MSFT', 'AAPL', 'AMZN', 'GOOG', 'META'],
-  index: ['^GSPC', '^IXIC', '^DJI', '^GDAXI', '^FTSE'],
-  commodity: ['GC=F', 'SI=F', 'CL=F', 'NG=F', 'HG=F'],
+  stock: [
+    'NVDA',
+    'AVGO',
+    'TSM',
+    'AMD',
+    'MU',
+    'MSFT',
+    'AAPL',
+    'AMZN',
+    'GOOG',
+    'META',
+    'PLTR',
+    'ANET',
+    'XLK',
+    'XLE',
+    'XLF',
+    'SMH',
+    'SPY',
+    'QQQ',
+    'TLT',
+    'GLD',
+    'SLV',
+  ],
+  index: ['^GSPC', '^IXIC', '^NDX', '^DJI', '^RUT', '^SOX', '^GDAXI', '^STOXX50E', '^FTSE', '^N225'],
+  commodity: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'ZW=F', 'ZC=F', 'ZS=F', 'KC=F'],
 };
 
 const DISCOVERY_CATALOG: Record<'index' | 'commodity', string[]> = {
-  index: ['^GSPC', '^IXIC', '^DJI', '^RUT', '^VIX', '^GDAXI', '^FTSE', '^FCHI', '^STOXX50E', '^N225', '^HSI'],
-  commodity: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'PL=F', 'PA=F', 'ZW=F', 'ZC=F', 'KC=F'],
+  index: ['^GSPC', '^IXIC', '^NDX', '^DJI', '^RUT', '^SOX', '^VIX', '^VXN', '^GDAXI', '^FTSE', '^FCHI', '^STOXX50E', '^N225', '^HSI'],
+  commodity: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'PL=F', 'PA=F', 'ZW=F', 'ZC=F', 'ZS=F', 'KC=F', 'CC=F', 'SB=F'],
 };
+
+export function deriveMacroRiskMood(params: {
+  dxy: MacroMetricPoint | null;
+  us10y: MacroMetricPoint | null;
+  vix: MacroMetricPoint | null;
+}): { risk_mood: MacroRiskMood; risk_mood_label: string; regime: string } {
+  const { dxy, us10y, vix } = params;
+  const dxyTrend =
+    dxy && dxy.change_20d_pct >= 0.75
+      ? 'jača'
+      : dxy && dxy.change_20d_pct <= -0.75
+        ? 'slabi'
+        : 'stabilan';
+  const yieldTrend =
+    us10y && us10y.change_20d_pct >= 2.0
+      ? 'rastu'
+      : us10y && us10y.change_20d_pct <= -2.0
+        ? 'padaju'
+        : 'stabilni';
+
+  let score = 0;
+  if (vix) {
+    if (vix.value >= 25) score -= 2;
+    else if (vix.value >= 20) score -= 1;
+    else if (vix.value <= 15.5) score += 1;
+
+    if (vix.change_1d_pct >= 8) score -= 1;
+    else if (vix.change_1d_pct <= -6) score += 1;
+  }
+  if (dxyTrend === 'jača') score -= 1;
+  else if (dxyTrend === 'slabi') score += 1;
+  if (yieldTrend === 'rastu') score -= 1;
+  else if (yieldTrend === 'padaju') score += 1;
+
+  const risk_mood: MacroRiskMood =
+    score >= 1 ? 'RISK_ON' : score <= -2 ? 'RISK_OFF' : 'NEUTRAL';
+  const risk_mood_label =
+    risk_mood === 'RISK_ON' ? 'RISK-ON' : risk_mood === 'RISK_OFF' ? 'RISK-OFF' : 'NEUTRAL';
+
+  let regime = 'Neutralan makro kontekst (DXY, 10Y prinos i VIX bez ekstremnih signala).';
+  if (vix && vix.value >= 25) {
+    regime = `Povišena tržišna neizvesnost (VIX ${vix.value.toFixed(2)}) — defanzivniji uslovi za rizičnu aktivu (akcije i kripto).`;
+  } else if (dxyTrend === 'slabi' && yieldTrend === 'padaju') {
+    regime = 'Korelacija sa makro okruženjem: slabiji DXY i pad 10Y prinosa istorijski često prate povoljniji apetit za rizik (akcije, ETF-ovi, robe i kripto).';
+  } else if (dxyTrend === 'jača' && yieldTrend === 'rastu') {
+    regime = 'Korelacija sa makro okruženjem: jači DXY i rast 10Y prinosa često koincidiraju sa defanzivnijim uslovima za robe i akcije.';
+  } else if (dxyTrend === 'jača') {
+    regime = 'Korelacija sa makro okruženjem: jačanje dolara (DXY) može pratiti umereni pritisak na robe i rizičnu aktivu.';
+  } else if (dxyTrend === 'slabi') {
+    regime = 'Korelacija sa makro okruženjem: slabljenje dolara (DXY) često ide uz bolju podršku za robe, metale i akcije.';
+  } else if (yieldTrend === 'rastu') {
+    regime = 'Korelacija sa makro okruženjem: rast 10Y prinosa odražava zategnutije finansijske uslove (oprez na valuacije rasta).';
+  } else if (yieldTrend === 'padaju') {
+    regime = 'Korelacija sa makro okruženjem: pad 10Y prinosa često ublažava diskontni pritisak na valuacije rasta i plemenite metale.';
+  }
+
+  return { risk_mood, risk_mood_label, regime };
+}
 
 interface YahooChartResponse {
   chart?: {
@@ -542,8 +710,14 @@ async function fetchYahooChart(ticker: string, range = '7d', interval = '1d') {
 export const MultiAssetDataProvider = {
   resolveAsset(assetId: string, assetType = 'crypto'): { asset_type: string; asset_id: string } {
     const key = (assetId || '').trim().toLowerCase();
-    if (key in INSTRUMENT_ALIASES) {
-      const [resolvedType, resolvedId] = INSTRUMENT_ALIASES[key];
+    const asciiKey = key
+      .replace(/š/g, 's')
+      .replace(/ž/g, 'z')
+      .replace(/[čć]/g, 'c')
+      .replace(/đ/g, 'd');
+    const alias = INSTRUMENT_ALIASES[key] || INSTRUMENT_ALIASES[asciiKey];
+    if (alias) {
+      const [resolvedType, resolvedId] = alias;
       return { asset_type: resolvedType, asset_id: resolvedId };
     }
     let inferredType = assetType || 'crypto';
@@ -563,9 +737,10 @@ export const MultiAssetDataProvider = {
     const chart = await fetchYahooChart(ticker, '7d', '1d');
     const known = KNOWN_META[ticker];
     if (!chart) {
+      const displayName = known?.name || ticker;
       return {
         id: ticker,
-        name: known?.name || ticker,
+        name: displayName,
         ticker,
         current_price: 0,
         market_cap: known?.approxMarketCap || 0,
@@ -573,6 +748,8 @@ export const MultiAssetDataProvider = {
         change_24h: 0,
         icon: STOCK_ICONS[assetType] || '📈',
         asset_type: assetType,
+        instrument_kind:
+          assetType === 'stock' ? (isEtfAsset(ticker, displayName, assetType) ? 'etf' : 'equity') : undefined,
       };
     }
 
@@ -588,10 +765,11 @@ export const MultiAssetDataProvider = {
         : Number(meta.chartPreviousClose || meta.previousClose || currentPrice);
     const change = prevClose ? ((currentPrice - prevClose) / prevClose) * 100 : 0;
     const volume = volumes.length > 0 ? volumes[volumes.length - 1] : Number(meta.regularMarketVolume || 0);
+    const displayName = meta.longName || meta.shortName || known?.name || ticker;
 
     return {
       id: ticker,
-      name: meta.longName || meta.shortName || known?.name || ticker,
+      name: displayName,
       ticker,
       current_price: currentPrice,
       market_cap: known?.approxMarketCap || 0,
@@ -599,6 +777,8 @@ export const MultiAssetDataProvider = {
       change_24h: change,
       icon: STOCK_ICONS[assetType] || '📈',
       asset_type: assetType,
+      instrument_kind:
+        assetType === 'stock' ? (isEtfAsset(ticker, displayName, assetType) ? 'etf' : 'equity') : undefined,
     };
   },
 
@@ -932,7 +1112,7 @@ export const MultiAssetDataProvider = {
   },
 
   async getMacroContext(force = false): Promise<MacroContextInfo | null> {
-    const cacheKey = 'macro_ctx_v1';
+    const cacheKey = 'macro_ctx_v2';
     const cached = force ? null : marketCache.get<MacroContextInfo>(cacheKey);
     if (cached) return cached;
 
@@ -961,40 +1141,15 @@ export const MultiAssetDataProvider = {
       };
     };
 
-    const [dxy, us10y] = await Promise.all([
+    const [dxy, us10y, vix] = await Promise.all([
       extractPoint('DX-Y.NYB', 'US Dollar Index (DXY)', ''),
       extractPoint('^TNX', 'US 10Y Prinos', '%'),
+      extractPoint('^VIX', 'CBOE VIX Volatilnost', ''),
     ]);
 
-    if (!dxy && !us10y) return null;
+    if (!dxy && !us10y && !vix) return null;
 
-    const dxyTrend =
-      dxy && dxy.change_20d_pct >= 0.75
-        ? 'jača'
-        : dxy && dxy.change_20d_pct <= -0.75
-          ? 'slabi'
-          : 'stabilan';
-    const yieldTrend =
-      us10y && us10y.change_20d_pct >= 2.0
-        ? 'rastu'
-        : us10y && us10y.change_20d_pct <= -2.0
-          ? 'padaju'
-          : 'stabilni';
-
-    let regime = 'Neutralan makro kontekst (DXY i 10Y prinos bez snažnog 20D pomeraja).';
-    if (dxyTrend === 'slabi' && yieldTrend === 'padaju') {
-      regime = 'Korelacija sa makro okruženjem: slabiji DXY i pad 10Y prinosa istorijski često prate povoljniji apetit za rizik (robe i indeksi).';
-    } else if (dxyTrend === 'jača' && yieldTrend === 'rastu') {
-      regime = 'Korelacija sa makro okruženjem: jači DXY i rast 10Y prinosa često koincidiraju sa defanzivnijim uslovima za robe i akcije.';
-    } else if (dxyTrend === 'jača') {
-      regime = 'Korelacija sa makro okruženjem: jačanje dolara (DXY) može pratiti umereni pritisak na robe denominovane u USD.';
-    } else if (dxyTrend === 'slabi') {
-      regime = 'Korelacija sa makro okruženjem: slabljenje dolara (DXY) često ide uz bolju podršku za robe i metale.';
-    } else if (yieldTrend === 'rastu') {
-      regime = 'Korelacija sa makro okruženjem: rast 10Y prinosa odražava zategnutije finansijske uslove (bez direktne uzročne garancije za pojedinačnu akciju).';
-    } else if (yieldTrend === 'padaju') {
-      regime = 'Korelacija sa makro okruženjem: pad 10Y prinosa često ublažava diskontni pritisak na valuacije rasta i plemenite metale.';
-    }
+    const { risk_mood, risk_mood_label, regime } = deriveMacroRiskMood({ dxy, us10y, vix });
 
     const parts: string[] = [];
     if (dxy) {
@@ -1007,11 +1162,20 @@ export const MultiAssetDataProvider = {
         `US 10Y Prinos: ${us10y.value.toFixed(2)}% (${us10y.change_1d_pct >= 0 ? '+' : ''}${us10y.change_1d_pct.toFixed(2)}% 1D, ${us10y.change_20d_pct >= 0 ? '+' : ''}${us10y.change_20d_pct.toFixed(2)}% 20D)`
       );
     }
+    if (vix) {
+      parts.push(
+        `VIX: ${vix.value.toFixed(2)} (${vix.change_1d_pct >= 0 ? '+' : ''}${vix.change_1d_pct.toFixed(2)}% 1D, ${vix.change_20d_pct >= 0 ? '+' : ''}${vix.change_20d_pct.toFixed(2)}% 20D)`
+      );
+    }
+    parts.push(`Risk Mood: ${risk_mood_label}`);
     parts.push(regime);
 
     const info: MacroContextInfo = {
       dxy,
       us10y,
+      vix,
+      risk_mood,
+      risk_mood_label,
       regime,
       summary: parts.join(' · '),
     };
@@ -1092,24 +1256,20 @@ export const MultiAssetDataProvider = {
       };
     }
 
-    const assets = await MultiAssetDataProvider.getTopAssets(normalizedType, 10);
+    const assets = await MultiAssetDataProvider.getTopAssets(normalizedType, normalizedType === 'stock' ? 20 : 10);
     if (!assets.length) {
       return {
         asset_type: normalizedType,
         cards: [
-          { title: 'Market Cap', value: 0, subtitle: 'No data', icon: 'PIE_CHART', color: 'BLUE_400', format: 'currency_trillion' },
-          { title: 'Volume', value: 0, subtitle: 'No data', icon: 'BAR_CHART', color: 'PURPLE_400', format: 'currency_billion' },
-          { title: 'Leader Move', value: 0, subtitle: 'No data', icon: 'SHOW_CHART', color: 'AMBER_400', format: 'percent_signed' },
-          { title: 'Breadth', value: 0, subtitle: 'No data', icon: 'INSIGHTS', color: 'GREY_400', format: 'integer' },
+          { title: '24h Širina', value: 0, subtitle: 'Nema podataka', icon: 'PIE_CHART', color: 'GREY_400', format: 'percent' },
+          { title: 'Lider dana', value: 0, subtitle: 'Nema podataka', icon: 'SHOW_CHART', color: 'GREY_400', format: 'percent_signed' },
+          { title: 'Prosek korpe', value: 0, subtitle: 'Nema podataka', icon: 'BAR_CHART', color: 'GREY_400', format: 'percent_signed' },
+          { title: 'Praćeno', value: 0, subtitle: 'Instrumenata', icon: 'INSIGHTS', color: 'BLUE_400', format: 'integer' },
         ],
       };
     }
 
-    const marketCaps = assets.map((a) => a.market_cap || 0);
-    const volumes = assets.map((a) => a.volume_24h || 0);
     const changes = assets.map((a) => a.change_24h || 0);
-    const totalCap = marketCaps.reduce((s, v) => s + v, 0);
-    const totalVol = volumes.reduce((s, v) => s + v, 0);
     const avgChange = changes.reduce((s, v) => s + v, 0) / changes.length;
 
     let leaderIdx = 0;
@@ -1119,81 +1279,42 @@ export const MultiAssetDataProvider = {
     const leader = assets[leaderIdx];
     const leaderChange = changes[leaderIdx];
     const positives = changes.filter((c) => c >= 0).length;
-    const breadthPct = Math.round((positives / changes.length) * 100);
-    const concentration = totalCap > 0 ? (Math.max(...marketCaps) / totalCap) * 100 : 0;
-    const sentimentIndex = 50 + Math.max(-40, Math.min(40, avgChange * 2.5));
-
-    if (normalizedType === 'stock') {
-      return {
-        asset_type: 'stock',
-        cards: [
-          { title: 'Market Cap', value: totalCap, subtitle: 'Selected Basket', icon: 'PIE_CHART', color: 'BLUE_400', format: 'currency_trillion' },
-          { title: 'Volume', value: totalVol, subtitle: 'Session Proxy', icon: 'BAR_CHART', color: 'PURPLE_400', format: 'currency_billion' },
-          { title: 'Concentration', value: concentration, subtitle: 'Top Weight', icon: 'DONUT_SMALL', color: 'ORANGE_400', format: 'percent' },
-          {
-            title: 'Risk Mood',
-            value: sentimentIndex,
-            subtitle: 'Breadth + Move',
-            icon: 'PSYCHOLOGY',
-            color: sentimentIndex >= 55 ? 'GREEN_400' : sentimentIndex <= 45 ? 'RED_400' : 'AMBER_400',
-            format: 'integer',
-          },
-        ],
-      };
-    }
-
-    if (normalizedType === 'index') {
-      return {
-        asset_type: 'index',
-        cards: [
-          { title: 'Aggregate Cap', value: totalCap, subtitle: 'Index Basket', icon: 'PIE_CHART', color: 'BLUE_400', format: 'currency_trillion' },
-          { title: 'Volume Proxy', value: totalVol, subtitle: 'Index Components', icon: 'BAR_CHART', color: 'PURPLE_400', format: 'currency_billion' },
-          {
-            title: 'Leader Move',
-            value: leaderChange,
-            subtitle: leader.ticker || 'Leader',
-            icon: 'SHOW_CHART',
-            color: leaderChange >= 0 ? 'GREEN_400' : 'RED_400',
-            format: 'percent_signed',
-          },
-          {
-            title: 'Breadth',
-            value: breadthPct,
-            subtitle: 'Advancers',
-            icon: 'INSIGHTS',
-            color: breadthPct >= 55 ? 'GREEN_400' : breadthPct <= 45 ? 'RED_400' : 'AMBER_400',
-            format: 'percent',
-          },
-        ],
-      };
-    }
+    const decliners = assets.length - positives;
+    const breadthPct = Math.round((positives / assets.length) * 100);
 
     return {
-      asset_type: 'commodity',
+      asset_type: normalizedType,
       cards: [
         {
-          title: 'Basket Value',
-          value: assets.reduce((s, a) => s + (a.current_price || 0), 0),
-          subtitle: 'Tracked Futures',
+          title: '24h Širina',
+          value: breadthPct,
+          subtitle: `${positives} u plusu · ${decliners} u minusu`,
           icon: 'PIE_CHART',
-          color: 'BLUE_400',
-          format: 'currency',
+          color: breadthPct >= 60 ? 'GREEN_400' : breadthPct <= 40 ? 'RED_400' : 'AMBER_400',
+          format: 'percent',
         },
-        { title: 'Volume Proxy', value: totalVol, subtitle: 'Session Total', icon: 'BAR_CHART', color: 'PURPLE_400', format: 'currency_billion' },
         {
-          title: 'Top Mover',
+          title: 'Lider dana',
           value: leaderChange,
-          subtitle: leader.ticker || 'Leader',
+          subtitle: `${leader.ticker || 'Leader'} · Najveći pokret`,
           icon: 'SHOW_CHART',
           color: leaderChange >= 0 ? 'GREEN_400' : 'RED_400',
           format: 'percent_signed',
         },
         {
-          title: 'Momentum',
-          value: 50 + Math.max(-40, Math.min(40, avgChange * 3.0)),
-          subtitle: 'Basket Average',
-          icon: 'SPEED',
-          color: avgChange > 0 ? 'GREEN_400' : avgChange < 0 ? 'RED_400' : 'AMBER_400',
+          title: 'Prosek korpe',
+          value: avgChange,
+          subtitle: `${assets.length} instrumenata`,
+          icon: 'BAR_CHART',
+          color: avgChange >= 0 ? 'GREEN_400' : 'RED_400',
+          format: 'percent_signed',
+        },
+        {
+          title: 'Praćeno',
+          value: assets.length,
+          subtitle: normalizedType === 'stock' ? 'Akcije i ETF-ovi' : normalizedType === 'index' ? 'Globalni indeksi' : 'Fjučersi i robe',
+          icon: 'INSIGHTS',
+          color: 'BLUE_400',
           format: 'integer',
         },
       ],
@@ -1215,7 +1336,7 @@ export const MultiAssetDataProvider = {
 
   async getDiscoveryAssets(
     assetType = 'crypto',
-    mode: 'trending' | 'most_traded' | 'movers' = 'trending'
+    mode: 'trending' | 'most_traded' | 'movers' | 'etf' = 'trending'
   ): Promise<MarketAssetItem[]> {
     const normType = (assetType || 'crypto').toLowerCase();
     const parseCompactStr = (raw?: string | number): number => {
@@ -1341,6 +1462,16 @@ export const MultiAssetDataProvider = {
     }
 
     if (normType === 'stock') {
+      if (mode === 'etf') {
+        const etfDetails = await Promise.all(
+          CURATED_ETF_CATALOG.map((e) => MultiAssetDataProvider._getYahooAssetDetails(e.ticker, 'stock'))
+        );
+        return etfDetails
+          .filter((d) => d.current_price > 0)
+          .map((d) => ({ ...d, instrument_kind: 'etf' as const }))
+          .sort((a, b) => (b.volume_24h || 0) * (b.current_price || 1) - (a.volume_24h || 0) * (a.current_price || 1));
+      }
+
       interface YahooScreenerQuote {
         symbol?: string;
         longName?: string;
@@ -1365,17 +1496,25 @@ export const MultiAssetDataProvider = {
           return quotes
             .filter((q) => q.symbol && !q.symbol.includes('-USD') && !q.symbol.startsWith('^'))
             .slice(0, 12)
-            .map((q) => ({
-              id: q.symbol || '',
-              name: q.longName || q.shortName || q.symbol || '',
-              ticker: q.symbol || '',
-              current_price: Number(q.regularMarketPrice || 0),
-              market_cap: Number(q.marketCap || 0),
-              volume_24h: Number(q.regularMarketVolume || 0),
-              change_24h: Number(q.regularMarketChangePercent || 0),
-              icon: STOCK_ICONS.stock,
-              asset_type: 'stock',
-            }));
+            .map((q) => {
+              const sym = q.symbol || '';
+              const displayName = q.longName || q.shortName || sym;
+              const isEtf =
+                (q.quoteType || '').toUpperCase() === 'ETF' ||
+                isEtfAsset(sym, displayName, 'stock');
+              return {
+                id: sym,
+                name: displayName,
+                ticker: sym,
+                current_price: Number(q.regularMarketPrice || 0),
+                market_cap: Number(q.marketCap || 0),
+                volume_24h: Number(q.regularMarketVolume || 0),
+                change_24h: Number(q.regularMarketChangePercent || 0),
+                icon: STOCK_ICONS.stock,
+                asset_type: 'stock',
+                instrument_kind: isEtf ? ('etf' as const) : ('equity' as const),
+              };
+            });
         } catch {
           return [];
         }
@@ -1416,7 +1555,7 @@ export const MultiAssetDataProvider = {
         const fallback = await fetchYahooScreener('most_actives');
         if (fallback.length > 0) return fallback;
       }
-      return MultiAssetDataProvider.getTopAssets('stock', 10);
+      return MultiAssetDataProvider.getTopAssets('stock', 15);
     }
 
     const catalog =
@@ -1437,15 +1576,20 @@ export const MultiAssetDataProvider = {
   async searchAssets(
     rawQuery: string,
     filterAssetType?: string
-  ): Promise<Array<{ id: string; name: string; ticker: string; asset_type: string; icon: string }>> {
+  ): Promise<Array<{ id: string; name: string; ticker: string; asset_type: string; instrument_kind?: 'equity' | 'etf'; icon: string }>> {
     const q = (rawQuery || '').trim();
     if (!q) return [];
     const key = q.toLowerCase();
+    const asciiKey = key
+      .replace(/š/g, 's')
+      .replace(/ž/g, 'z')
+      .replace(/[čć]/g, 'c')
+      .replace(/đ/g, 'd');
     const normFilter = filterAssetType ? filterAssetType.toLowerCase() : '';
-    const results: Array<{ id: string; name: string; ticker: string; asset_type: string; icon: string }> = [];
+    const results: Array<{ id: string; name: string; ticker: string; asset_type: string; instrument_kind?: 'equity' | 'etf'; icon: string }> = [];
     const seen = new Set<string>();
 
-    const pushUnique = (item: { id: string; name: string; ticker: string; asset_type: string; icon: string }) => {
+    const pushUnique = (item: { id: string; name: string; ticker: string; asset_type: string; instrument_kind?: 'equity' | 'etf'; icon: string }) => {
       if (normFilter && item.asset_type.toLowerCase() !== normFilter) return;
       const k = `${item.asset_type}:${item.id.toLowerCase()}`;
       if (!seen.has(k)) {
@@ -1454,13 +1598,16 @@ export const MultiAssetDataProvider = {
       }
     };
 
-    if (key in INSTRUMENT_ALIASES) {
-      const [aType, aId] = INSTRUMENT_ALIASES[key];
+    const aliasEntry = INSTRUMENT_ALIASES[key] || INSTRUMENT_ALIASES[asciiKey];
+    if (aliasEntry) {
+      const [aType, aId] = aliasEntry;
+      const aliasName = KNOWN_META[aId]?.name || aId.toUpperCase();
       pushUnique({
         id: aId,
-        name: KNOWN_META[aId]?.name || aId.toUpperCase(),
+        name: aliasName,
         ticker: aId.toUpperCase(),
         asset_type: aType,
+        instrument_kind: aType === 'stock' ? (isEtfAsset(aId, aliasName, aType) ? 'etf' : 'equity') : undefined,
         icon: STOCK_ICONS[aType] || '📈',
       });
     }
@@ -1504,11 +1651,16 @@ export const MultiAssetDataProvider = {
           : qt === 'FUTURE' || quote.symbol.includes('=F')
             ? 'commodity'
             : 'stock';
+      const displayName = quote.shortname || quote.longname || quote.symbol;
+      const isEtf =
+        mappedType === 'stock' &&
+        (qt === 'ETF' || isEtfAsset(quote.symbol, displayName, mappedType));
       pushUnique({
         id: quote.symbol,
-        name: quote.shortname || quote.longname || quote.symbol,
+        name: displayName,
         ticker: quote.symbol,
         asset_type: mappedType,
+        instrument_kind: mappedType === 'stock' ? (isEtf ? 'etf' : 'equity') : undefined,
         icon: STOCK_ICONS[mappedType] || '📈',
       });
     }
