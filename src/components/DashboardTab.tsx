@@ -925,9 +925,9 @@ export function DashboardTab({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-white/[0.06] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                <th className="py-2.5 px-4">Instrument</th>
+                <th className="py-2.5 pl-4 pr-2 sm:w-[195px] md:w-[210px] lg:w-[225px]">Instrument</th>
                 <th className="py-2.5 px-3 hidden md:table-cell">Režim &amp; RSI</th>
-                <th className="py-2.5 px-3 hidden sm:table-cell">Signal &amp; R:R</th>
+                <th className="py-2.5 px-3 sm:px-4 hidden sm:table-cell sm:min-w-[220px] lg:min-w-[260px]">Signal &amp; R:R</th>
                 <th className="py-2.5 px-3 text-right hidden xl:table-cell">Volumen 24h</th>
                 <th className="py-2.5 px-3 text-right">Cena</th>
                 <th className="py-2.5 px-4 text-right">Promena 24h</th>
@@ -967,8 +967,8 @@ export function DashboardTab({
                     onClick={() => onSelectAsset(a)}
                     className="hover:bg-white/[0.04] cursor-pointer transition-colors"
                   >
-                    <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-3 min-w-0">
+                    <td className="py-2.5 pl-4 pr-2 sm:max-w-[195px] md:max-w-[210px] lg:max-w-[225px]">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         {hasHttpImage ? (
                           <img
                             src={a.icon}
@@ -980,9 +980,14 @@ export function DashboardTab({
                             {(a.ticker || 'X')[0]}
                           </div>
                         )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-sm font-semibold text-white truncate">{a.name}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="text-sm font-semibold text-white truncate"
+                              title={a.name}
+                            >
+                              {a.name}
+                            </span>
                             {a.is_custom && (
                               <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/15 text-blue-300 shrink-0">
                                 Dodat
@@ -997,7 +1002,7 @@ export function DashboardTab({
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5">
+                          <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5 truncate">
                             <span>
                               {a.ticker || 'UNK'} · {isEtf ? 'ETF' : (a.asset_type || selectedAssetType).toUpperCase()}
                             </span>
@@ -1051,7 +1056,7 @@ export function DashboardTab({
                       )}
                     </td>
 
-                    <td className="py-2.5 px-3 hidden sm:table-cell">
+                    <td className="py-2.5 px-3 sm:px-4 hidden sm:table-cell sm:min-w-[220px] lg:min-w-[260px]">
                       {sc ? (
                         isStable ? (
                           <div className="space-y-0.5 font-mono tabular-nums">
