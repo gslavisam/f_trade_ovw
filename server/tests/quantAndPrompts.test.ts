@@ -29,6 +29,7 @@ import {
 import {
   classifyNewsEventType,
   isQuotePageHeadline,
+  PolymarketProvider,
   shouldEmitEarningsAlert,
 } from '../providers/newsAndSentiment.ts';
 import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
@@ -2772,6 +2773,108 @@ describe('Global & Sector Index Watchlist Expansion', () => {
     );
   });
 });
+
+describe('Polymarket Gamma API Scoring & Parsing', () => {
+  it('parses Gamma JSON-stringified outcomes/outcomePrices and matches asset & alias terms', () => {
+    const nvdaScored = PolymarketProvider._scoreMarket(
+      {
+        question: 'Will NVIDIA close above $140 this week?',
+        active: true,
+        closed: false,
+        outcomes: '["Yes", "No"]',
+        outcomePrices: '["0.42", "0.58"]',
+        volume24hr: 25000,
+      },
+      'nvidia corporation',
+      'nvda',
+      'stock',
+      ['nvidia', 'nvda']
+    );
+    assert.ok(nvdaScored);
+    assert.equal(nvdaScored.oddsText, 'Yes: 42% / No: 58%');
+    assert.ok(nvdaScored.score > 250);
+
+    const goldScored = PolymarketProvider._scoreMarket(
+      {
+        question: 'Will Gold hit $3,200 by June?',
+        active: true,
+        closed: false,
+        outcomes: '["Yes", "No"]',
+        outcomePrices: '["0.315", "0.685"]',
+        volume24hr: 18000,
+      },
+      'gold futures',
+      'gc=f',
+      'commodity',
+      ['gold', 'xauusd']
+    );
+    assert.ok(goldScored);
+    assert.equal(goldScored.oddsText, 'Yes: 32% / No: 69%');
+  });
+
+  it('rejects closed markets, near-settled 99% markets, esports, and unrelated crypto markets for stocks', () => {
+    const closedMarket = PolymarketProvider._scoreMarket(
+      {
+        question: 'Will Bitcoin hit $100k?',
+        active: true,
+        closed: true,
+        outcomes: '["Yes", "No"]',
+        outcomePrices: '["0.50", "0.50"]',
+      },
+      'bitcoin',
+      'btc',
+      'crypto',
+      ['bitcoin', 'btc']
+    );
+    assert.equal(closedMarket, null);
+
+    const settledMarket = PolymarketProvider._scoreMarket(
+      {
+        question: 'Will Bitcoin stay above $50k?',
+        active: true,
+        closed: false,
+        outcomes: '["Yes", "No"]',
+        outcomePrices: '["0.99", "0.01"]',
+      },
+      'bitcoin',
+      'btc',
+      'crypto',
+      ['bitcoin', 'btc']
+    );
+    assert.equal(settledMarket, null);
+
+    const esportsMarket = PolymarketProvider._scoreMarket(
+      {
+        question: 'Counter-Strike: Team A vs. Team B (BO3) Map 1 Winner',
+        active: true,
+        closed: false,
+        outcomes: '["Team A", "Team B"]',
+        outcomePrices: '["0.55", "0.45"]',
+      },
+      'nvidia',
+      'nvda',
+      'stock',
+      ['nvidia', 'nvda']
+    );
+    assert.equal(esportsMarket, null);
+
+    const cryptoMarketForStock = PolymarketProvider._scoreMarket(
+      {
+        question: 'Will Solana reach $300 in Q2?',
+        active: true,
+        closed: false,
+        outcomes: '["Yes", "No"]',
+        outcomePrices: '["0.25", "0.75"]',
+      },
+      'microsoft',
+      'msft',
+      'stock',
+      ['microsoft', 'msft']
+    );
+    assert.equal(cryptoMarketForStock, null);
+  });
+});
+
 
 
 

@@ -43,8 +43,8 @@ interface PolymarketRawMarket {
   volumeNum?: number | string;
   volume?: number | string;
   tokens?: Array<{ outcome?: string; price?: number | string; winner?: boolean }>;
-  outcomes?: string[];
-  outcomePrices?: Array<number | string>;
+  outcomes?: string[] | string;
+  outcomePrices?: Array<number | string> | string;
   outcome_prices?: Record<string, string | number>;
 }
 
@@ -66,32 +66,150 @@ const POLY_EXCLUDE_KEYWORDS = [
   'grammys', 'award', 'actress', 'actor', 'presidential', 'election', 'mayoral',
   'nomination', 'mugshot', 'trump', 'biden', 'haley', 'youngkin', 'newsom',
   'hunter biden', '[new market]', 'awefawefawef', 'test', 'demo', 'gta vi', 'eurovision',
+  'counter-strike', 'dota 2', 'valorant', 'league of legends', '(bo3)', '(bo5)',
+  'map 1 winner', 'map 2 winner', 'game 1 winner', 'game 2 winner', 'tweets from', 'elon musk post',
 ];
+
+const POLY_ASSET_ALIASES: Record<string, { query: string; matchTerms: string[] }> = {
+  bitcoin: { query: 'Bitcoin', matchTerms: ['bitcoin', 'btc'] },
+  btc: { query: 'Bitcoin', matchTerms: ['bitcoin', 'btc'] },
+  ethereum: { query: 'Ethereum', matchTerms: ['ethereum', 'eth'] },
+  eth: { query: 'Ethereum', matchTerms: ['ethereum', 'eth'] },
+  solana: { query: 'Solana', matchTerms: ['solana'] },
+  sol: { query: 'Solana', matchTerms: ['solana'] },
+  ripple: { query: 'XRP', matchTerms: ['xrp', 'ripple'] },
+  xrp: { query: 'XRP', matchTerms: ['xrp', 'ripple'] },
+  cardano: { query: 'Cardano', matchTerms: ['cardano'] },
+  ada: { query: 'Cardano', matchTerms: ['cardano'] },
+  dogecoin: { query: 'Dogecoin', matchTerms: ['dogecoin', 'doge'] },
+  doge: { query: 'Dogecoin', matchTerms: ['dogecoin', 'doge'] },
+  nvda: { query: 'NVIDIA', matchTerms: ['nvidia', 'nvda'] },
+  aapl: { query: 'Apple', matchTerms: ['apple', 'aapl', 'iphone'] },
+  msft: { query: 'Microsoft', matchTerms: ['microsoft', 'msft', 'azure'] },
+  goog: { query: 'Google', matchTerms: ['google', 'alphabet', 'googl'] },
+  googl: { query: 'Google', matchTerms: ['google', 'alphabet', 'googl'] },
+  amzn: { query: 'Amazon', matchTerms: ['amazon', 'amzn', 'aws'] },
+  meta: { query: 'Meta', matchTerms: ['meta', 'facebook'] },
+  tsla: { query: 'Tesla', matchTerms: ['tesla', 'tsla'] },
+  tsm: { query: 'TSMC', matchTerms: ['tsmc', 'taiwan semiconductor', 'tsm'] },
+  avgo: { query: 'Broadcom', matchTerms: ['broadcom', 'avgo'] },
+  amd: { query: 'AMD', matchTerms: ['amd'] },
+  pltr: { query: 'Palantir', matchTerms: ['palantir', 'pltr'] },
+  mu: { query: 'Micron', matchTerms: ['micron'] },
+  anet: { query: 'Arista', matchTerms: ['arista'] },
+  smh: { query: 'NVIDIA', matchTerms: ['semiconductor', 'nvidia', 'tsmc', 'chips'] },
+  xlk: { query: 'Apple', matchTerms: ['apple', 'microsoft', 'nvidia', 'ai'] },
+  xle: { query: 'Crude Oil', matchTerms: ['crude oil', 'oil', 'opec', 'wti'] },
+  xlf: { query: 'Fed', matchTerms: ['fed ', 'federal reserve', 'interest rate', 'bank'] },
+  tlt: { query: 'Fed', matchTerms: ['fed ', 'federal reserve', 'interest rate', 'treasury', 'rate cut', 'rate hike'] },
+  spy: { query: 'S&P 500', matchTerms: ['s&p 500', 'sp500', 'spx'] },
+  qqq: { query: 'Nasdaq', matchTerms: ['nasdaq', 'ndx'] },
+  iwm: { query: 'Russell 2000', matchTerms: ['russell'] },
+  gld: { query: 'Gold', matchTerms: ['gold', 'xauusd'] },
+  slv: { query: 'Silver', matchTerms: ['silver', 'xagusd'] },
+  '^gspc': { query: 'S&P 500', matchTerms: ['s&p 500', 'sp500', 'spx'] },
+  '^ixic': { query: 'Nasdaq', matchTerms: ['nasdaq'] },
+  '^ndx': { query: 'Nasdaq', matchTerms: ['nasdaq', 'ndx'] },
+  '^dji': { query: 'Dow Jones', matchTerms: ['dow jones'] },
+  '^rut': { query: 'Russell 2000', matchTerms: ['russell'] },
+  '^sox': { query: 'NVIDIA', matchTerms: ['semiconductor', 'nvidia', 'tsmc', 'chips'] },
+  '^gdaxi': { query: 'Germany', matchTerms: ['germany', 'ecb', 'european central bank'] },
+  '^stoxx50e': { query: 'ECB', matchTerms: ['ecb', 'eurozone', 'european central bank'] },
+  '^ftse': { query: 'Bank of England', matchTerms: ['bank of england', 'uk ', 'britain'] },
+  '^n225': { query: 'Bank of Japan', matchTerms: ['bank of japan', 'japan', 'nikkei'] },
+  'gc=f': { query: 'Gold', matchTerms: ['gold', 'xauusd'] },
+  'si=f': { query: 'Silver', matchTerms: ['silver', 'xagusd'] },
+  'cl=f': { query: 'Crude Oil', matchTerms: ['crude oil', 'wti', 'oil'] },
+  'bz=f': { query: 'Crude Oil', matchTerms: ['brent', 'crude oil', 'oil'] },
+  'ng=f': { query: 'Natural Gas', matchTerms: ['natural gas'] },
+  'hg=f': { query: 'Copper', matchTerms: ['copper'] },
+  'zw=f': { query: 'Wheat', matchTerms: ['wheat', 'grain'] },
+  'zc=f': { query: 'Corn', matchTerms: ['corn'] },
+  'zs=f': { query: 'Soybean', matchTerms: ['soybean'] },
+  'kc=f': { query: 'Coffee', matchTerms: ['coffee'] },
+  'cc=f': { query: 'Cocoa', matchTerms: ['cocoa'] },
+  'sb=f': { query: 'Sugar', matchTerms: ['sugar'] },
+};
+
+function parsePolymarketArrayField(raw: unknown): Array<string | number> {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
+function buildPolymarketQueryPlan(
+  assetName: string,
+  ticker: string
+): { searchQueries: string[]; extraMatchTerms: string[] } {
+  const tickerKey = (ticker || '').trim().toLowerCase();
+  const nameClean = (assetName || '')
+    .trim()
+    .replace(/\b(corporation|corp\.?|inc\.?|ltd\.?|limited|platforms|company|group|holdings|futures|index|spot|select sector spdr fund|trust|etf)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const alias = POLY_ASSET_ALIASES[tickerKey] || POLY_ASSET_ALIASES[nameClean.toLowerCase()];
+  const queries = new Set<string>();
+  const extraMatchTerms = new Set<string>();
+
+  if (alias) {
+    queries.add(alias.query);
+    for (const term of alias.matchTerms) extraMatchTerms.add(term);
+  }
+  if (nameClean.length >= 3) {
+    const shortName = nameClean.split(/\s+/).slice(0, 2).join(' ');
+    queries.add(shortName);
+    extraMatchTerms.add(nameClean.toLowerCase());
+  }
+  if (tickerKey.length >= 3 && !tickerKey.startsWith('^') && !tickerKey.includes('=')) {
+    extraMatchTerms.add(tickerKey);
+  }
+
+  return {
+    searchQueries: Array.from(queries).slice(0, 2),
+    extraMatchTerms: Array.from(extraMatchTerms),
+  };
+}
 
 export const PolymarketProvider = {
   CLOB_API_URL: 'https://clob.polymarket.com/markets',
+  GAMMA_SEARCH_URL: 'https://gamma-api.polymarket.com/public-search',
+  GAMMA_MARKETS_URL: 'https://gamma-api.polymarket.com/markets',
 
   _scoreMarket(
     m: PolymarketRawMarket,
     assetLower: string,
     tickerLower: string,
-    assetType: string
+    assetType: string,
+    extraMatchTerms: string[] = []
   ): { score: number; question: string; oddsText: string } | null {
     const question = String(m.question || m.description || '').trim();
     if (!question) return null;
-    if (m.closed || !m.active) return null;
+    if (m.closed || m.active === false) return null;
     const qLower = question.toLowerCase();
 
     if (POLY_EXCLUDE_KEYWORDS.some((ex) => qLower.includes(ex))) return null;
 
     const parsedPcts: number[] = [];
     let oddsText = '';
+    const parsedOutcomes = parsePolymarketArrayField(m.outcomes);
+    const parsedPrices = parsePolymarketArrayField(m.outcomePrices);
+
     if (Array.isArray(m.tokens) && m.tokens.length > 0) {
       const parts: string[] = [];
       for (const t of m.tokens.slice(0, 2)) {
         const num = Number(t.price);
         if (Number.isFinite(num)) {
-          const pct = Math.round(num * 100);
+          const pct = Math.round(num <= 1 ? num * 100 : num);
           parsedPcts.push(pct);
           parts.push(`${t.outcome || 'Outcome'}: ${pct}%`);
         }
@@ -104,14 +222,14 @@ export const PolymarketProvider = {
         parsedPcts.push(pct, 100 - pct);
         oddsText = `Yes: ${pct}% / No: ${100 - pct}%`;
       }
-    } else if (Array.isArray(m.outcomes) && Array.isArray(m.outcomePrices)) {
+    } else if (parsedOutcomes.length > 0 && parsedPrices.length > 0) {
       const parts: string[] = [];
-      m.outcomes.slice(0, 2).forEach((o, idx) => {
-        const raw = Number(m.outcomePrices?.[idx]);
+      parsedOutcomes.slice(0, 2).forEach((o, idx) => {
+        const raw = Number(parsedPrices[idx]);
         if (Number.isFinite(raw)) {
           const pct = Math.round(raw <= 1 ? raw * 100 : raw);
           parsedPcts.push(pct);
-          parts.push(`${o}: ${pct}%`);
+          parts.push(`${String(o)}: ${pct}%`);
         }
       });
       oddsText = parts.join(' / ');
@@ -121,12 +239,22 @@ export const PolymarketProvider = {
     if (parsedPcts.every((p) => p <= 1)) return null;
     if (Math.max(...parsedPcts) >= 99) return null;
 
-    const assetClean = assetLower.replace(/\b(corporation|corp|inc\.?|ltd\.?|futures|index|spot)\b/g, '').trim();
+    const assetClean = assetLower
+      .replace(/\b(corporation|corp\.?|inc\.?|ltd\.?|limited|platforms|company|group|holdings|futures|index|spot)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     const matchesAssetName = Boolean(assetClean.length >= 3 && qLower.includes(assetClean));
     const matchesTicker =
       Boolean(tickerLower.length >= 3 && !tickerLower.startsWith('^') && !tickerLower.includes('=')) &&
       new RegExp(`\\b${tickerLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(question);
-    const matchesAsset = matchesAssetName || matchesTicker;
+    const matchesAliasTerm = extraMatchTerms.some((term) => {
+      if (term.length < 3) return false;
+      if (term.length <= 4 && /^[a-z0-9]+$/i.test(term)) {
+        return new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(question);
+      }
+      return qLower.includes(term);
+    });
+    const matchesAsset = matchesAssetName || matchesTicker || matchesAliasTerm;
 
     const matchesMacro = POLY_MACRO_KEYWORDS.some((kw) => qLower.includes(kw));
     const matchesCrypto = POLY_CRYPTO_KEYWORDS.some((kw) => qLower.includes(kw));
@@ -140,8 +268,13 @@ export const PolymarketProvider = {
     }
 
     let score = 100;
-    if (matchesAsset) score += 120;
+    if (matchesAsset) score += 140;
     else if (matchesMacro) score += 30;
+
+    // Prefer genuinely informative active odds (e.g. 5%-95%) over extreme 1%-4% tail bets
+    const minPct = Math.min(...parsedPcts);
+    if (minPct >= 10) score += 50;
+    else if (minPct >= 5) score += 30;
 
     const vol24 = Number(m.volume24hr || m.volume_24h || 0) || 0;
     const volTotal = Number(m.volumeNum || m.volume || 0) || 0;
@@ -161,38 +294,121 @@ export const PolymarketProvider = {
     return { score, question, oddsText };
   },
 
+  async _getMacroMarketsPool(): Promise<PolymarketRawMarket[]> {
+    const cacheKey = 'poly_gamma_macro_pool_v1';
+    const cached = marketCache.get<PolymarketRawMarket[]>(cacheKey);
+    if (cached) return cached;
+
+    const out: PolymarketRawMarket[] = [];
+    try {
+      const [volRes, fedRes] = await Promise.all([
+        fetch(
+          `${PolymarketProvider.GAMMA_MARKETS_URL}?active=true&closed=false&order=volume24hr&ascending=false&limit=80`,
+          { signal: AbortSignal.timeout(5000) }
+        ).catch(() => null),
+        fetch(
+          `${PolymarketProvider.GAMMA_SEARCH_URL}?q=${encodeURIComponent('Fed interest rates')}&limit_per_type=5`,
+          { signal: AbortSignal.timeout(5000) }
+        ).catch(() => null),
+      ]);
+
+      if (volRes && volRes.ok) {
+        const json = (await volRes.json()) as PolymarketRawMarket[] | { data?: PolymarketRawMarket[] };
+        const rows = Array.isArray(json) ? json : json.data || [];
+        out.push(...rows);
+      }
+      if (fedRes && fedRes.ok) {
+        const json = (await fedRes.json()) as {
+          events?: Array<{ active?: boolean; closed?: boolean; markets?: PolymarketRawMarket[] }>;
+        };
+        for (const ev of json.events || []) {
+          if (ev.closed || ev.active === false) continue;
+          if (Array.isArray(ev.markets)) out.push(...ev.markets);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    if (out.length > 0) {
+      marketCache.set(cacheKey, out, 900);
+    }
+    return out;
+  },
+
   async getStructuredOdds(
     assetName: string,
     assetType = 'crypto',
     ticker = ''
   ): Promise<Array<{ question: string; odds: string }>> {
     const normType = (assetType || 'crypto').toLowerCase();
-    const cacheKey = `poly_struct_v2_${normType}_${assetName.toLowerCase()}_${ticker.toLowerCase()}`;
+    const cacheKey = `poly_struct_v3_${normType}_${assetName.toLowerCase()}_${ticker.toLowerCase()}`;
     const cached = marketCache.get<Array<{ question: string; odds: string }>>(cacheKey);
     if (cached) return cached;
 
-    let out: Array<{ question: string; odds: string }> = [];
+    const { searchQueries, extraMatchTerms } = buildPolymarketQueryPlan(assetName, ticker);
+    const rawMarkets: PolymarketRawMarket[] = [];
+
     try {
-      const res = await fetch(`${PolymarketProvider.CLOB_API_URL}?active=true&closed=false&order=desc`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as PolymarketRawMarket[] | { data?: PolymarketRawMarket[] };
-        const markets = Array.isArray(json) ? json : json.data || [];
-        const assetLower = assetName.trim().toLowerCase();
-        const tickerLower = ticker.trim().toLowerCase();
-        out = markets
-          .map((m) => PolymarketProvider._scoreMarket(m, assetLower, tickerLower, normType))
-          .filter((x): x is { score: number; question: string; oddsText: string } => x !== null)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 3)
-          .map((t) => ({ question: t.question, odds: t.oddsText }));
+      const searchFetches = searchQueries.map((q) =>
+        fetch(
+          `${PolymarketProvider.GAMMA_SEARCH_URL}?q=${encodeURIComponent(q)}&limit_per_type=8`,
+          { signal: AbortSignal.timeout(5000) }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      );
+
+      const [macroPool, ...searchJsons] = await Promise.all([
+        PolymarketProvider._getMacroMarketsPool(),
+        ...searchFetches,
+      ]);
+
+      for (const sJson of searchJsons) {
+        const events = (
+          sJson as {
+            events?: Array<{ active?: boolean; closed?: boolean; markets?: PolymarketRawMarket[] }>;
+          } | null
+        )?.events;
+        if (!Array.isArray(events)) continue;
+        for (const ev of events) {
+          if (ev.closed || ev.active === false) continue;
+          if (Array.isArray(ev.markets)) {
+            rawMarkets.push(...ev.markets);
+          }
+        }
       }
+      rawMarkets.push(...macroPool);
     } catch {
       // ignore
     }
 
-    marketCache.set(cacheKey, out, 10800);
+    const assetLower = assetName.trim().toLowerCase();
+    const tickerLower = ticker.trim().toLowerCase();
+    const dedup = new Map<string, { score: number; question: string; oddsText: string }>();
+
+    for (const m of rawMarkets) {
+      const scored = PolymarketProvider._scoreMarket(
+        m,
+        assetLower,
+        tickerLower,
+        normType,
+        extraMatchTerms
+      );
+      if (!scored) continue;
+      const key = scored.question.toLowerCase();
+      const prev = dedup.get(key);
+      if (!prev || scored.score > prev.score) {
+        dedup.set(key, scored);
+      }
+    }
+
+    const out = Array.from(dedup.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((t) => ({ question: t.question, odds: t.oddsText }));
+
+    marketCache.set(cacheKey, out, out.length > 0 ? 3600 : 300);
     return out;
   },
 
