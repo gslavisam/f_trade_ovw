@@ -9,6 +9,7 @@ import type {
   MarketStructureInfo,
   OrderBookZones,
   RelativeStrengthInfo,
+  RiskBreakdownInfo,
   RssHeadlineItem,
   SecEdgarFundamentals,
   SetupQuality,
@@ -39,6 +40,7 @@ export type {
   NewsEventType,
   OrderBookZones,
   RelativeStrengthInfo,
+  RiskBreakdownInfo,
   SecEdgarFundamentals,
   SecFilingItem,
   SecQuarterMetrics,
@@ -192,6 +194,7 @@ export interface AIAnalysisResult {
   catalysts?: string[];
   recommendation?: string;
   risk_level?: string;
+  risk_breakdown?: RiskBreakdownInfo | null;
   forecast?: {
     expected?: number;
     bull?: number;

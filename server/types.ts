@@ -27,6 +27,7 @@ export type {
   NewsEventType,
   OrderBookZones,
   RelativeStrengthInfo,
+  RiskBreakdownInfo,
   RssHeadlineItem,
   SecEdgarFundamentals,
   SecFilingItem,

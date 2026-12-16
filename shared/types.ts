@@ -205,14 +205,22 @@ export interface SecEdgarFundamentals {
   net_income?: number | null;
   eps_diluted?: number | null;
   cash_and_equivalents?: number | null;
+  short_term_investments?: number | null;
+  cash_and_short_term_investments?: number | null;
   total_debt?: number | null;
   net_debt?: number | null;
+  net_debt_incl_sti?: number | null;
+  cash_coverage_pct?: number | null;
+  balance_sheet_date?: string;
+  balance_sheet_scope?: string;
   operating_cash_flow?: number | null;
   capex?: number | null;
   free_cash_flow?: number | null;
   ttm_revenue?: number | null;
   ttm_operating_income?: number | null;
   ttm_net_income?: number | null;
+  ttm_operating_cash_flow?: number | null;
+  ttm_capex?: number | null;
   ttm_free_cash_flow?: number | null;
   ttm_period_label?: string;
   one_time_gain_anomaly?: {
@@ -256,7 +264,19 @@ export interface TradeStrategyBranch {
   net_risk_reward: number;
   stop_distance_pct?: number;
   position_size_pct?: number;
+  risk_based_size_pct?: number;
+  capped_position_size_pct?: number;
+  exposure_cap_pct?: number;
+  is_exposure_capped?: boolean;
+  effective_risk_pct?: number;
   invalidation: string;
+}
+
+export interface RiskBreakdownInfo {
+  overall_level: 'LOW' | 'MEDIUM' | 'HIGH';
+  market_trend_risk: string;
+  volatility_risk: string;
+  position_risk: string;
 }
 
 export interface StablecoinMetrics {
@@ -307,6 +327,7 @@ export interface MacroMetricPoint {
   change_1d_pct: number;
   change_20d_pct: number;
   unit: '' | '%';
+  as_of_ts?: number;
 }
 
 export interface MacroContextInfo {
@@ -317,6 +338,8 @@ export interface MacroContextInfo {
   risk_mood_label?: string;
   regime: string;
   summary: string;
+  as_of_iso?: string;
+  as_of_label?: string;
 }
 
 export interface SignalExplanation {

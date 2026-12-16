@@ -511,6 +511,7 @@ export const AIServiceProvider = {
         parsed.setup_status = quantBase.setup_status;
         parsed.setup_quality = quantBase.setup_quality;
         parsed.risk_level = quantBase.risk_level;
+        parsed.risk_breakdown = quantBase.risk_breakdown;
         parsed.is_stablecoin = false;
         parsed.stablecoin_metrics = null;
         parsed.horizon_label = baseSetup.horizon;

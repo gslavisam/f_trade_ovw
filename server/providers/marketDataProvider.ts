@@ -1122,9 +1122,20 @@ export const MultiAssetDataProvider = {
       unit: '' | '%'
     ): Promise<MacroMetricPoint | null> => {
       const chart = await fetchYahooChart(symbol, '1mo', '1d');
-      const closes = (chart?.indicators?.quote?.[0]?.close || []).filter(
-        (c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0
-      );
+      const rawCloses = chart?.indicators?.quote?.[0]?.close || [];
+      const rawTimestamps = chart?.timestamp || [];
+      const closes: number[] = [];
+      let lastTs: number | undefined;
+      for (let i = 0; i < rawCloses.length; i++) {
+        const c = rawCloses[i];
+        if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+          closes.push(c);
+          const ts = rawTimestamps[i];
+          if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+            lastTs = ts * 1000;
+          }
+        }
+      }
       if (closes.length === 0) return null;
       const last = closes[closes.length - 1];
       const prev = closes.length > 1 ? closes[closes.length - 2] : last;
@@ -1138,6 +1149,7 @@ export const MultiAssetDataProvider = {
         change_1d_pct: Number(chg1d.toFixed(2)),
         change_20d_pct: Number(chg20d.toFixed(2)),
         unit,
+        as_of_ts: lastTs,
       };
     };
 
@@ -1170,6 +1182,16 @@ export const MultiAssetDataProvider = {
     parts.push(`Risk Mood: ${risk_mood_label}`);
     parts.push(regime);
 
+    const tsList = [dxy?.as_of_ts, us10y?.as_of_ts, vix?.as_of_ts].filter(
+      (t): t is number => typeof t === 'number' && Number.isFinite(t)
+    );
+    const latestMacroTs = tsList.length > 0 ? Math.max(...tsList) : Date.now();
+    const asOfIso = new Date(latestMacroTs).toISOString();
+    const asOfLabel = `Makro bar ${new Date(latestMacroTs).toLocaleDateString('sr-RS', {
+      day: '2-digit',
+      month: '2-digit',
+    })}`;
+
     const info: MacroContextInfo = {
       dxy,
       us10y,
@@ -1178,6 +1200,8 @@ export const MultiAssetDataProvider = {
       risk_mood_label,
       regime,
       summary: parts.join(' · '),
+      as_of_iso: asOfIso,
+      as_of_label: asOfLabel,
     };
     marketCache.set(cacheKey, info, 600);
     return info;

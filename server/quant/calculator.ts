@@ -9,6 +9,7 @@ import {
   type MarketStructureInfo,
   type OrderBookZones,
   type RelativeStrengthInfo,
+  type RiskBreakdownInfo,
   type RssHeadlineItem,
   type SecEdgarFundamentals,
   type SetupQuality,
@@ -831,15 +832,47 @@ export function calcStrategyPositionSizing(
   entryLow: number,
   entryHigh: number,
   stopLoss: number,
-  riskCapPct = 1.0
-): { entryMid: number; stopDistancePct: number; positionSizePct: number } {
+  riskCapPct = 1.0,
+  maxExposureCapPct = 25.0
+): {
+  entryMid: number;
+  stopDistancePct: number;
+  riskBasedSizePct: number;
+  exposureCapPct: number;
+  cappedPositionSizePct: number;
+  isExposureCapped: boolean;
+  effectiveRiskPct: number;
+  positionSizePct: number;
+} {
   const entryMid = (entryLow + entryHigh) / 2;
   if (!(entryMid > 0) || !(stopLoss > 0)) {
-    return { entryMid: Math.max(0, entryMid), stopDistancePct: 0, positionSizePct: 0 };
+    return {
+      entryMid: Math.max(0, entryMid),
+      stopDistancePct: 0,
+      riskBasedSizePct: 0,
+      exposureCapPct: Number(maxExposureCapPct.toFixed(1)),
+      cappedPositionSizePct: 0,
+      isExposureCapped: false,
+      effectiveRiskPct: 0,
+      positionSizePct: 0,
+    };
   }
   const stopDistancePct = Number((Math.max(0.1, (Math.abs(entryMid - stopLoss) / entryMid) * 100)).toFixed(2));
-  const positionSizePct = Number(((riskCapPct / stopDistancePct) * 100).toFixed(1));
-  return { entryMid, stopDistancePct, positionSizePct };
+  const riskBasedSizePct = Number(((riskCapPct / stopDistancePct) * 100).toFixed(1));
+  const exposureCapPct = Number(maxExposureCapPct.toFixed(1));
+  const cappedPositionSizePct = Number(Math.min(riskBasedSizePct, exposureCapPct).toFixed(1));
+  const isExposureCapped = riskBasedSizePct > exposureCapPct;
+  const effectiveRiskPct = Number(((cappedPositionSizePct * stopDistancePct) / 100).toFixed(2));
+  return {
+    entryMid,
+    stopDistancePct,
+    riskBasedSizePct,
+    exposureCapPct,
+    cappedPositionSizePct,
+    isExposureCapped,
+    effectiveRiskPct,
+    positionSizePct: cappedPositionSizePct,
+  };
 }
 
 export function calcSwingTradeSetup(params: {
@@ -1167,6 +1200,11 @@ export function calcSwingTradeSetup(params: {
       net_risk_reward: calcDirRR('SHORT', pbMid, pbStop, pbT1, true),
       stop_distance_pct: pbSizing.stopDistancePct,
       position_size_pct: pbSizing.positionSizePct,
+      risk_based_size_pct: pbSizing.riskBasedSizePct,
+      capped_position_size_pct: pbSizing.cappedPositionSizePct,
+      exposure_cap_pct: pbSizing.exposureCapPct,
+      is_exposure_capped: pbSizing.isExposureCapped,
+      effective_risk_pct: pbSizing.effectiveRiskPct,
       invalidation: `Dnevno zatvaranje iznad $${fmt(pbStop)} poništava SHORT tezu i zahteva izlaz iz kratke pozicije.`,
     };
 
@@ -1194,6 +1232,11 @@ export function calcSwingTradeSetup(params: {
       net_risk_reward: calcDirRR('SHORT', bdMid, bdStop, bdT1, true),
       stop_distance_pct: bdSizing.stopDistancePct,
       position_size_pct: bdSizing.positionSizePct,
+      risk_based_size_pct: bdSizing.riskBasedSizePct,
+      capped_position_size_pct: bdSizing.cappedPositionSizePct,
+      exposure_cap_pct: bdSizing.exposureCapPct,
+      is_exposure_capped: bdSizing.isExposureCapped,
+      effective_risk_pct: bdSizing.effectiveRiskPct,
       invalidation: `Povratak i zatvaranje iznad $${fmt(bdStop)} poništava breakdown SHORT setup i zahteva zatvaranje pozicije.`,
     };
   } else {
@@ -1225,6 +1268,11 @@ export function calcSwingTradeSetup(params: {
       net_risk_reward: calcDirRR('LONG', pbMid, pbStop, pbT1, true),
       stop_distance_pct: pbSizing.stopDistancePct,
       position_size_pct: pbSizing.positionSizePct,
+      risk_based_size_pct: pbSizing.riskBasedSizePct,
+      capped_position_size_pct: pbSizing.cappedPositionSizePct,
+      exposure_cap_pct: pbSizing.exposureCapPct,
+      is_exposure_capped: pbSizing.isExposureCapped,
+      effective_risk_pct: pbSizing.effectiveRiskPct,
       invalidation: `Dnevno zatvaranje ispod $${fmt(pbStop)} poništava LONG pullback scenario i aktivira izlaz iz pozicije.`,
     };
 
@@ -1258,6 +1306,11 @@ export function calcSwingTradeSetup(params: {
       net_risk_reward: calcDirRR('LONG', boMid, boStop, boT1, true),
       stop_distance_pct: boSizing.stopDistancePct,
       position_size_pct: boSizing.positionSizePct,
+      risk_based_size_pct: boSizing.riskBasedSizePct,
+      capped_position_size_pct: boSizing.cappedPositionSizePct,
+      exposure_cap_pct: boSizing.exposureCapPct,
+      is_exposure_capped: boSizing.isExposureCapped,
+      effective_risk_pct: boSizing.effectiveRiskPct,
       invalidation: `Povratak i zatvaranje ispod $${fmt(boStop)} poništava breakout LONG tezu (lažni proboj) i zahteva izlaz iz pozicije.`,
     };
   }
@@ -1803,12 +1856,27 @@ export function buildQuantitativeAnalysis(params: {
   }
 
   const atrPct = typeof fullIndicators.ATR_pct === 'number' ? fullIndicators.ATR_pct : Math.abs(change24h);
-  const riskLevel =
+  const riskLevel: 'LOW' | 'MEDIUM' | 'HIGH' =
     atrPct > 5 || Math.abs(change24h) > 5 || Boolean(newsSentimentData.earnings_alert)
       ? 'HIGH'
       : atrPct > 2.2
         ? 'MEDIUM'
         : 'LOW';
+  const suggestedRiskCap = atrPct >= 5 || riskLevel === 'HIGH' ? 0.5 : 1.0;
+  const marketTrendRisk =
+    anyBearRegime && obvTrend === 'DISTRIBUCIJA'
+      ? `Povišen (${trendRegime} · OBV ${obvTrend})`
+      : anyBearRegime
+        ? `Povišen (${trendRegime})`
+        : trendRegime === 'TRANSITION' || trendRegime === 'RANGE'
+          ? `Umeren (${trendRegime})`
+          : `Kontrolisan (${trendRegime})`;
+  const riskBreakdown: RiskBreakdownInfo = {
+    overall_level: riskLevel,
+    market_trend_risk: marketTrendRisk,
+    volatility_risk: `${riskLevel} (ATR ${atrPct.toFixed(2)}%)`,
+    position_risk: `Ograničen (maks. ${suggestedRiskCap}% na SL · limit 25% portfolija)`,
+  };
 
   const catalysts: string[] = [];
   catalysts.push(
@@ -1886,6 +1954,7 @@ export function buildQuantitativeAnalysis(params: {
     catalysts: catalysts.slice(0, 5),
     recommendation,
     risk_level: riskLevel,
+    risk_breakdown: riskBreakdown,
     forecast,
     trade_setup: tradeSetup,
     market_structure: marketStructure ?? null,

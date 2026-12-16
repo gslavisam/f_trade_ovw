@@ -180,6 +180,49 @@ function pickLatestFact(
   };
 }
 
+function pickFactForEnd(
+  gaap: Record<string, { units?: Record<string, SecFactUnit[]> }> | undefined,
+  concepts: string[],
+  targetEnd: string | undefined,
+  unitKey = 'USD'
+): { val: number; end: string; form: string; filed: string } | null {
+  if (!gaap) return null;
+  if (!targetEnd) return pickLatestFact(gaap, concepts, unitKey, 'instant');
+  const candidates: Array<{
+    val: number;
+    end: string;
+    form: string;
+    filed: string;
+    conceptIdx: number;
+  }> = [];
+  concepts.forEach((concept, conceptIdx) => {
+    const units = gaap[concept]?.units?.[unitKey];
+    if (!Array.isArray(units)) return;
+    for (const u of units) {
+      if (
+        typeof u.val !== 'number' ||
+        !Number.isFinite(u.val) ||
+        u.end !== targetEnd ||
+        !u.filed ||
+        !['10-K', '10-Q', '20-F', '40-F'].includes(u.form || '')
+      ) {
+        continue;
+      }
+      candidates.push({
+        val: u.val,
+        end: String(u.end),
+        form: String(u.form),
+        filed: String(u.filed),
+        conceptIdx,
+      });
+    }
+  });
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.filed.localeCompare(a.filed) || a.conceptIdx - b.conceptIdx);
+  const top = candidates[0];
+  return { val: top.val, end: top.end, form: top.form, filed: top.filed };
+}
+
 function computeTtmFromQuarters(
   gaap: Record<string, { units?: Record<string, SecFactUnit[]> }> | undefined,
   concepts: string[],
@@ -303,17 +346,37 @@ export const SecEdgarProvider = {
       'USD',
       'instant'
     );
-    const debtLong = pickLatestFact(
+    const balanceSheetDate = cash?.end;
+    const stiFact = pickFactForEnd(
       gaap,
-      ['LongTermDebtNoncurrent', 'LongTermDebtAndCapitalLeaseObligations', 'LongTermDebt'],
-      'USD',
-      'instant'
+      ['ShortTermInvestments', 'MarketableSecuritiesCurrent', 'AvailableForSaleSecuritiesDebtSecuritiesCurrent'],
+      balanceSheetDate,
+      'USD'
     );
-    const debtShort = pickLatestFact(
+    const cashAndStiFact = pickFactForEnd(
+      gaap,
+      ['CashCashEquivalentsAndShortTermInvestments'],
+      balanceSheetDate,
+      'USD'
+    );
+    const debtLong =
+      pickFactForEnd(
+        gaap,
+        ['LongTermDebtNoncurrent', 'LongTermDebtAndCapitalLeaseObligations', 'LongTermDebt'],
+        balanceSheetDate,
+        'USD'
+      ) ??
+      pickLatestFact(
+        gaap,
+        ['LongTermDebtNoncurrent', 'LongTermDebtAndCapitalLeaseObligations', 'LongTermDebt'],
+        'USD',
+        'instant'
+      );
+    const debtShort = pickFactForEnd(
       gaap,
       ['LongTermDebtCurrent', 'ShortTermBorrowings', 'DebtCurrent'],
-      'USD',
-      'instant'
+      debtLong?.end ?? balanceSheetDate,
+      'USD'
     );
     const ocfAnnual = pickLatestFact(
       gaap,
@@ -368,8 +431,23 @@ export const SecEdgarProvider = {
     const totalDebt =
       debtLong || debtShort ? (debtLong?.val || 0) + (debtShort?.val || 0) : null;
     const cashVal = cash?.val ?? null;
+    const stiVal = stiFact?.val ?? null;
+    const cashPlusStiVal =
+      cashAndStiFact?.val ??
+      (cashVal !== null && stiVal !== null ? cashVal + stiVal : null);
     const netDebt =
       totalDebt !== null && cashVal !== null ? totalDebt - cashVal : null;
+    const netDebtInclSti =
+      totalDebt !== null && cashPlusStiVal !== null ? totalDebt - cashPlusStiVal : null;
+    const cashCoveragePct =
+      cashVal !== null && totalDebt !== null && totalDebt > 0
+        ? Math.round((cashVal / totalDebt) * 100)
+        : null;
+    const effectiveBsDate = balanceSheetDate || debtLong?.end;
+    const balanceSheetScope =
+      totalDebt !== null && cashVal !== null && netDebt !== null
+        ? `Bilans (${effectiveBsDate || 'N/A'}): Neto dug = Ukupan dug (${formatCompactUsd(totalDebt)}) − Gotovina i ekvivalenti (${formatCompactUsd(cashVal)}) = ${formatCompactUsd(netDebt)} | Pokriće gotovinom = ${cashCoveragePct !== null ? `${cashCoveragePct}%` : 'N/A'}${stiVal !== null && cashPlusStiVal !== null && netDebtInclSti !== null ? ` (isključuje ${formatCompactUsd(stiVal)} kratkoročnih ulaganja; sa njima Cash+STI=${formatCompactUsd(cashPlusStiVal)}, neto dug=${formatCompactUsd(netDebtInclSti)})` : ''}`
+        : undefined;
     const ocfVal = ocfAnnual?.val ?? null;
     const capexVal = capexAnnual?.val ?? null;
     const samePeriodForFcf =
@@ -385,10 +463,12 @@ export const SecEdgarProvider = {
     const ttmRevVal = revTtm && (!revAnnual?.end || revTtm.latestEnd >= revAnnual.end) ? revTtm.val : null;
     const ttmEbitVal = ebitTtm && (!ebitAnnual?.end || ebitTtm.latestEnd >= ebitAnnual.end) ? ebitTtm.val : null;
     const ttmNetVal = netIncTtm && (!netIncAnnual?.end || netIncTtm.latestEnd >= netIncAnnual.end) ? netIncTtm.val : null;
+    const ttmOcfVal = ocfTtm && (!ocfAnnual?.end || ocfTtm.latestEnd >= ocfAnnual.end) ? ocfTtm.val : null;
+    const ttmCapexVal = capexTtm && (!capexAnnual?.end || capexTtm.latestEnd >= capexAnnual.end) ? capexTtm.val : null;
     const ttmFcfVal =
-      ocfTtm && capexTtm && ocfTtm.latestEnd === capexTtm.latestEnd
+      ocfTtm && capexTtm && ocfTtm.latestEnd === capexTtm.latestEnd && ttmOcfVal !== null
         ? ocfTtm.val - Math.abs(capexTtm.val)
-        : ocfTtm?.val ?? null;
+        : ttmOcfVal;
     const ttmPeriodLabel = revTtm
       ? `TTM (${revTtm.earliestEnd.slice(0, 7)} – ${revTtm.latestEnd.slice(0, 7)})`
       : ocfTtm
@@ -485,14 +565,22 @@ export const SecEdgarProvider = {
       net_income: netIncAnnual?.val ?? null,
       eps_diluted: epsAnnual?.val ?? null,
       cash_and_equivalents: cashVal,
+      short_term_investments: stiVal,
+      cash_and_short_term_investments: cashPlusStiVal,
       total_debt: totalDebt,
       net_debt: netDebt,
+      net_debt_incl_sti: netDebtInclSti,
+      cash_coverage_pct: cashCoveragePct,
+      balance_sheet_date: effectiveBsDate,
+      balance_sheet_scope: balanceSheetScope,
       operating_cash_flow: ocfVal,
       capex: capexVal,
       free_cash_flow: fcfVal,
       ttm_revenue: ttmRevVal,
       ttm_operating_income: ttmEbitVal,
       ttm_net_income: ttmNetVal,
+      ttm_operating_cash_flow: ttmOcfVal,
+      ttm_capex: ttmCapexVal,
       ttm_free_cash_flow: ttmFcfVal,
       ttm_period_label: ttmPeriodLabel,
       one_time_gain_anomaly: oneTimeGainAnomaly,

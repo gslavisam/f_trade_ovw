@@ -9,6 +9,7 @@ import {
 import {
   buildQuantitativeAnalysis,
   buildSignalExplanation,
+  calcStrategyPositionSizing,
   calcSwingTradeSetup,
   computeFullIndicators,
   computeMarketStructure,
@@ -41,13 +42,15 @@ import {
 } from '../providers/tradingViewProvider.ts';
 import {
   buildQuantitativeReport,
+  deriveHorizonOutlooks,
   normalizeEkavicaText,
   sanitizeNarrativeEnrichment,
+  validateReportConsistency,
 } from '../quant/reportBuilder.ts';
 import { computeScreenerHeaderCards } from '../../shared/screenerStats.ts';
 import { runForecastEngine } from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
-import { isEtfAsset, isStablecoinAsset } from '../types.ts';
+import { isEtfAsset, isStablecoinAsset, type SwingTradeSetup } from '../types.ts';
 import { SmartCache } from '../cacheManager.ts';
 import {
   clampInt,
@@ -62,6 +65,11 @@ import {
   buildTradingViewUrl,
   getNewsImpactTag,
 } from '../../src/utils/tradingView.ts';
+import {
+  buildMarketIntelligenceSynthesis,
+  INDICATOR_COMBINATION_RULES,
+  INDICATOR_GUIDE_CATALOG,
+} from '../../src/utils/indicatorGuide.ts';
 
 function makeHistory(count: number, startPrice: number, dailyDrift: number, volumeTrend: 'up' | 'down' | 'flat'): PriceHistoryPoint[] {
   const out: PriceHistoryPoint[] = [];
@@ -2875,6 +2883,711 @@ describe('Polymarket Gamma API Scoring & Parsing', () => {
   });
 });
 
+describe('3-Level Market Intelligence Guide', () => {
+  it('synthesizes 5 questions, detects indicator conflicts, and builds 3 live-anchored scenarios', () => {
+    const ctx = {
+      ticker: 'TEST',
+      assetName: 'Test Instrument',
+      assetType: 'stock',
+      currentPrice: 48500,
+      indicators: {
+        SMA_20: 50192.63,
+        EMA_20: 50335.83,
+        SMA_50: 51308.94,
+        SMA_200: 50828.28,
+        Dist_SMA200_pct: -4.6,
+        ADX_14: 24.9,
+        Plus_DI_14: 14,
+        Minus_DI_14: 35,
+        RSI_14: 33.03,
+        RSI_5d_change: -11.7,
+        MACD: -548.62,
+        MACD_signal: -390.41,
+        MACD_histogram: -158.21,
+        Stochastic_K: 0.2,
+        Williams_R: -99.8,
+        ATR_14: 719.6,
+        ATR_pct: 1.48,
+        BB_lower: 48256.33,
+        BB_upper: 52128.94,
+        Low_52W: 45057.28,
+        High_52W: 54744.33,
+        RVOL: 0.83,
+        OBV_trend_pct: -42.5,
+      },
+      trendRegime: 'DOWNTREND' as const,
+      momentumConf: 'CONFIRMED_BEAR',
+      divergence: 'NONE' as const,
+      macdHistDir: 'FALLING' as const,
+      rvol: 0.83,
+      obvTrend: 'DISTRIBUCIJA' as const,
+      marketStructure: {
+        nearest_support: 48014.56,
+        nearest_resistance: 48913.74,
+        support_levels: [48014.56],
+        resistance_levels: [48913.74],
+        dist_to_support_pct: 1.0,
+        dist_to_support_atr: 0.67,
+        dist_to_resistance_pct: 0.85,
+        dist_to_resistance_atr: 0.58,
+        breakout_confirmed: false,
+        entry_caution: true,
+      },
+      relStrength: {
+        benchmark: 'S&P 500',
+        asset_return_30d: -7.26,
+        benchmark_return_30d: -8.01,
+        spread_pct: 0.75,
+        status: 'INLINE' as const,
+      },
+    };
 
+    const synthesis = buildMarketIntelligenceSynthesis(ctx);
+    assert.equal(synthesis.fiveQuestions.length, 5);
+    assert.deepEqual(
+      synthesis.fiveQuestions.map((q) => q.pillar),
+      ['Pravac', 'Snaga', 'Potvrda', 'Rizik', 'Kontekst']
+    );
+    assert.equal(synthesis.scenarios.length, 3);
+    assert.ok(synthesis.scenarios[0].conditions.some((c) => c.includes('48,014.56')));
+
+    const takeawayTitles = synthesis.takeaways.map((t) => t.title);
+    assert.ok(takeawayTitles.some((t) => t.includes('Raskorak između istorijskih proseka')));
+    assert.ok(takeawayTitles.some((t) => t.includes('Ekstremna kratkoročna slabost')));
+    assert.ok(takeawayTitles.some((t) => t.includes('bez snažne potvrde volumena')));
+    assert.ok(takeawayTitles.some((t) => t.includes('Relativna otpornost uprkos negativnom prinosu')));
+
+    const momEval = INDICATOR_GUIDE_CATALOG.momentum_conf.evaluate(ctx);
+    assert.ok(momEval.summary.includes('odvojeno od klasične divergencije'));
+    const obvEval = INDICATOR_GUIDE_CATALOG.obv.evaluate(ctx);
+    assert.ok(obvEval.currentValue.includes('DISTRIBUCIJA'));
+  });
+});
+
+describe('Financial Intelligence Report v2 & Capped Risk Sizing (Phases 1-4)', () => {
+  it('enforces Phase 1 Market Intelligence phrasing, Scenario A/B refinements, and OBV+RVOL rule cleanup', () => {
+    const synth = buildMarketIntelligenceSynthesis({
+      ticker: 'NVDA',
+      assetName: 'NVIDIA Corp.',
+      assetType: 'stock',
+      currentPrice: 485,
+      indicators: {
+        SMA_20: 501.9,
+        SMA_50: 513.1,
+        SMA_200: 508.3,
+        Dist_SMA200_pct: -4.6,
+        ADX_14: 24.9,
+        Plus_DI_14: 14,
+        Minus_DI_14: 35,
+        RSI_14: 33.0,
+        RSI_5d_change: -11.7,
+        MACD: -5.48,
+        MACD_signal: -3.9,
+        MACD_histogram: -1.58,
+        ATR_14: 7.2,
+        ATR_pct: 1.48,
+        BB_lower: 482.5,
+        BB_upper: 521.3,
+        Low_52W: 450.5,
+        High_52W: 547.4,
+        RVOL: 0.83,
+        OBV_trend_pct: -18.5,
+      },
+      trendRegime: 'DOWNTREND',
+      momentumConf: 'CONFIRMED_BEAR',
+      divergence: 'NONE',
+      macdHistDir: 'FALLING',
+      rvol: 0.83,
+      obvTrend: 'DISTRIBUCIJA',
+      marketStructure: {
+        nearest_support: 480.1,
+        nearest_resistance: 489.1,
+        support_levels: [480.1],
+        resistance_levels: [489.1],
+        dist_to_support_pct: 1.0,
+        dist_to_support_atr: 0.67,
+        dist_to_resistance_pct: 0.85,
+        dist_to_resistance_atr: 0.58,
+        breakout_confirmed: false,
+        entry_caution: true,
+      },
+    });
+
+    const strengthQ = synth.fiveQuestions.find((q) => q.pillar === 'Snaga');
+    assert.ok(strengthQ?.conclusion.includes('blizu uobičajenog praga od 25'));
+    assert.ok(!strengthQ?.conclusion.includes('pune snage'));
+
+    const riskQ = synth.fiveQuestions.find((q) => q.pillar === 'Rizik');
+    assert.ok(riskQ?.statusLabel?.includes('Strukturni rizik'));
+    assert.notEqual(riskQ?.statusLabel, 'Neutralno');
+
+    // Scenario A: MACD histogram separated from RSI(14) + multi-period ADX rise
+    const scenarioA = synth.scenarios[0];
+    assert.ok(scenarioA.conditions.some((c) => c.includes('rast ADX-a kroz više perioda')));
+    assert.ok(scenarioA.conditions.some((c) => c.includes('MACD histogram nastavlja da slabi')));
+    assert.ok(scenarioA.conditions.some((c) => c.includes('RSI(14) ostaje ispod 45')));
+
+    // Scenario B: Early vs stronger SMA(20) confirmation
+    const scenarioB = synth.scenarios[1];
+    assert.ok(scenarioB.conditions.some((c) => c.includes('Rana potvrda:')));
+    assert.ok(scenarioB.conditions.some((c) => c.includes('Snažnija potvrda:')));
+
+    const obvRule = INDICATOR_COMBINATION_RULES.find((r) => r.indicators.includes('OBV'));
+    assert.ok(obvRule);
+    assert.ok(!obvRule.meaning.toLowerCase().includes('institucionalnog'));
+    assert.ok(!obvRule.caution.toLowerCase().includes('institucionalnog'));
+  });
+
+  it('caps position sizing at 25% exposure, calculates effective SL risk, and separates risk dimensions', () => {
+    const tightSl = calcStrategyPositionSizing(99.5, 100.5, 98.5, 1.0, 25.0);
+    // Entry mid = 100, stop = 98.5 -> 1.5% SL -> Risk-based = 66.7%, capped = 25%, effective risk = 25% * 1.5% = 0.38%
+    assert.equal(tightSl.stopDistancePct, 1.5);
+    assert.equal(tightSl.riskBasedSizePct, 66.7);
+    assert.equal(tightSl.exposureCapPct, 25);
+    assert.equal(tightSl.cappedPositionSizePct, 25);
+    assert.equal(tightSl.positionSizePct, 25);
+    assert.equal(tightSl.isExposureCapped, true);
+    assert.equal(tightSl.effectiveRiskPct, 0.38);
+
+    const wideSl = calcStrategyPositionSizing(98, 102, 92, 1.0, 25.0);
+    // Entry mid = 100, stop = 92 -> 8% SL -> Risk-based = 12.5%, not capped
+    assert.equal(wideSl.isExposureCapped, false);
+    assert.equal(wideSl.cappedPositionSizePct, 12.5);
+    assert.equal(wideSl.effectiveRiskPct, 1.0);
+
+    const history = makeHistory(260, 100, 0.001, 'up');
+    const lastPx = history[history.length - 1].price;
+    const ind = computeFullIndicators(history);
+    const regime = deriveMarketRegimeContext(lastPx, ind);
+    const marketStructure = computeMarketStructure({ history, price: lastPx, indicators: ind, rvol: regime.rvol, direction: 'LONG' });
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Apple Inc.',
+      ticker: 'AAPL',
+      assetType: 'stock',
+      price: lastPx,
+      change24h: 0.4,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+      marketStructure,
+    }) as {
+      risk_breakdown?: {
+        overall_level: string;
+        market_trend_risk: string;
+        volatility_risk: string;
+        position_risk: string;
+      };
+      trade_setup?: {
+        pullback_strategy?: { capped_position_size_pct?: number; effective_risk_pct?: number };
+        breakout_strategy?: { capped_position_size_pct?: number; effective_risk_pct?: number };
+      };
+    };
+
+    assert.ok(quant.risk_breakdown);
+    assert.ok(quant.risk_breakdown.market_trend_risk.length > 0);
+    assert.ok(quant.risk_breakdown.volatility_risk.length > 0);
+    assert.ok(quant.risk_breakdown.position_risk.includes('25'));
+    assert.ok(quant.trade_setup?.pullback_strategy?.capped_position_size_pct !== undefined);
+    assert.ok(quant.trade_setup?.breakout_strategy?.effective_risk_pct !== undefined);
+  });
+
+  it('builds Report v2 with 5-question summary, conflict table, Forecast vs Swing comparison, capped sizing, and independent SLs', () => {
+    const history = makeHistory(260, 180, -0.0005, 'flat');
+    const lastPx = history[history.length - 1].price;
+    const ind = computeFullIndicators(history);
+    ind.ADX_14 = 24.9;
+    ind.Plus_DI_14 = 14;
+    ind.Minus_DI_14 = 35;
+    ind.RSI_14 = 34.5;
+    ind.ATR_pct = 1.48;
+    ind.RVOL = 0.83;
+
+    const regime = deriveMarketRegimeContext(lastPx, ind);
+    const marketStructure = computeMarketStructure({ history, price: lastPx, indicators: ind, rvol: regime.rvol, direction: 'LONG' });
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Microsoft Corp.',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      price: lastPx,
+      change24h: -1.1,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: {
+        benchmark: 'S&P 500',
+        asset_return_30d: -4.5,
+        benchmark_return_30d: -7.2,
+        spread_pct: 2.7,
+        status: 'OUTPERFORM',
+      },
+      premiumNews: [],
+      marketStructure,
+    });
+    const quantSetup = quant.trade_setup as SwingTradeSetup;
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'Microsoft Corp.',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      price: lastPx,
+      change: -1.1,
+      series: history.slice(-10).map((p) => p.price),
+      ind: { ...ind, OBV_trend_pct: -14.2 },
+      trendRegime: regime.trend_regime,
+      rvol: 0.83,
+      obvTrend: 'DISTRIBUCIJA',
+      relativeStrength: {
+        benchmark: 'S&P 500',
+        asset_return_30d: -4.5,
+        benchmark_return_30d: -7.2,
+        spread_pct: 2.7,
+        status: 'OUTPERFORM',
+      },
+      orderBookZones: null,
+      futures: null,
+      l2Summary: '',
+      regimeDetail: {
+        adx14: ind.ADX_14,
+        plus_di: ind.Plus_DI_14,
+        minus_di: ind.Minus_DI_14,
+        sma50_slope_pct: ind.SMA_50_slope_pct,
+        sma200_slope_pct: ind.SMA_200_slope_pct,
+        dist_sma200_pct: ind.Dist_SMA200_pct,
+        rsi_change_5d: ind.RSI_5d_change,
+        macd_hist_direction: regime.macd_hist_direction,
+        divergence: regime.divergence,
+        momentum_confirmation: regime.momentum_confirmation,
+      },
+      forecastEngine: {
+        status: 'FULL',
+        observations_count: 260,
+        min_recommended_observations: 120,
+        min_experimental_observations: 60,
+        calendar_label: 'trgovački dani',
+        selected_model: 'EXPONENTIAL_SMOOTHING',
+        model_label: 'Damped Trend (Holt)',
+        model_scores: [{ model: 'EXPONENTIAL_SMOOTHING', label: 'Damped Trend (Holt)', avg_mape_pct: 1.9, avg_rmse_pct: 2.4 }],
+        horizons: [
+          {
+            horizon_days: 3,
+            calendar_unit: 'trgovačkih dana',
+            expected_price: Number((lastPx * 1.003).toFixed(2)),
+            expected_change_pct: 0.3,
+            interval_low: Number((lastPx * 0.96).toFixed(2)),
+            interval_high: Number((lastPx * 1.04).toFixed(2)),
+            interval_pct_low: -4.0,
+            interval_pct_high: 4.0,
+            nominal_coverage_pct: 80,
+            historical_mape_pct: 1.6,
+            historical_mae: 2.5,
+            empirical_coverage_pct: 81.2,
+            sample_count: 140,
+          },
+          {
+            horizon_days: 7,
+            calendar_unit: 'trgovačkih dana',
+            expected_price: Number((lastPx * 1.006).toFixed(2)),
+            expected_change_pct: 0.6,
+            interval_low: Number((lastPx * 0.94).toFixed(2)),
+            interval_high: Number((lastPx * 1.05).toFixed(2)),
+            interval_pct_low: -6.0,
+            interval_pct_high: 5.0,
+            nominal_coverage_pct: 80,
+            historical_mape_pct: 2.3,
+            historical_mae: 3.6,
+            empirical_coverage_pct: 79.4,
+            sample_count: 136,
+          },
+          {
+            horizon_days: 14,
+            calendar_unit: 'trgovačkih dana',
+            expected_price: Number((lastPx * 1.01).toFixed(2)),
+            expected_change_pct: 1.0,
+            interval_low: Number((lastPx * 0.92).toFixed(2)),
+            interval_high: Number((lastPx * 1.06).toFixed(2)),
+            interval_pct_low: -8.0,
+            interval_pct_high: 6.0,
+            nominal_coverage_pct: 80,
+            historical_mape_pct: 3.1,
+            historical_mae: 4.9,
+            empirical_coverage_pct: 80.5,
+            sample_count: 130,
+          },
+        ],
+        note: 'Empirijska ocena.',
+      },
+      news: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih tržišta.',
+      marketStructure,
+      dataQuality: {
+        status: 'VERIFIED',
+        as_of: '2026-04-12T20:00:00Z',
+        as_of_label: '2026-04-12 Close',
+        session: 'CLOSED',
+        source: 'Yahoo Finance',
+        adjustment: 'SPLIT_ADJUSTED',
+        bars_count: 260,
+        min_bars_required: 200,
+        currency: 'USD',
+        missing_fields: [],
+      },
+    });
+
+    assert.ok(isCompleteReport(report));
+    assert.match(report, /\*\*Quant Engine:\*\* v2\.1 \| \*\*Self-Check:\*\* PASS \(\d+\/\d+\)/);
+    assert.match(report, /Market Intelligence Summary \(5 pitanja\)/);
+    assert.match(report, /\*\*DATA \(Izmerene vrednosti\):\*\*/);
+    assert.match(report, /Ključni konflikti i tržišne nijanse/);
+    assert.match(report, /Forecast vs\. Swing Ciljevi/);
+    assert.match(report, /Final Notional Exposure = MIN\(Risk-Based Size, 25% Exposure Cap\)/);
+    assert.match(report, /Short-Term Technical Outlook/);
+    assert.match(report, /Long-Term Fundamental Context/);
+    assert.match(report, /Statistical Forecast/);
+    assert.match(report, /×ATR/);
+    assert.match(report, /Tržišni \/ Trend rizik/);
+    assert.match(report, /\*Rizik volatilnosti:\*/);
+    assert.match(report, /Strategija A \(\$\d+\.\d+\), Strategija B \(\$\d+\.\d+\), Spot referenca \(\$\d+\.\d+\)/);
+
+    const promptPair = buildFinancialReportPrompts({
+      instrumentName: 'Microsoft Corp.',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      resolvedAssetType: 'stock',
+      resolvedAssetId: 'msft',
+      today: '2026-04-12',
+      price: lastPx,
+      change: -1.1,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      regime,
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: {
+        market_outlook: quant.market_outlook,
+        trade_action: quant.trade_action,
+        setup_status: quant.setup_status,
+        risk_level: quant.risk_level,
+        risk_breakdown: quant.risk_breakdown,
+      },
+      quantSetup: quantSetup!,
+      latestDollarVol: 2_500_000_000,
+      newsResult: { sentiment_category: 'NEUTRAL' },
+      heads: [],
+      polyResult: 'Nema',
+    });
+
+    assert.match(promptPair.systemMsg, /Financial Intelligence Report v2\.1/);
+    assert.match(promptPair.systemMsg, /MIN\(Risk-Based veličina, 25% Exposure Cap\)/);
+    assert.match(promptPair.userMsg, /Ključni konflikti i tržišne nijanse/);
+    assert.match(promptPair.userMsg, /Statistička prognoza \(Forecast Engine v1\) vs\. Swing Ciljevi/);
+    assert.match(promptPair.userMsg, /Final = MIN\(Risk-Based, 25% Cap\)/);
+  });
+
+  it('P0.1: SHORT entry_caution near support never claims price is right below resistance', () => {
+    const synthesis = buildMarketIntelligenceSynthesis({
+      assetName: 'Microsoft Corp.',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      currentPrice: 428.19,
+      indicators: {
+        ADX_14: 26.5,
+        Plus_DI_14: 14.0,
+        Minus_DI_14: 34.0,
+        ATR_14: 14.96,
+        ATR_pct: 3.49,
+        RSI_14: 44.2,
+        RSI_5d_change: -2.1,
+        MACD_histogram: -1.4,
+        SMA_200: 452.0,
+        Dist_SMA200_pct: -5.27,
+        Pos_52W_pct: 28,
+      },
+      trendRegime: 'DOWNTREND',
+      rvol: 1.08,
+      obvTrend: 'NEUTRALNO',
+      momentumConf: 'CONFIRMED_BEAR',
+      marketStructure: {
+        nearest_support: 423.91,
+        nearest_resistance: 446.13,
+        dist_to_support_pct: 1.0,
+        dist_to_resistance_pct: 4.19,
+        dist_to_support_atr: 0.29,
+        dist_to_resistance_atr: 1.2,
+        support_levels: [423.91, 415.0],
+        resistance_levels: [446.13, 460.0],
+        breakout_confirmed: false,
+        entry_caution: true,
+        entry_caution_reason: 'Cena je neposredno iznad podrške ($423.91, 0.29×ATR).',
+      },
+    });
+
+    const riskPillar = synthesis.fiveQuestions.find((q) => q.pillar === 'Rizik');
+    assert.ok(riskPillar);
+    assert.equal(riskPillar.statusLabel, 'Strukturni rizik: neposredno iznad podrške');
+    assert.doesNotMatch(riskPillar.conclusion, /neposredno ispod otpora/i);
+    assert.match(riskPillar.conclusion, /0\.29×ATR/);
+    assert.match(riskPillar.conclusion, /1\.20×ATR/);
+  });
+
+  it('P0.2 & P0.3 & P1: emits Forecast Calibration Warning, explicit SEC debt/cash/STI formulas, Target ATR distances, and catches injected errors in Self-Check', () => {
+    const history = makeHistory(260, 460, -0.0007, 'down');
+    const lastPx = history[history.length - 1].price;
+    const ind = computeFullIndicators(history);
+    const regime = deriveMarketRegimeContext(lastPx, ind);
+    const marketStructure = computeMarketStructure({
+      history,
+      price: lastPx,
+      indicators: ind,
+      rvol: regime.rvol,
+      direction: 'SHORT',
+    });
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Microsoft Corp.',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      price: lastPx,
+      change24h: -0.9,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+      marketStructure,
+    });
+    const quantSetup = quant.trade_setup as SwingTradeSetup;
+    assert.ok(quantSetup);
+
+    const msftSec = {
+      ticker: 'MSFT',
+      source: 'SEC EDGAR' as const,
+      cik: '0000789019',
+      entity_name: 'Microsoft Corp.',
+      latest_form: '10-Q',
+      as_of_filing_date: '2026-10-28',
+      valuation_basis: 'TTM' as const,
+      valuation_period_label: 'TTM (10-K + 10-Q)',
+      revenue: 331_840_000_000,
+      ttm_revenue: 331_840_000_000,
+      operating_income: 155_260_000_000,
+      ttm_operating_income: 155_260_000_000,
+      net_income: 120_100_000_000,
+      ttm_net_income: 120_100_000_000,
+      operating_cash_flow: 140_000_000_000,
+      ttm_operating_cash_flow: 162_500_000_000,
+      capex: 75_000_000_000,
+      ttm_capex: 97_200_000_000,
+      free_cash_flow: 65_000_000_000,
+      ttm_free_cash_flow: 65_300_000_000,
+      cash_and_equivalents: 20_281_000_000,
+      short_term_investments: 44_228_000_000,
+      cash_and_short_term_investments: 64_509_000_000,
+      total_debt: 35_481_000_000,
+      net_debt: 15_200_000_000,
+      net_debt_incl_sti: -29_028_000_000,
+      cash_coverage_pct: 57,
+      balance_sheet_date: '2026-09-30',
+      balance_sheet_scope: 'CONSOLIDATED',
+      operating_margin_pct: 46.79,
+      market_cap: 3_180_000_000_000,
+      price_to_sales: 9.58,
+      ev_to_ebit: 20.58,
+      fcf_yield_pct: 2.05,
+      fcf_yield_formula: 'TTM FCF ($65.30B) / Market Cap ($3,180.00B)',
+      recent_filings: [{ form: '10-Q', filing_date: '2026-10-28', report_date: '2026-09-30' }],
+    };
+
+    const lowCovForecast = {
+      status: 'FULL' as const,
+      observations_count: 260,
+      min_recommended_observations: 120,
+      min_experimental_observations: 60,
+      calendar_label: 'trgovački dani' as const,
+      selected_model: 'EXPONENTIAL_SMOOTHING' as const,
+      model_label: 'Damped Trend (Holt)',
+      model_scores: [{ model: 'EXPONENTIAL_SMOOTHING' as const, label: 'Damped Trend (Holt)', avg_mape_pct: 1.9, avg_rmse_pct: 2.4 }],
+      horizons: [
+        {
+          horizon_days: 3 as const,
+          calendar_unit: 'trgovačkih dana' as const,
+          expected_price: Number((lastPx * 1.002).toFixed(2)),
+          expected_change_pct: 0.2,
+          interval_low: Number((lastPx * 0.96).toFixed(2)),
+          interval_high: Number((lastPx * 1.04).toFixed(2)),
+          interval_pct_low: -4.0,
+          interval_pct_high: 4.0,
+          nominal_coverage_pct: 80 as const,
+          historical_mape_pct: 1.6,
+          historical_mae: 2.5,
+          empirical_coverage_pct: 83.1,
+          sample_count: 140,
+        },
+        {
+          horizon_days: 7 as const,
+          calendar_unit: 'trgovačkih dana' as const,
+          expected_price: Number((lastPx * 1.005).toFixed(2)),
+          expected_change_pct: 0.5,
+          interval_low: Number((lastPx * 0.94).toFixed(2)),
+          interval_high: Number((lastPx * 1.05).toFixed(2)),
+          interval_pct_low: -6.0,
+          interval_pct_high: 5.0,
+          nominal_coverage_pct: 80 as const,
+          historical_mape_pct: 2.3,
+          historical_mae: 3.6,
+          empirical_coverage_pct: 79.2,
+          sample_count: 136,
+        },
+        {
+          horizon_days: 14 as const,
+          calendar_unit: 'trgovačkih dana' as const,
+          expected_price: Number((lastPx * 1.008).toFixed(2)),
+          expected_change_pct: 0.8,
+          interval_low: Number((lastPx * 0.92).toFixed(2)),
+          interval_high: Number((lastPx * 1.06).toFixed(2)),
+          interval_pct_low: -8.0,
+          interval_pct_high: 6.0,
+          nominal_coverage_pct: 80 as const,
+          historical_mape_pct: 3.1,
+          historical_mae: 4.9,
+          empirical_coverage_pct: 71.4,
+          sample_count: 130,
+        },
+      ],
+      note: 'Empirijska ocena.',
+    };
+
+    ind.ADX_14 = 28.4;
+    ind.Plus_DI_14 = 12.0;
+    ind.Minus_DI_14 = 36.0;
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'Microsoft Corp.',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      price: lastPx,
+      change: -0.9,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      orderBookZones: null,
+      futures: null,
+      l2Summary: '',
+      forecastEngine: lowCovForecast,
+      secFundamentals: msftSec,
+      news: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema aktivnih tržišta.',
+      marketStructure,
+    });
+
+    // P0.2 Calibration warning for 71.4% (8.6 pp below 80%)
+    assert.match(report, /Forecast Calibration Warning/);
+    assert.match(report, /71\.4%/);
+    assert.match(report, /8\.6 pp ispod nominalnih 80%/);
+
+    // P0.3 Explicit SEC Debt, Cash, STI, and Net Debt Formula
+    assert.match(report, /Ukupan dug \$35\.48B/);
+    assert.match(report, /Gotovina \$20\.28B/);
+    assert.match(report, /Neto dug = Ukupan dug \(\$35\.48B\) − Gotovina \(\$20\.28B\) = \$15\.20B/);
+    assert.match(report, /Pokriće gotovinom \(Gotovina \/ Ukupan dug\) = ~57%/);
+    assert.match(report, /kratkoročna ulaganja \(\$44\.23B → Cash\+STI \$64\.51B\)/);
+
+    // P1 Separated horizon outlooks
+    const horizon = deriveHorizonOutlooks({
+      marketOutlook: 'BEARISH',
+      secFundamentals: msftSec,
+      forecastEngine: lowCovForecast,
+    });
+    assert.equal(horizon.shortTermTechnical, 'BEARISH');
+    assert.equal(horizon.longTermFundamental, 'POSITIVE');
+    assert.equal(horizon.statisticalForecast, 'NEUTRAL CENTRAL ESTIMATE');
+    assert.match(report, /Short-Term Technical Outlook:.*BEARISH/);
+    assert.match(report, /Long-Term Fundamental Context:.*POSITIVE/);
+
+    // Self-check passed cleanly
+    assert.match(report, /\*\*Self-Check:\*\* PASS \(5\/5\)/);
+
+    // Prompt builder also surfaces Calibration Warning and SEC STI/OCF formulas
+    const promptPair = buildFinancialReportPrompts({
+      instrumentName: 'Microsoft Corp.',
+      ticker: 'MSFT',
+      assetType: 'stock',
+      resolvedAssetType: 'stock',
+      resolvedAssetId: 'msft',
+      today: '2026-10-30',
+      price: lastPx,
+      change: -0.9,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      regime,
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: {
+        market_outlook: 'BEARISH',
+        trade_action: 'REDUCE',
+        setup_status: 'CONDITIONAL',
+        risk_level: quant.risk_level,
+        risk_breakdown: quant.risk_breakdown,
+      },
+      quantSetup,
+      latestDollarVol: 4_000_000_000,
+      newsResult: { sentiment_category: 'NEUTRAL' },
+      heads: [],
+      polyResult: 'Nema',
+      secFundamentals: msftSec,
+      forecastEngine: lowCovForecast,
+      marketStructure,
+    });
+    assert.match(promptPair.userMsg, /Forecast Calibration Warning/);
+    assert.match(promptPair.userMsg, /Operativni CF=\$162\.50B \| CapEx=\$97\.20B/);
+    assert.match(promptPair.userMsg, /Kratkoročna ulaganja \(STI\)=\$44\.23B/);
+
+    // Negative test: validateReportConsistency catches support/resistance inversion & missing calibration warning
+    const brokenReport = report
+      .replace(/Strukturni rizik:[^|]+/, 'Strukturni rizik: neposredno ispod otpora')
+      .replace(/Forecast Calibration Warning/g, 'RemovedWarning');
+    const spotSz = calcStrategyPositionSizing(lastPx, lastPx, quantSetup.stop_loss, 1, 25);
+    const badCheck = validateReportConsistency({
+      reportText: brokenReport,
+      marketStructure: {
+        nearest_support: lastPx - 4,
+        nearest_resistance: lastPx + 18,
+        dist_to_support_pct: 1.0,
+        dist_to_resistance_pct: 4.2,
+        dist_to_support_atr: 0.29,
+        dist_to_resistance_atr: 1.2,
+        support_levels: [lastPx - 4],
+        resistance_levels: [lastPx + 18],
+        breakout_confirmed: false,
+        entry_caution: true,
+      },
+      forecastEngine: lowCovForecast,
+      secFundamentals: msftSec,
+      spotSizing: spotSz,
+      pbStopLoss: quantSetup.pullback_strategy?.stop_loss ?? null,
+      boStopLoss: quantSetup.breakout_strategy?.stop_loss ?? null,
+    });
+    assert.equal(badCheck.passed, false);
+    assert.ok(badCheck.warnings.some((w) => w.includes('Inverzija podrške/otpora')));
+    assert.ok(badCheck.warnings.some((w) => w.includes('Forecast Calibration Warning')));
+  });
+});
 
 
