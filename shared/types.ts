@@ -64,6 +64,24 @@ export function isEtfAsset(
   return false;
 }
 
+export type {
+  AssetClassKey,
+  AssetClassProfile,
+  EtfProfileInfo,
+  FuturesContractMetadata,
+  FuturesRiskEvaluation,
+} from './assetClassRules.ts';
+
+export {
+  derivePortfolioActionNote,
+  evaluateFuturesContractRisk,
+  isTokenizedRwaAsset,
+  resolveAssetClassProfile,
+  resolveEtfProfile,
+  resolveFuturesContract,
+  resolveIndexProxyHint,
+} from './assetClassRules.ts';
+
 export type TrendRegime =
   | 'STRONG_UPTREND'
   | 'UPTREND'
@@ -71,7 +89,8 @@ export type TrendRegime =
   | 'RANGE'
   | 'DOWNTREND'
   | 'STRONG_DOWNTREND'
-  | 'STABLECOIN';
+  | 'STABLECOIN'
+  | 'TOKENIZED_RWA';
 
 export type MarketOutlook = 'BULLISH' | 'NEUTRAL' | 'BEARISH';
 export type TradeAction = 'BUY' | 'WAIT' | 'HOLD' | 'REDUCE' | 'SELL';
@@ -395,6 +414,10 @@ export type ForecastModelName =
   | 'EXPONENTIAL_SMOOTHING'
   | 'REGULARIZED_TREND_REGRESSION';
 
+export type IntervalModelName = 'ADAPTIVE_EWMA_CONFORMAL' | 'STATIC_EMPIRICAL_CONFORMAL';
+
+export type IntervalQualityStatus = 'CALIBRATED' | 'WARNING' | 'UNVALIDATED';
+
 export interface HorizonForecastResult {
   horizon_days: 3 | 7 | 14;
   calendar_unit: 'trgovačkih dana' | 'kalendarskih dana';
@@ -409,22 +432,52 @@ export interface HorizonForecastResult {
   historical_mape_pct: number;
   historical_mae: number;
   sample_count: number;
+  // Forecast Engine v2 metrics
+  interval_model?: IntervalModelName;
+  interval_model_label?: string;
+  interval_width_pct?: number;
+  interval_score?: number;
+  coverage_error_pp?: number | null;
+  non_overlapping_coverage_pct?: number | null;
+  non_overlapping_samples?: number;
+  interval_quality?: IntervalQualityStatus;
+  ewma_daily_vol_pct?: number | null;
+  ewma_horizon_vol_pct?: number | null;
+  static_empirical_coverage_pct?: number | null;
+  static_interval_score?: number | null;
 }
 
 export interface ForecastEngineResult {
   status: 'FULL' | 'EXPERIMENTAL' | 'INSUFFICIENT_HISTORY' | 'NOT_APPLICABLE';
+  engine_version?: 'v2';
   observations_count: number;
   min_recommended_observations: number;
   min_experimental_observations: number;
   calendar_label: 'trgovački dani' | 'kalendarski dani';
   selected_model: ForecastModelName | null;
   model_label: string;
+  point_model?: ForecastModelName | null;
+  point_model_label?: string;
+  interval_model?: IntervalModelName | null;
+  interval_model_label?: string;
+  ewma_lambda?: number;
+  ewma_daily_vol_pct?: number | null;
   model_scores: Array<{
     model: ForecastModelName;
     label: string;
     avg_mape_pct: number;
     avg_rmse_pct: number;
+    avg_mae_pct?: number;
+  }>;
+  interval_scores?: Array<{
+    model: IntervalModelName;
+    label: string;
+    avg_coverage_pct: number | null;
+    avg_width_pct: number;
+    avg_interval_score: number;
+    coverage_error_pp: number | null;
   }>;
   horizons: HorizonForecastResult[];
   note: string;
 }
+

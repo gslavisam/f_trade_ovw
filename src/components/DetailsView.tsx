@@ -25,7 +25,11 @@ import { PriceChart } from './PriceChart.tsx';
 import { IndicatorDetailModal, IndicatorGuideSection } from './IndicatorGuideSection.tsx';
 import type { GuideLiveContext, IndicatorGuideId } from '../utils/indicatorGuide.ts';
 import {
+  derivePortfolioActionNote,
+  evaluateFuturesContractRisk,
   isEtfAsset,
+  isTokenizedRwaAsset,
+  resolveAssetClassProfile,
   type AIAnalysisResult,
   type AssetTelemetry,
   type FullReport,
@@ -456,8 +460,13 @@ export function DetailsView({
   const tradeSetup = analysis?.trade_setup || telemetry?.trade_setup || null;
 
   async function handleTrack() {
-    if (isStablecoin) {
-      onShowToast('Stablecoin parovi nisu namenjeni swing praćenju u Trackeru.', true);
+    if (isNonSwing) {
+      onShowToast(
+        isStablecoin
+          ? 'Stablecoin parovi nisu namenjeni swing praćenju u Trackeru.'
+          : 'Tokenizovani RWA instrumenti nisu namenjeni swing praćenju u Trackeru.',
+        true
+      );
       return;
     }
     setTracking(true);
@@ -559,6 +568,28 @@ export function DetailsView({
   const isStablecoin = Boolean(
     analysis?.is_stablecoin || telemetry?.is_stablecoin || trendRegime === 'STABLECOIN'
   );
+  const isTokenizedRwa = Boolean(
+    !isStablecoin &&
+      (analysis?.is_tokenized_rwa ||
+        telemetry?.is_tokenized_rwa ||
+        trendRegime === 'TOKENIZED_RWA' ||
+        isTokenizedRwaAsset(assetId, ticker, asset.name, assetType))
+  );
+  const isNonSwing = isStablecoin || isTokenizedRwa;
+  const assetProfile = resolveAssetClassProfile({
+    assetType,
+    ticker,
+    id: assetId,
+    name: asset.name,
+    isStablecoin,
+  });
+  const etfProfile = analysis?.etf_profile || telemetry?.etf_profile || assetProfile.etfProfile;
+  const futuresContract =
+    analysis?.futures_contract || telemetry?.futures_contract || assetProfile.futuresContract;
+  const indexProxyHint =
+    analysis?.index_proxy_hint || telemetry?.index_proxy_hint || assetProfile.indexProxyHint;
+  const isIndexAsset = assetProfile.key === 'INDEX';
+  const isCommodityFutures = assetProfile.key === 'COMMODITY_FUTURES' && Boolean(futuresContract);
   const stableMetrics = analysis?.stablecoin_metrics || telemetry?.stablecoin_metrics || null;
   const macdHistDir = analysis?.macd_hist_direction || telemetry?.macd_hist_direction;
   const divergence = analysis?.divergence || telemetry?.divergence;
@@ -579,11 +610,19 @@ export function DetailsView({
   const earningsAlert = Boolean(analysis?.earnings_alert || telemetry?.earnings_alert);
   const earningsHeadline = analysis?.earnings_headline || telemetry?.earnings_headline;
   const signalExplanation = analysis?.signal_explanation || telemetry?.signal_explanation || null;
+  const portfolioActionNote =
+    analysis?.portfolio_action ||
+    derivePortfolioActionNote({
+      assetClassKey: assetProfile.key,
+      tradeAction: recVal,
+      setupStatus,
+      indexProxyHint,
+    });
   const tvUrl = buildTradingViewUrl(ticker, assetType, assetId);
   const externalLinks = buildExternalResearchLinks(ticker, assetType, assetId);
   const tvConsensus = analysis?.tradingview_consensus || telemetry?.tradingview_consensus || null;
   const showMixedTvNote =
-    !isStablecoin &&
+    !isNonSwing &&
     (trendRegime === 'RANGE' || trendRegime === 'TRANSITION' || Boolean(tradeSetup?.entry_caution));
   const forecastEngine = telemetry?.forecast_engine ?? null;
 
@@ -607,6 +646,16 @@ export function DetailsView({
   const actualRiskUsd = posUnits * stopDist;
   const actualRiskPct = capital > 0 ? (actualRiskUsd / capital) * 100 : 0;
   const potentialProfitUsd = posUnits * rewardDist;
+  const futuresRiskEval =
+    isCommodityFutures && futuresContract && tradeSetup
+      ? evaluateFuturesContractRisk({
+          contract: futuresContract,
+          currentPrice,
+          stopLoss: tradeSetup.stop_loss,
+          capitalUsd: capital,
+          riskPct,
+        })
+      : null;
 
   const guideContext: GuideLiveContext = {
     ticker,
@@ -716,10 +765,7 @@ export function DetailsView({
             </button>
             <span>/</span>
             <span className="font-mono text-slate-300">
-              {ticker} ·{' '}
-              {assetType === 'stock' && isEtfAsset(ticker, asset.name, assetType)
-                ? 'ETF'
-                : ASSET_TYPE_LABELS[assetType] || assetType.toUpperCase()}
+              {ticker} · {assetProfile.badgeLabel || (assetType === 'stock' && isEtfAsset(ticker, asset.name, assetType) ? 'ETF' : ASSET_TYPE_LABELS[assetType] || assetType.toUpperCase())}
             </span>
           </div>
 
@@ -872,7 +918,7 @@ export function DetailsView({
             )}
           </div>
 
-          {!isStablecoin && tradeSetup && (
+          {!isNonSwing && tradeSetup && (
             <button
               type="button"
               onClick={() => {
@@ -979,17 +1025,29 @@ export function DetailsView({
 
           <button
             type="button"
-            disabled={tracking || loading || refreshing || isStablecoin}
+            disabled={tracking || loading || refreshing || isNonSwing}
             onClick={handleTrack}
             title={
               isStablecoin
                 ? 'Stablecoin parovi nisu namenjeni swing praćenju u Trackeru'
-                : 'Sačuvaj trenutni swing setup u Trackeru'
+                : isTokenizedRwa
+                  ? 'Tokenizovani RWA instrumenti nisu namenjeni swing praćenju u Trackeru'
+                  : isIndexAsset
+                    ? 'Sačuvaj teorijske indeksne nivoe u Trackeru'
+                    : 'Sačuvaj trenutni swing setup u Trackeru'
             }
             className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <Plus className="w-4 h-4" />
-            <span>{isStablecoin ? 'Stablecoin (Bez trackera)' : 'Zaprati u Trackeru'}</span>
+            <span>
+              {isStablecoin
+                ? 'Stablecoin (Bez trackera)'
+                : isTokenizedRwa
+                  ? 'RWA (Bez trackera)'
+                  : isIndexAsset
+                    ? 'Zaprati teorijske nivoe'
+                    : 'Zaprati u Trackeru'}
+            </span>
           </button>
         </div>
       </div>
@@ -1110,13 +1168,49 @@ export function DetailsView({
                       'Stablecoin vezan za $1.00 — directional swing BUY/SELL signali i R:R odnosi nisu primenljivi. Pratiti odstupanje ispod $0.9950 kao rani depeg signal.'}
                   </p>
                 </div>
+              ) : isTokenizedRwa ? (
+                <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-indigo-400/25 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <Crosshair className="w-4 h-4 text-indigo-400" />
+                      <span>Tokenizovani RWA / Kreditni Instrument ({ticker})</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-indigo-400/10 text-indigo-300">
+                      TOKENIZED_RWA · HOLD
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums text-xs">
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400">Referentna cena</div>
+                      <div className="font-mono font-bold text-white mt-0.5">{fmtPrice(currentPrice)}</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400">24h Sekundarni Obim</div>
+                      <div className="font-mono font-bold text-white mt-0.5">
+                        {typeof asset.volume_24h === 'number' && asset.volume_24h > 0
+                          ? fmtCompactUsd(asset.volume_24h)
+                          : 'Ograničena likvidnost'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <div className="text-[11px] text-slate-400">Swing signali &amp; Forecast</div>
+                      <div className="font-mono font-bold text-indigo-300 mt-0.5">Isključeno (N/A)</div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Ovaj instrument pripada tokenizovanim kreditnim / RWA sredstvima — smerni swing BUY/SELL/SHORT signali, Target 1/2 nivoi i R:R odnosi su namerno onemogućeni. Pratiti uslove otkupa i sekundarnu likvidnost kod izdavaoca.
+                  </p>
+                </div>
               ) : (
                 tradeSetup && (
                   <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-white">
                         <Crosshair className="w-4 h-4 text-blue-400" />
-                        <span>Swing Trade Plan ({tradeSetup.horizon || '3–14 trgovačkih dana'})</span>
+                        <span>
+                          {isIndexAsset ? 'Teorijski Indeksni Scenario' : 'Swing Trade Plan'} (
+                          {tradeSetup.horizon || assetProfile.swingHorizonLabel})
+                        </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
                         <span className="text-slate-400">
@@ -1132,6 +1226,7 @@ export function DetailsView({
                         )}
                         <span className="text-slate-600">·</span>
                         <span
+                          title="Indikativni R:R sa trenutne cene naspram Neto R:R (uračunat procenjeni slippage); za uslovni R:R vidi Pullback i Breakout grane ispod."
                           className={`font-bold text-xs font-mono ${
                             tradeSetup.direction === 'LONG'
                               ? 'text-green-400'
@@ -1140,7 +1235,8 @@ export function DetailsView({
                                 : 'text-amber-400'
                           }`}
                         >
-                          {tradeSetup.direction} · Ind. R:R 1:{tradeSetup.risk_reward}
+                          {isIndexAsset ? `Teorijski ${tradeSetup.direction}` : tradeSetup.direction} · Ind. R:R 1:
+                          {tradeSetup.risk_reward}
                           {typeof tradeSetup.net_risk_reward === 'number' && (
                             <span className="text-slate-400 font-normal">
                               {' '}
@@ -1278,84 +1374,139 @@ export function DetailsView({
                       </div>
                     )}
 
-                    {/* Interactive Position Size Calculator */}
-                    <div className="pt-2 border-t border-white/[0.06] space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
-                            <Calculator className="w-3.5 h-3.5 text-slate-400" />
-                            <span>Kapital ($):</span>
+                    {/* Interactive Position Size Calculator OR Index Proxy Execution Card */}
+                    {isIndexAsset ? (
+                      <div className="pt-2 border-t border-white/[0.06] space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-amber-300">
+                            Indeks nije direktno trgovljiv — Proxy Izvršenje
                           </span>
-                          <input
-                            type="number"
-                            min={100}
-                            step={500}
-                            value={capitalInput}
-                            onChange={(e) => setCapitalInput(e.target.value)}
-                            className="w-24 bg-[#0d1016] border border-white/[0.12] rounded-md px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-blue-400"
-                          />
-                          <span className="text-slate-400 ml-1">Maks. rizik:</span>
-                          {[0.5, 1, 2].map((r) => (
-                            <button
-                              key={r}
-                              type="button"
-                              onClick={() => setRiskPct(r)}
-                              className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
-                                riskPct === r
-                                  ? 'bg-blue-500/25 text-blue-300'
-                                  : 'bg-white/[0.04] text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              {r}%
-                            </button>
-                          ))}
+                          <span className="font-mono text-[11px] text-slate-400">
+                            Portfolio Sizing: N/A (koristiti proxy)
+                          </span>
                         </div>
-
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
-                          <div>
-                            <span className="text-slate-400">Nominalna izloženost: </span>
-                            <strong className="font-mono text-white">
-                              {assetType === 'stock'
-                                ? `${posUnits} akc.`
-                                : `${posUnits < 1 ? posUnits.toFixed(4) : posUnits.toFixed(2)} ${ticker}`}
-                            </strong>{' '}
-                            <span className="text-slate-400 font-mono">
-                              (${Math.round(posNotional).toLocaleString('en-US')} · {posAllocPct.toFixed(1)}%)
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-slate-400">Planirani rizik (SL): </span>
-                            <strong className="font-mono text-red-400">
-                              ${actualRiskUsd.toFixed(0)} ({actualRiskPct.toFixed(2)}%)
-                            </strong>
-                          </div>
-                          <div>
-                            <span className="text-slate-400">Potencijal (TP1): </span>
-                            <strong className="font-mono text-green-400">+${potentialProfitUsd.toFixed(0)}</strong>
-                          </div>
-                        </div>
+                        <p className="text-slate-300 leading-relaxed">
+                          Preporučeni instrumenti za izvršenje: <strong className="text-white font-mono">{indexProxyHint}</strong>. Direktna alokacija u % portfolija računa se na ceni i Stop-Loss distanci proxy ETF-a ili fjučers ugovora, čiji se nivoi i troškovi razlikuju od spot indeksa.
+                        </p>
                       </div>
-                      <div className="text-[11px] text-slate-400 tabular-nums flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                        <span>
-                          Risk-Based ({riskPct}% rizika):{' '}
-                          <strong className="font-mono text-slate-300">
-                            ${Math.round(riskBasedNotional).toLocaleString('en-US')} ({riskBasedPct.toFixed(1)}%)
-                          </strong>
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          Limit koncentracije ({MAX_EXPOSURE_CAP_PCT}%):{' '}
-                          <strong className="font-mono text-slate-300">
-                            ${Math.round(exposureCapUsd).toLocaleString('en-US')}
-                          </strong>
-                        </span>
-                        {isExposureCapped && (
-                          <span className="text-amber-300">
-                            · Primenjen limit od {MAX_EXPOSURE_CAP_PCT}% (planirani SL rizik {actualRiskPct.toFixed(2)}% umesto {riskPct}%)
+                    ) : (
+                      <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
+                              <Calculator className="w-3.5 h-3.5 text-slate-400" />
+                              <span>Kapital ($):</span>
+                            </span>
+                            <input
+                              type="number"
+                              min={100}
+                              step={500}
+                              value={capitalInput}
+                              onChange={(e) => setCapitalInput(e.target.value)}
+                              className="w-24 bg-[#0d1016] border border-white/[0.12] rounded-md px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-blue-400"
+                            />
+                            <span className="text-slate-400 ml-1">Maks. rizik:</span>
+                            {[0.5, 1, 2].map((r) => (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => setRiskPct(r)}
+                                className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors ${
+                                  riskPct === r
+                                    ? 'bg-blue-500/25 text-blue-300'
+                                    : 'bg-white/[0.04] text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                {r}%
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+                            <div>
+                              <span className="text-slate-400">
+                                {isCommodityFutures ? 'Teorijski ekvivalent: ' : 'Nominalna izloženost: '}
+                              </span>
+                              <strong className="font-mono text-white">
+                                {assetType === 'stock'
+                                  ? `${posUnits} akc.`
+                                  : `${posUnits < 1 ? posUnits.toFixed(4) : posUnits.toFixed(2)} ${ticker}`}
+                              </strong>{' '}
+                              <span className="text-slate-400 font-mono">
+                                (${Math.round(posNotional).toLocaleString('en-US')} · {posAllocPct.toFixed(1)}%)
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">Planirani rizik (SL): </span>
+                              <strong className="font-mono text-red-400">
+                                ${actualRiskUsd.toFixed(0)} ({actualRiskPct.toFixed(2)}%)
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">Potencijal (TP1): </span>
+                              <strong className="font-mono text-green-400">+${potentialProfitUsd.toFixed(0)}</strong>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-slate-400 tabular-nums flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          <span>
+                            Risk-Based ({riskPct}% rizika):{' '}
+                            <strong className="font-mono text-slate-300">
+                              ${Math.round(riskBasedNotional).toLocaleString('en-US')} ({riskBasedPct.toFixed(1)}%)
+                            </strong>
                           </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Limit koncentracije ({MAX_EXPOSURE_CAP_PCT}%):{' '}
+                            <strong className="font-mono text-slate-300">
+                              ${Math.round(exposureCapUsd).toLocaleString('en-US')}
+                            </strong>
+                          </span>
+                          {isExposureCapped && (
+                            <span className="text-amber-300">
+                              · Primenjen limit od {MAX_EXPOSURE_CAP_PCT}% (planirani SL rizik {actualRiskPct.toFixed(2)}% umesto {riskPct}%)
+                            </span>
+                          )}
+                        </div>
+                        {isCommodityFutures && futuresContract && futuresRiskEval && (
+                          <div className="p-2.5 rounded-lg bg-[#0d1016] border border-amber-400/20 text-[11px] space-y-1 tabular-nums">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-amber-300">
+                                Izvršivost Futures Ugovora ({futuresContract.series_label})
+                              </span>
+                              <span className="font-mono text-slate-300">
+                                1 ugovor = {futuresContract.contract_size.toLocaleString('en-US')} {futuresContract.contract_unit} · Nominala ~${Math.round(futuresRiskEval.one_contract_notional_usd).toLocaleString('en-US')}
+                              </span>
+                            </div>
+                            <div className="text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                              <span>
+                                1-ugovor SL rizik:{' '}
+                                <strong className={futuresRiskEval.exceeds_risk_budget ? 'text-red-400 font-mono' : 'text-emerald-400 font-mono'}>
+                                  ~${Math.round(futuresRiskEval.risk_per_contract_usd).toLocaleString('en-US')}
+                                </strong>
+                              </span>
+                              <span>·</span>
+                              <span>
+                                Tvoj {riskPct}% budžet:{' '}
+                                <strong className="text-white font-mono">
+                                  ${Math.round(futuresRiskEval.allowed_risk_usd).toLocaleString('en-US')}
+                                </strong>
+                              </span>
+                              <span>·</span>
+                              <span>
+                                Izvršivo ugovora:{' '}
+                                <strong className="text-white font-mono">{futuresRiskEval.executable_contracts}</strong>
+                              </span>
+                            </div>
+                            {futuresRiskEval.warning_note && (
+                              <div className="text-amber-300/95 leading-snug">
+                                ⚠️ {futuresRiskEval.warning_note}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
-                    </div>
+                    )}
                   </div>
                 )
               )}
@@ -1363,11 +1514,18 @@ export function DetailsView({
               {/* Stance & Summary */}
               <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-400 font-medium">Tržišni stav (Outlook)</span>
+                  <span className="text-slate-400 font-medium">
+                    {isIndexAsset ? 'Market Bias (Indeks)' : 'Market Bias (Outlook)'}
+                  </span>
                   <div className="flex items-center gap-2">
                     <span className={`font-bold ${stanceColor}`}>{stanceVal}</span>
                     {setupStatus && (
-                      <span className="text-[11px] font-mono text-slate-400">· {setupStatus}</span>
+                      <span
+                        title="CONFIRMED = svi uslovi ulaza su potvrđeni; CONDITIONAL = scenario čeka ispunjenje Pullback/Breakout uslova."
+                        className="text-[11px] font-mono text-slate-400"
+                      >
+                        · Setup: {setupStatus}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -1403,23 +1561,32 @@ export function DetailsView({
                     </a>
                   </div>
                 )}
-                <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-xs border-t border-white/[0.06]">
-                  <div>
-                    <span className="text-slate-400 mr-2">Akcija:</span>
-                    <span className={`inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${recColor}`}>
-                      {recVal}
-                    </span>
-                  </div>
-                  <div className="text-slate-400 text-right">
-                    Volatilnost:{' '}
-                    <span className="text-slate-200 font-semibold capitalize">
-                      {(analysis.risk_level || 'Medium').toLowerCase()}
-                    </span>
-                    {analysis.risk_breakdown && (
-                      <span className="text-slate-400">
-                        {' '}· Tržište: <span className="text-slate-300">{analysis.risk_breakdown.market_trend_risk}</span>
+                <div className="pt-1.5 space-y-1 border-t border-white/[0.06]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="text-slate-400 mr-2">Trade Action:</span>
+                      <span
+                        title={portfolioActionNote}
+                        className={`inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${recColor}`}
+                      >
+                        {recVal}
                       </span>
-                    )}
+                    </div>
+                    <div className="text-slate-400 text-right">
+                      Volatilnost:{' '}
+                      <span className="text-slate-200 font-semibold capitalize">
+                        {(analysis.risk_level || 'Medium').toLowerCase()}
+                      </span>
+                      {analysis.risk_breakdown && (
+                        <span className="text-slate-400">
+                          {' '}· Tržište: <span className="text-slate-300">{analysis.risk_breakdown.market_trend_risk}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-400 leading-snug">
+                    <span className="text-slate-500 font-semibold">Portfolio Action: </span>
+                    <span className="text-slate-300">{portfolioActionNote}</span>
                   </div>
                 </div>
               </div>
@@ -1449,12 +1616,26 @@ export function DetailsView({
                     Stablecoin služi za likvidnost; ne generišu se directional swing ciljevi ni procene verovatnoće.
                   </p>
                 </div>
+              ) : isTokenizedRwa ? (
+                <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <TrendingUp className="w-4 h-4 text-indigo-400" />
+                      <span>Operativni Okvir (RWA / Kredit)</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400">Bez swing ciljeva</span>
+                  </div>
+                  <div className="h-px bg-white/[0.07]" />
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Tokenizovani RWA / kreditni instrumenti nemaju standardnu tržišnu swing volatilnost — Target 1/2 nivoi i statistička prognoza cene se ne prikazuju.
+                  </p>
+                </div>
               ) : (
                 <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                       <TrendingUp className="w-4 h-4 text-blue-400" />
-                      <span>Swing Ciljevi &amp; Horizont</span>
+                      <span>{isIndexAsset ? 'Teorijski Nivoi & Horizont' : 'Swing Ciljevi & Horizont'}</span>
                     </div>
                     <span className="text-[11px] text-slate-400 tabular-nums">
                       Verovatnoća: Nije procenjena
@@ -1463,10 +1644,13 @@ export function DetailsView({
                   <div className="h-px bg-white/[0.07]" />
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-xs text-slate-400">
-                      Horizont: {tradeSetup?.horizon || analysis?.horizon_label || '3–14 trgovačkih dana'}
+                      Horizont: {tradeSetup?.horizon || analysis?.horizon_label || assetProfile.swingHorizonLabel}
                     </span>
-                    <span className="text-sm font-bold text-white font-mono tabular-nums">
-                      Ind. Spot R:R 1:{tradeSetup?.risk_reward ?? 'N/A'}
+                    <span
+                      title="Indikativni R:R meri odnos Target 1 / Stop-Loss sa trenutne cene."
+                      className="text-sm font-bold text-white font-mono tabular-nums"
+                    >
+                      Ind. {isIndexAsset ? 'Teor.' : 'Spot'} R:R 1:{tradeSetup?.risk_reward ?? 'N/A'}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1484,7 +1668,9 @@ export function DetailsView({
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Bez nekalibrisane 7D prognoze cene — nivoi su izvedeni deterministički iz ATR(14) i tržišne strukture.
+                    {isIndexAsset
+                      ? 'Teorijski nivoi služe za procenu smera indeksa; izvršenje se sprovodi preko proxy ETF-a ili fjučersa.'
+                      : 'Bez nekalibrisane 7D prognoze cene — nivoi su izvedeni deterministički iz ATR(14) i tržišne strukture.'}
                   </p>
                 </div>
               )}
@@ -1508,7 +1694,7 @@ export function DetailsView({
             </div>
           )}
 
-          {!loading && !error && !isStablecoin && tvConsensus && (() => {
+          {!loading && !error && !isNonSwing && tvConsensus && (() => {
             const hasAnalyst =
               (tvConsensus.analyst_total ?? 0) > 0 && Boolean(tvConsensus.analyst_rating_label);
             const hasTarget =
@@ -2243,6 +2429,78 @@ export function DetailsView({
             </div>
           </div>
 
+          {/* ETF Profile Card OR Futures Contract Metadata Card */}
+          {etfProfile && (
+            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <Globe className="w-4 h-4 text-emerald-400" />
+                  <span>ETF Struktura &amp; Referentni Benchmark ({etfProfile.ticker})</span>
+                </div>
+                <span className="text-[11px] font-mono text-emerald-300">
+                  {etfProfile.fund_category_label}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400">Referentni Benchmark</div>
+                  <div className="font-semibold text-white mt-0.5">{etfProfile.benchmark}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400">Fokus izloženosti</div>
+                  <div className="text-slate-200 mt-0.5 leading-snug">{etfProfile.exposure_focus}</div>
+                </div>
+              </div>
+              {etfProfile.duration_or_commodity_note && (
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  <strong className="text-slate-300">Specifičnost klase:</strong> {etfProfile.duration_or_commodity_note}
+                </p>
+              )}
+            </div>
+          )}
+
+          {futuresContract && (
+            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <Globe className="w-4 h-4 text-amber-400" />
+                  <span>Futures Contract Metadata ({futuresContract.series_label})</span>
+                </div>
+                <span className="text-[11px] font-mono text-amber-300">{futuresContract.exchange}</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">Underlying</div>
+                  <div className="font-bold text-white mt-0.5 font-sans">{futuresContract.underlying}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">Veličina ugovora</div>
+                  <div className="font-bold text-white mt-0.5">
+                    {futuresContract.contract_size.toLocaleString('en-US')} {futuresContract.contract_unit}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">Min. Tick / Vrednost</div>
+                  <div className="font-bold text-white mt-0.5">
+                    {futuresContract.tick_size} (${futuresContract.tick_value_usd}/tick)
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">Serija</div>
+                  <div className="font-bold text-amber-300 mt-0.5">{futuresContract.series_type}</div>
+                </div>
+              </div>
+              <div className="text-[11px] text-slate-400 space-y-1 leading-relaxed">
+                <div>
+                  <strong className="text-slate-300">Roll metodologija:</strong> {futuresContract.roll_methodology}
+                </div>
+                <div>
+                  <strong className="text-amber-300">Istek i rizik:</strong> {futuresContract.expiration_note}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* SEC EDGAR Fundamentals & Filings (US Equities) */}
           {secFundamentals && (
             <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
@@ -2498,7 +2756,7 @@ export function DetailsView({
             <div className="p-4 rounded-xl bg-[#131720] border border-cyan-400/20 space-y-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
                 <BarChart3 className="w-4 h-4" />
-                <span>Statistički Forecast Engine v1 — Nije primenljivo</span>
+                <span>Statistički Forecast Engine v2 — Nije primenljivo</span>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">{forecastEngine.note}</p>
             </div>
@@ -2526,7 +2784,7 @@ export function DetailsView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-white">
                       <BarChart3 className="w-4 h-4 text-blue-400" />
-                      <span>Statistički Forecast Engine v1 ({forecastEngine.calendar_label})</span>
+                      <span>Statistički Forecast Engine v2 ({forecastEngine.calendar_label})</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
                       <span
@@ -2538,6 +2796,11 @@ export function DetailsView({
                       >
                         {forecastEngine.status}
                       </span>
+                      {typeof forecastEngine.ewma_daily_vol_pct === 'number' && (
+                        <span className="px-2 py-0.5 rounded border border-cyan-400/25 bg-cyan-400/10 text-cyan-300 tabular-nums">
+                          EWMA σd {forecastEngine.ewma_daily_vol_pct}%
+                        </span>
+                      )}
                       <span className="text-slate-400 tabular-nums">
                         {forecastEngine.observations_count} dnevnih opažanja
                       </span>
@@ -2546,63 +2809,115 @@ export function DetailsView({
 
                   <div className="h-px bg-white/[0.07]" />
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <span className="text-slate-400">Izabrani model (najmanji rolling MAPE): </span>
-                      <strong className="text-white">{forecastEngine.model_label}</strong>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                    <div className="px-3 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                      <span className="text-slate-400">Point Model (centralna cena): </span>
+                      <strong className="text-white">
+                        {forecastEngine.point_model_label || forecastEngine.model_label}
+                      </strong>
                     </div>
-                    <span className="text-[11px] text-slate-400">
-                      Odvojeno od Swing Target 1 / Stop-Loss nivoa
-                    </span>
+                    <div className="px-3 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-slate-400">Interval Model (P10–P90): </span>
+                        <strong className="text-blue-300">
+                          {forecastEngine.interval_model_label || 'Adaptive EWMA + Conformal'}
+                        </strong>
+                      </div>
+                      <span className="text-[10px] text-slate-500">Odvojeno od Swing ciljeva</span>
+                    </div>
                   </div>
 
                   {forecastEngine.selected_model === 'RANDOM_WALK' && (
                     <div className="px-3 py-2 rounded-lg bg-blue-500/5 border border-blue-400/20 text-[11px] text-slate-300 leading-relaxed">
-                      <strong className="text-blue-300">Zašto je očekivana cena ista za sva 3 perioda:</strong>{' '}
-                      Random Walk model je pobedio sa najmanjom istorijskom greškom — po njemu je trenutna cena najbolja centralna procena (0.00%) za 3D, 7D i 14D, dok se sa vremenom širi samo empirijski 80% opseg rizika.
+                      <strong className="text-blue-300">Zašto je centralna cena ista za sva 3 perioda:</strong>{' '}
+                      Random Walk drži najmanju out-of-sample grešku (0.00% drift), dok se P10–P90 raspon rizika dinamički prilagođava trenutnoj EWMA volatilnosti i skorašnjim greškama kroz vreme.
                     </div>
                   )}
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                     {forecastEngine.horizons.map((h) => {
                       const up = h.expected_change_pct >= 0;
+                      const quality =
+                        h.interval_quality ||
+                        (h.empirical_coverage_pct === null
+                          ? 'UNVALIDATED'
+                          : h.empirical_coverage_pct >= 75 && h.empirical_coverage_pct <= 87
+                            ? 'CALIBRATED'
+                            : 'WARNING');
+                      const qualityBadgeClass =
+                        quality === 'CALIBRATED'
+                          ? 'bg-green-400/10 text-green-400 border-green-400/25'
+                          : quality === 'WARNING'
+                            ? 'bg-amber-400/10 text-amber-300 border-amber-400/25'
+                            : 'bg-slate-400/10 text-slate-300 border-white/10';
+                      const qualityText =
+                        quality === 'CALIBRATED'
+                          ? 'KALIBRISAN'
+                          : quality === 'WARNING'
+                            ? 'UPOZORENJE'
+                            : 'NEVALIDIRAN';
+                      const covErr =
+                        typeof h.coverage_error_pp === 'number'
+                          ? h.coverage_error_pp
+                          : h.empirical_coverage_pct !== null
+                            ? Number((h.empirical_coverage_pct - 80).toFixed(1))
+                            : null;
+
                       return (
                         <div
                           key={h.horizon_days}
                           className="p-3.5 rounded-xl bg-[#0d1016] border border-white/[0.07] space-y-2.5"
                         >
-                          <div className="flex items-center justify-between text-xs">
+                          <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-slate-200">
                               {h.horizon_days} {h.calendar_unit}
                             </span>
-                            <span
-                              className={`font-mono font-bold tabular-nums ${
-                                up ? 'text-green-400' : 'text-red-400'
-                              }`}
-                            >
-                              {up ? '+' : ''}
-                              {h.expected_change_pct.toFixed(2)}%
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${qualityBadgeClass}`}
+                                title="Ocena istorijske kalibracije u odnosu na nominalnih 80% (cilj ~75–87%)"
+                              >
+                                {qualityText}
+                              </span>
+                              <span
+                                className={`font-mono font-bold tabular-nums ${
+                                  up ? 'text-green-400' : 'text-red-400'
+                                }`}
+                              >
+                                {up ? '+' : ''}
+                                {h.expected_change_pct.toFixed(2)}%
+                              </span>
+                            </div>
                           </div>
 
                           <div>
-                            <div className="text-[11px] text-slate-400">Očekivana cena</div>
+                            <div className="text-[11px] text-slate-400">Centralna prognoza</div>
                             <div className="text-base font-bold text-white font-mono tabular-nums mt-0.5">
                               {fmtPrice(h.expected_price)}
                             </div>
                           </div>
 
                           <div className="p-2 rounded-lg bg-[#131720] border border-white/[0.06] space-y-1">
-                            <div className="text-[11px] text-slate-400">
-                              Empirijski 80% opseg (P10–P90)
+                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                              <span>80% opseg (P10–P90)</span>
+                              {typeof h.interval_width_pct === 'number' && (
+                                <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                  Širina {h.interval_width_pct.toFixed(1)}%
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs font-mono font-semibold text-blue-300 tabular-nums">
                               {fmtPrice(h.interval_low)} – {fmtPrice(h.interval_high)}
                             </div>
-                            <div className="text-[10px] font-mono text-slate-500 tabular-nums">
-                              {h.interval_pct_low >= 0 ? '+' : ''}
-                              {h.interval_pct_low.toFixed(1)}% do {h.interval_pct_high >= 0 ? '+' : ''}
-                              {h.interval_pct_high.toFixed(1)}%
+                            <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums">
+                              <span>
+                                {h.interval_pct_low >= 0 ? '+' : ''}
+                                {h.interval_pct_low.toFixed(1)}% do {h.interval_pct_high >= 0 ? '+' : ''}
+                                {h.interval_pct_high.toFixed(1)}%
+                              </span>
+                              {typeof h.ewma_horizon_vol_pct === 'number' && (
+                                <span>σ_h {h.ewma_horizon_vol_pct.toFixed(1)}%</span>
+                              )}
                             </div>
                           </div>
 
@@ -2617,7 +2932,27 @@ export function DetailsView({
                               <div className="text-slate-500">80% pokrivenost</div>
                               <div className="text-slate-200 font-mono">
                                 {h.empirical_coverage_pct !== null
-                                  ? `${h.empirical_coverage_pct}% (n=${h.sample_count})`
+                                  ? `${h.empirical_coverage_pct}%`
+                                  : `n=${h.sample_count}`}
+                                {covErr !== null && (
+                                  <span className="text-slate-500 ml-1">
+                                    ({covErr >= 0 ? '+' : ''}
+                                    {covErr}pp)
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-slate-500">Winkler Score</div>
+                              <div className="text-slate-200 font-mono">
+                                {typeof h.interval_score === 'number' ? h.interval_score.toFixed(2) : 'N/A'}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-slate-500">Nepreklapajuće</div>
+                              <div className="text-slate-200 font-mono">
+                                {typeof h.non_overlapping_coverage_pct === 'number'
+                                  ? `${h.non_overlapping_coverage_pct}% (n=${h.non_overlapping_samples || 0})`
                                   : `n=${h.sample_count}`}
                               </div>
                             </div>
@@ -2630,41 +2965,102 @@ export function DetailsView({
                   <p className="text-[11px] text-slate-400 leading-relaxed">{forecastEngine.note}</p>
                 </div>
 
-                {forecastEngine.model_scores.length > 0 && (
-                  <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+                {(forecastEngine.model_scores.length > 0 || (forecastEngine.interval_scores?.length ?? 0) > 0) && (
+                  <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
                     <div className="text-xs font-semibold text-white">
-                      Poređenje modela (Out-of-Sample Rolling Evaluacija)
+                      Model Validation (Out-of-Sample Rolling Evaluacija · h-dnevni embargo)
                     </div>
-                    <div className="divide-y divide-white/[0.06]">
-                      {forecastEngine.model_scores.map((m) => {
-                        const isWinner = m.model === forecastEngine.selected_model;
-                        return (
-                          <div
-                            key={m.model}
-                            className="py-2 first:pt-1 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`font-medium ${
-                                  isWinner ? 'text-blue-300 font-semibold' : 'text-slate-300'
-                                }`}
+
+                    {forecastEngine.model_scores.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          Centralni modeli (Point Accuracy)
+                        </div>
+                        <div className="divide-y divide-white/[0.06]">
+                          {forecastEngine.model_scores.map((m) => {
+                            const isWinner = m.model === (forecastEngine.point_model || forecastEngine.selected_model);
+                            return (
+                              <div
+                                key={m.model}
+                                className="py-2 first:pt-1 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-xs"
                               >
-                                {m.label}
-                              </span>
-                              {isWinner && (
-                                <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-400/25 text-[10px] font-semibold text-blue-300">
-                                  IZABRAN
-                                </span>
-                              )}
-                            </div>
-                            <div className="font-mono text-[11px] text-slate-400 tabular-nums">
-                              Prosečni MAPE: <strong className="text-slate-200">{m.avg_mape_pct}%</strong> · RMSE:{' '}
-                              <strong className="text-slate-200">{m.avg_rmse_pct}%</strong>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`font-medium ${
+                                      isWinner ? 'text-blue-300 font-semibold' : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {m.label}
+                                  </span>
+                                  {isWinner && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-400/25 text-[10px] font-semibold text-blue-300">
+                                      IZABRAN (POINT)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                  MAPE: <strong className="text-slate-200">{m.avg_mape_pct}%</strong>
+                                  {typeof m.avg_mae_pct === 'number' && (
+                                    <>
+                                      {' '}· MAE%: <strong className="text-slate-200">{m.avg_mae_pct}%</strong>
+                                    </>
+                                  )}{' '}
+                                  · RMSE: <strong className="text-slate-200">{m.avg_rmse_pct}%</strong>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {forecastEngine.interval_scores && forecastEngine.interval_scores.length > 0 && (
+                      <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          Intervalni modeli (Kalibracija & Širina · Nominalno 80%)
+                        </div>
+                        <div className="divide-y divide-white/[0.06]">
+                          {forecastEngine.interval_scores.map((im) => {
+                            const isWinner = im.model === forecastEngine.interval_model;
+                            return (
+                              <div
+                                key={im.model}
+                                className="py-2 first:pt-1 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`font-medium ${
+                                      isWinner ? 'text-cyan-300 font-semibold' : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {im.label}
+                                  </span>
+                                  {isWinner && (
+                                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/25 text-[10px] font-semibold text-cyan-300">
+                                      IZABRAN (INTERVAL)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                  Pokrivenost:{' '}
+                                  <strong className="text-slate-200">
+                                    {im.avg_coverage_pct !== null ? `${im.avg_coverage_pct}%` : 'N/A'}
+                                  </strong>
+                                  {im.coverage_error_pp !== null && (
+                                    <span className="text-slate-500 ml-1">
+                                      ({im.coverage_error_pp >= 0 ? '+' : ''}
+                                      {im.coverage_error_pp}pp)
+                                    </span>
+                                  )}{' '}
+                                  · Širina: <strong className="text-slate-200">{im.avg_width_pct}%</strong> · Winkler Score:{' '}
+                                  <strong className="text-slate-200">{im.avg_interval_score}</strong>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </>

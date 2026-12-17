@@ -48,9 +48,20 @@ import {
   validateReportConsistency,
 } from '../quant/reportBuilder.ts';
 import { computeScreenerHeaderCards } from '../../shared/screenerStats.ts';
-import { runForecastEngine } from '../quant/forecastEngine.ts';
+import {
+  computeEwmaVolatilitySeries,
+  EWMA_LAMBDA,
+  runForecastEngine,
+} from '../quant/forecastEngine.ts';
 import { deriveScreenerMetrics } from '../services/analysisOrchestrator.ts';
 import { isEtfAsset, isStablecoinAsset, type SwingTradeSetup } from '../types.ts';
+import {
+  evaluateFuturesContractRisk,
+  isTokenizedRwaAsset,
+  resolveAssetClassProfile,
+  resolveEtfProfile,
+  resolveFuturesContract,
+} from '../../shared/assetClassRules.ts';
 import { SmartCache } from '../cacheManager.ts';
 import {
   clampInt,
@@ -1521,8 +1532,9 @@ describe('TypeScript Forecast Engine v1 (AI Report)', () => {
     });
 
     assert.equal(isCompleteReport(report), true);
-    assert.match(report, /Forecast Engine v1/);
-    assert.match(report, /Empirijski 80% opseg/);
+    assert.match(report, /Forecast Engine v2/);
+    assert.match(report, /80% opseg \(P10–P90/);
+    assert.match(report, /Winkler Score/);
     assert.match(report, /\*\*3D\*\*/);
     assert.match(report, /\*\*7D\*\*/);
     assert.match(report, /\*\*14D\*\*/);
@@ -1551,8 +1563,64 @@ describe('TypeScript Forecast Engine v1 (AI Report)', () => {
       forecastEngine,
     });
 
-    assert.match(prompts.userMsg, /Statistički Forecast Engine v1/);
-    assert.match(prompts.userMsg, /Empirijski 80% opseg/);
+    assert.match(prompts.userMsg, /Statistički Forecast Engine v2/);
+    assert.match(prompts.userMsg, /80% opseg \(P10–P90\)/);
+  });
+
+  it('computes causal EWMA volatility, Winkler Interval Score, non-overlapping coverage, and adapts intervals under a volatility regime jump', () => {
+    // Build 560 bars: first 380 bars low daily vol (~0.5%), last 180 bars higher vol (~2.6%)
+    const regimeHist: PriceHistoryPoint[] = [];
+    let px = 400;
+    for (let i = 0; i < 560; i++) {
+      const amp = i < 380 ? 0.005 : 0.026;
+      // Deterministic pseudo-random oscillation with periodic tail moves
+      const wave = Math.sin(i * 1.37) * 0.7 + Math.cos(i * 2.91) * 0.45;
+      const ret = wave * amp;
+      px = Math.max(20, px * Math.exp(ret));
+      regimeHist.push({
+        date: `D${i + 1}`,
+        open: Number((px * 0.996).toFixed(2)),
+        high: Number((px * (1 + amp * 0.8)).toFixed(2)),
+        low: Number((px * (1 - amp * 0.8)).toFixed(2)),
+        price: Number(px.toFixed(2)),
+        volume: 2_000_000,
+      });
+    }
+
+    const closes = regimeHist.map((p) => p.price);
+    const vols = computeEwmaVolatilitySeries(closes, EWMA_LAMBDA);
+    assert.equal(vols.length, closes.length);
+    const calmVol = vols[360];
+    const hotVol = vols[vols.length - 1];
+    assert.ok(hotVol > calmVol * 2.2, `Expected EWMA vol jump (calm=${calmVol}, hot=${hotVol})`);
+
+    const res = runForecastEngine({
+      history: regimeHist,
+      assetType: 'stock',
+      currentPrice: closes[closes.length - 1],
+    });
+    assert.equal(res.engine_version, 'v2');
+    assert.equal(res.status, 'FULL');
+    assert.ok(res.point_model);
+    assert.ok(res.interval_model);
+    assert.ok(Array.isArray(res.interval_scores) && res.interval_scores.length === 2);
+    assert.ok(typeof res.ewma_daily_vol_pct === 'number' && res.ewma_daily_vol_pct > 1.0);
+
+    const h14 = res.horizons.find((h) => h.horizon_days === 14)!;
+    assert.ok(h14);
+    assert.ok(typeof h14.interval_width_pct === 'number' && h14.interval_width_pct > 0);
+    assert.ok(typeof h14.interval_score === 'number' && h14.interval_score > 0);
+    assert.ok(typeof h14.non_overlapping_coverage_pct === 'number' && (h14.non_overlapping_samples || 0) >= 8);
+    assert.ok(h14.interval_quality === 'CALIBRATED' || h14.interval_quality === 'WARNING');
+
+    const adaptiveMetric = res.interval_scores!.find((m) => m.model === 'ADAPTIVE_EWMA_CONFORMAL')!;
+    const staticMetric = res.interval_scores!.find((m) => m.model === 'STATIC_EMPIRICAL_CONFORMAL')!;
+    assert.ok(adaptiveMetric.avg_coverage_pct !== null && staticMetric.avg_coverage_pct !== null);
+    assert.ok(
+      Math.abs((adaptiveMetric.avg_coverage_pct ?? 0) - 80) <=
+        Math.abs((staticMetric.avg_coverage_pct ?? 0) - 80) + 5,
+      `Adaptive coverage (${adaptiveMetric.avg_coverage_pct}%) should stay well calibrated vs static (${staticMetric.avg_coverage_pct}%)`
+    );
   });
 });
 
@@ -3290,7 +3358,7 @@ describe('Financial Intelligence Report v2 & Capped Risk Sizing (Phases 1-4)', (
     assert.match(promptPair.systemMsg, /Financial Intelligence Report v2\.1/);
     assert.match(promptPair.systemMsg, /MIN\(Risk-Based veličina, 25% Exposure Cap\)/);
     assert.match(promptPair.userMsg, /Ključni konflikti i tržišne nijanse/);
-    assert.match(promptPair.userMsg, /Statistička prognoza \(Forecast Engine v1\) vs\. Swing Ciljevi/);
+    assert.match(promptPair.userMsg, /Statistička prognoza \(Forecast Engine v2\) vs\. Swing Ciljevi/);
     assert.match(promptPair.userMsg, /Final = MIN\(Risk-Based, 25% Cap\)/);
   });
 
@@ -3589,5 +3657,437 @@ describe('Financial Intelligence Report v2 & Capped Risk Sizing (Phases 1-4)', (
     assert.ok(badCheck.warnings.some((w) => w.includes('Forecast Calibration Warning')));
   });
 });
+
+describe('Asset-Class Rules v2.1 (RWA, Screener Cards, Index Proxy, Futures Contracts, ETF & Crypto Horizon)', () => {
+  it('classifies FIGR_HELOC as TOKENIZED_RWA and blocks swing targets & forecast', () => {
+    assert.equal(isTokenizedRwaAsset('figure-heloc', 'FIGR_HELOC', 'Figure HELOC', 'crypto'), true);
+    assert.equal(isTokenizedRwaAsset('bitcoin', 'BTC', 'Bitcoin', 'crypto'), false);
+
+    const profile = resolveAssetClassProfile({
+      assetType: 'crypto',
+      ticker: 'FIGR_HELOC',
+      id: 'figure-heloc',
+      name: 'Figure HELOC',
+    });
+    assert.equal(profile.key, 'TOKENIZED_RWA');
+    assert.equal(profile.supportsSwingSignals, false);
+    assert.equal(profile.sizingMode, 'NONE');
+
+    const history = makeHistory(260, 1.0, 0.0001, 'flat');
+    const ind = computeFullIndicators(history);
+    const setup = calcSwingTradeSetup({
+      price: 1.0,
+      indicators: ind,
+      isTokenizedRwa: true,
+      assetType: 'crypto',
+    });
+    assert.equal(setup.direction, 'NEUTRAL');
+    assert.equal(setup.horizon, 'N/A (Tokenizovani RWA / kreditni instrument)');
+    assert.equal(setup.risk_reward, 0);
+
+    const forecast = runForecastEngine({
+      history,
+      assetType: 'crypto',
+      currentPrice: 1.0,
+      isTokenizedRwa: true,
+    });
+    assert.equal(forecast.status, 'NOT_APPLICABLE');
+
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Figure HELOC',
+      ticker: 'FIGR_HELOC',
+      assetType: 'crypto',
+      assetId: 'figure-heloc',
+      price: 1.0,
+      change24h: 0.02,
+      volume24h: 1_200_000,
+      fullIndicators: ind,
+      trendRegime: 'TOKENIZED_RWA',
+      rvol: 1.0,
+      obvTrend: 'NEUTRALNO',
+      newsSentimentData: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+    });
+    assert.equal(quant.trend_regime, 'TOKENIZED_RWA');
+    assert.equal(quant.is_tokenized_rwa, true);
+    assert.equal(quant.asset_class_key, 'TOKENIZED_RWA');
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'Figure HELOC',
+      ticker: 'FIGR_HELOC',
+      assetType: 'crypto',
+      price: 1.0,
+      change: 0.02,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      trendRegime: 'TOKENIZED_RWA',
+      rvol: 1.0,
+      obvTrend: 'NEUTRALNO',
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema',
+      forecastEngine: forecast,
+      isTokenizedRwa: true,
+    });
+
+    assert.match(report, /TOKENIZED_RWA/);
+    assert.match(report, /Nije primenljiva \(status \*\*NOT_APPLICABLE\*\*\)/);
+  });
+
+  it('excludes TOKENIZED_RWA/INSUFFICIENT_DATA/NEUTRAL from Best Indicative R:R, prioritizes CONFIRMED/VERIFIED, and renames non-crypto breadth', () => {
+    const cards = computeScreenerHeaderCards({
+      assetType: 'commodity',
+      screenerLoading: false,
+      items: [
+        {
+          id: 'HG=F',
+          ticker: 'HG=F',
+          name: 'Copper',
+          current_price: 4.5,
+          change_24h: 0.8,
+          screener: {
+            trend_regime: 'DOWNTREND',
+            direction: 'SHORT',
+            risk_reward: 12.0,
+            in_entry_zone: false,
+            setup_status: 'CONDITIONAL',
+            data_quality_status: 'INSUFFICIENT_DATA',
+            trade_action: 'REDUCE',
+          },
+        },
+        {
+          id: 'NG=F',
+          ticker: 'NG=F',
+          name: 'Natural Gas',
+          current_price: 2.8,
+          change_24h: -2.1,
+          screener: {
+            trend_regime: 'DOWNTREND',
+            direction: 'SHORT',
+            risk_reward: 9.0,
+            in_entry_zone: false,
+            setup_status: 'CONDITIONAL',
+            data_quality_status: 'STALE',
+            trade_action: 'REDUCE',
+          },
+        },
+        {
+          id: 'CL=F',
+          ticker: 'CL=F',
+          name: 'WTI Crude Oil',
+          current_price: 68.5,
+          change_24h: -1.4,
+          screener: {
+            trend_regime: 'DOWNTREND',
+            direction: 'SHORT',
+            risk_reward: 4.5,
+            in_entry_zone: true,
+            setup_status: 'CONFIRMED',
+            data_quality_status: 'VERIFIED',
+            trade_action: 'SELL',
+          },
+        },
+      ],
+    });
+
+    assert.equal(cards[2].title, 'Najbolji indikativni R:R');
+    assert.match(cards[2].value, /1:4\.5/);
+    assert.match(cards[2].subtitle, /CL=F · SHORT · SELL/);
+    assert.equal(cards[3].title, 'Širina sesije');
+
+    const cryptoCards = computeScreenerHeaderCards({
+      assetType: 'crypto',
+      screenerLoading: false,
+      items: [
+        {
+          id: 'figure-heloc',
+          ticker: 'FIGR_HELOC',
+          name: 'Figure HELOC',
+          current_price: 1.0,
+          change_24h: 0.1,
+          screener: {
+            trend_regime: 'TOKENIZED_RWA',
+            direction: 'LONG',
+            risk_reward: 18.0,
+            in_entry_zone: false,
+            is_tokenized_rwa: true,
+          },
+        },
+        {
+          id: 'bitcoin',
+          ticker: 'BTC',
+          name: 'Bitcoin',
+          current_price: 68000,
+          change_24h: 2.2,
+          screener: {
+            trend_regime: 'UPTREND',
+            direction: 'LONG',
+            risk_reward: 3.1,
+            in_entry_zone: false,
+            setup_status: 'CONDITIONAL',
+            data_quality_status: 'VERIFIED',
+            trade_action: 'HOLD',
+          },
+        },
+      ],
+      cryptoGlobal: { btcDominance: 58.2, fearGreedValue: 64, fearGreedLabel: 'Greed' },
+    });
+    assert.match(cryptoCards[2].value, /1:3\.1/);
+    assert.match(cryptoCards[2].subtitle, /BTC · LONG · HOLD · Setup: CONDITIONAL/);
+    assert.equal(cryptoCards[3].title, 'BTC Dom & F&G');
+  });
+
+  it('uses 24/7 calendar horizon for crypto and proxy-only execution for indices (^DJI) while passing Self-Check 5/5', () => {
+    const history = makeHistory(260, 42000, -0.0012, 'flat');
+    const ind = computeFullIndicators(history);
+    const lastPx = history[history.length - 1].price;
+
+    const cryptoSetup = calcSwingTradeSetup({
+      price: lastPx,
+      stance: 'BEARISH',
+      recommendation: 'REDUCE',
+      indicators: ind,
+      assetType: 'crypto',
+    });
+    assert.equal(cryptoSetup.horizon, '3–14 kalendarskih dana (24/7)');
+
+    const regime = deriveMarketRegimeContext(lastPx, ind);
+    const marketStructure = computeMarketStructure({
+      history,
+      price: lastPx,
+      indicators: ind,
+      rvol: regime.rvol,
+      direction: 'SHORT',
+    });
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'Dow Jones Industrial Average',
+      ticker: '^DJI',
+      assetType: 'index',
+      assetId: '^dji',
+      price: lastPx,
+      change24h: -0.7,
+      volume24h: 450_000_000,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+      marketStructure,
+    });
+    const idxSetup = quant.trade_setup as SwingTradeSetup;
+    assert.equal(quant.asset_class_key, 'INDEX');
+    assert.match(String(quant.portfolio_action || ''), /proxy/i);
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'Dow Jones Industrial Average',
+      ticker: '^DJI',
+      assetType: 'index',
+      price: lastPx,
+      change: -0.7,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema',
+      marketStructure,
+      regimeDetail: regime,
+    });
+
+    assert.match(report, /Market Bias:/);
+    assert.match(report, /Teorijski Indeksni Scenario/);
+    assert.match(report, /DIA \/ E-mini Dow \(YM=F\)/);
+    assert.match(report, /Portfolio Action/);
+    assert.match(report, /\*\*Self-Check:\*\* PASS \(5\/5\)/);
+
+    const promptPair = buildFinancialReportPrompts({
+      instrumentName: 'Dow Jones Industrial Average',
+      ticker: '^DJI',
+      assetType: 'index',
+      resolvedAssetType: 'index',
+      resolvedAssetId: '^dji',
+      today: '2026-10-30',
+      price: lastPx,
+      change: -0.7,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      regime,
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      quantAnchor: {
+        market_outlook: quant.market_outlook,
+        trade_action: quant.trade_action,
+        setup_status: quant.setup_status,
+        risk_level: quant.risk_level,
+        risk_breakdown: quant.risk_breakdown,
+      },
+      quantSetup: idxSetup,
+      latestDollarVol: 450_000_000,
+      newsResult: { sentiment_category: 'NEUTRAL' },
+      heads: [],
+      polyResult: 'Nema',
+      marketStructure,
+    });
+    assert.match(promptPair.userMsg, /INDEKS/);
+    assert.match(promptPair.userMsg, /DIA \/ E-mini Dow \(YM=F\)/);
+  });
+
+  it('computes commodity futures contract metadata, quote_divisor, and 1-contract SL risk warning vs $100 budget', () => {
+    const clContract = resolveFuturesContract('CL=F', 'WTI Crude Oil', 'commodity');
+    assert.ok(clContract);
+    assert.equal(clContract.series_type, 'CONTINUOUS_FRONT');
+    assert.equal(clContract.contract_size, 1000);
+
+    const risk = evaluateFuturesContractRisk({
+      contract: clContract,
+      currentPrice: 70.0,
+      stopLoss: 72.5,
+      capitalUsd: 10000,
+      riskPct: 1,
+    });
+    assert.equal(risk.one_contract_notional_usd, 70000);
+    assert.equal(risk.risk_per_contract_usd, 2500);
+    assert.equal(risk.allowed_risk_usd, 100);
+    assert.equal(risk.executable_contracts, 0);
+    assert.equal(risk.exceeds_risk_budget, true);
+    assert.match(risk.warning_note || '', /premašuje 1% budžet/);
+
+    const zcContract = resolveFuturesContract('ZC=F', 'Corn Futures', 'commodity');
+    assert.ok(zcContract);
+    assert.equal(zcContract.quote_divisor, 100);
+    const zcRisk = evaluateFuturesContractRisk({
+      contract: zcContract,
+      currentPrice: 450,
+      stopLoss: 430,
+      capitalUsd: 10000,
+      riskPct: 1,
+    });
+    assert.equal(zcRisk.one_contract_notional_usd, 22500);
+    assert.equal(zcRisk.risk_per_contract_usd, 1000);
+    assert.equal(zcRisk.exceeds_risk_budget, true);
+
+    const history = makeHistory(260, 72, -0.001, 'flat');
+    const ind = computeFullIndicators(history);
+    const lastPx = history[history.length - 1].price;
+    const regime = deriveMarketRegimeContext(lastPx, ind);
+    const marketStructure = computeMarketStructure({
+      history,
+      price: lastPx,
+      indicators: ind,
+      rvol: regime.rvol,
+      direction: 'SHORT',
+    });
+    const quant = buildQuantitativeAnalysis({
+      assetName: 'WTI Crude Oil Futures',
+      ticker: 'CL=F',
+      assetType: 'commodity',
+      assetId: 'cl=f',
+      price: lastPx,
+      change24h: -1.1,
+      volume24h: 120_000_000,
+      fullIndicators: ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      newsSentimentData: { overall_sentiment: 0, sentiment_category: 'NEUTRAL', headlines: [] },
+      orderBookZones: null,
+      futures: null,
+      relativeStrength: null,
+      premiumNews: [],
+      marketStructure,
+    });
+    const setup = quant.trade_setup as SwingTradeSetup;
+    assert.equal(setup.horizon, '3–14 trgovačkih sesija (proveriti istek ugovora)');
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'WTI Crude Oil Futures',
+      ticker: 'CL=F',
+      assetType: 'commodity',
+      price: lastPx,
+      change: -1.1,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema',
+      marketStructure,
+      regimeDetail: regime,
+    });
+
+    assert.match(report, /Specifikacija Futures Ugovora/);
+    assert.match(report, /Continuous Front-Month \(CL=F\)/);
+    assert.match(report, /1,000 barela \(bbl\)/);
+    assert.match(report, /\*\*Self-Check:\*\* PASS \(5\/5\)/);
+  });
+
+  it('surfaces ETF profile and duration note for TLT in asset rules and reportBuilder', () => {
+    const tltProfile = resolveEtfProfile('TLT', 'iShares 20+ Year Treasury Bond ETF', 'stock');
+    assert.ok(tltProfile);
+    assert.equal(tltProfile.fund_category, 'OBVEZNICKI_ETF');
+    assert.match(tltProfile.duration_or_commodity_note || '', /duration/i);
+
+    const history = makeHistory(260, 95, -0.0008, 'flat');
+    const ind = computeFullIndicators(history);
+    const lastPx = history[history.length - 1].price;
+    const regime = deriveMarketRegimeContext(lastPx, ind);
+    const marketStructure = computeMarketStructure({
+      history,
+      price: lastPx,
+      indicators: ind,
+      rvol: regime.rvol,
+      direction: 'SHORT',
+    });
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'iShares 20+ Year Treasury Bond ETF',
+      ticker: 'TLT',
+      assetType: 'stock',
+      price: lastPx,
+      change: -0.5,
+      series: history.slice(-10).map((p) => p.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { sentiment_category: 'NEUTRAL', headlines: [] },
+      poly: 'Nema',
+      marketStructure,
+      regimeDetail: regime,
+    });
+
+    assert.match(report, /ETF Struktura & Referentni Benchmark/);
+    assert.match(report, /Obveznički ETF \(Long Duration Treasury\)/);
+    assert.match(report, /duration/i);
+    assert.match(report, /\*\*Self-Check:\*\* PASS \(5\/5\)/);
+  });
+});
+
+
 
 

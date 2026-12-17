@@ -1,8 +1,11 @@
 import type {
+  AssetClassKey,
   AssetType,
   BinanceFuturesMetrics,
   DataQualityInfo,
+  EtfProfileInfo,
   ForecastEngineResult,
+  FuturesContractMetadata,
   InstrumentKind,
   MacroContextInfo,
   MarketOutlook,
@@ -22,16 +25,33 @@ import type {
   TrendRegime,
 } from '../shared/types.ts';
 
-export { CURATED_ETF_CATALOG, isEtfAsset } from '../shared/types.ts';
+export {
+  CURATED_ETF_CATALOG,
+  derivePortfolioActionNote,
+  evaluateFuturesContractRisk,
+  isEtfAsset,
+  isTokenizedRwaAsset,
+  resolveAssetClassProfile,
+  resolveEtfProfile,
+  resolveFuturesContract,
+  resolveIndexProxyHint,
+} from '../shared/types.ts';
 
 export type {
+  AssetClassKey,
+  AssetClassProfile,
   AssetType,
   BinanceFuturesMetrics,
   DataQualityInfo,
+  EtfProfileInfo,
   ForecastEngineResult,
   ForecastModelName,
+  FuturesContractMetadata,
+  FuturesRiskEvaluation,
   HorizonForecastResult,
   InstrumentKind,
+  IntervalModelName,
+  IntervalQualityStatus,
   MacroContextInfo,
   MacroMetricPoint,
   MacroRiskMood,
@@ -146,6 +166,14 @@ export interface ScreenerAsset extends MarketAsset {
   earnings_alert: boolean;
   data_quality_status?: DataQualityInfo['status'];
   is_stablecoin?: boolean;
+  is_tokenized_rwa?: boolean;
+  is_etf?: boolean;
+  asset_class_key?: AssetClassKey;
+  etf_profile?: EtfProfileInfo | null;
+  futures_contract?: FuturesContractMetadata | null;
+  index_proxy_hint?: string | null;
+  portfolio_action?: string;
+  confirmation_status?: 'CONFIRMED' | 'BREAKOUT_WAIT' | 'WALL_CAUTION' | 'NEUTRAL';
   stablecoin_metrics?: StablecoinMetrics | null;
 }
 
@@ -174,6 +202,11 @@ export interface AssetTelemetry {
   headlines: NewsHeadline[];
   polymarket: PolymarketItem[];
   is_stablecoin?: boolean;
+  is_tokenized_rwa?: boolean;
+  asset_class_key?: AssetClassKey;
+  etf_profile?: EtfProfileInfo | null;
+  futures_contract?: FuturesContractMetadata | null;
+  index_proxy_hint?: string | null;
   stablecoin_metrics?: StablecoinMetrics | null;
   signal_explanation?: SignalExplanation | null;
   forecast_engine?: ForecastEngineResult | null;
@@ -219,6 +252,12 @@ export interface AIAnalysisResult {
   earnings_alert?: boolean;
   earnings_headline?: string;
   is_stablecoin?: boolean;
+  is_tokenized_rwa?: boolean;
+  asset_class_key?: AssetClassKey;
+  etf_profile?: EtfProfileInfo | null;
+  futures_contract?: FuturesContractMetadata | null;
+  index_proxy_hint?: string | null;
+  portfolio_action?: string;
   stablecoin_metrics?: StablecoinMetrics | null;
   horizon_label?: string;
   probability_status?: 'NOT_ESTIMATED';

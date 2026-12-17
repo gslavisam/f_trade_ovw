@@ -43,6 +43,11 @@ import {
   formatCompactUsd,
   isEtfAsset,
   isStablecoinAsset,
+  isTokenizedRwaAsset,
+  resolveAssetClassProfile,
+  type AssetClassKey,
+  type EtfProfileInfo,
+  type FuturesContractMetadata,
   type MacroContextInfo,
   type MarketAssetItem,
   type MarketOutlook,
@@ -98,6 +103,14 @@ export const AIServiceProvider = {
     });
     const regime = deriveMarketRegimeContext(effectivePrice, indicators);
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const isRwa = !isStable && isTokenizedRwaAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const assetProfile = resolveAssetClassProfile({
+      assetType: resolved.asset_type,
+      ticker: ticker || resolved.asset_id,
+      id: resolved.asset_id,
+      name: assetName,
+      isStablecoin: isStable,
+    });
     const stableMetrics = isStable && effectivePrice > 0 ? buildStablecoinMetrics(effectivePrice, 0) : null;
     const baseDir =
       regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
@@ -106,7 +119,7 @@ export const AIServiceProvider = {
           ? 'LONG'
           : 'NEUTRAL';
     const marketStructure =
-      effectivePrice > 0 && !isStable
+      effectivePrice > 0 && !isStable && !isRwa
         ? computeMarketStructure({
             history: hist260,
             price: effectivePrice,
@@ -132,6 +145,7 @@ export const AIServiceProvider = {
       earnings_headline: undefined as string | undefined,
     };
 
+    const resolvedRegime = isStable ? 'STABLECOIN' : isRwa ? 'TOKENIZED_RWA' : regime.trend_regime;
     const quantBase =
       effectivePrice > 0
         ? buildQuantitativeAnalysis({
@@ -143,7 +157,7 @@ export const AIServiceProvider = {
             change24h: change1dPct,
             isStablecoin: isStable,
             fullIndicators: indicators,
-            trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+            trendRegime: resolvedRegime,
             rvol: regime.rvol,
             obvTrend: regime.obv_trend,
             newsSentimentData: newsData,
@@ -170,8 +184,13 @@ export const AIServiceProvider = {
         market_structure: marketStructure,
         data_quality: dataQuality,
         sec_fundamentals: null,
-        trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+        trend_regime: resolvedRegime,
         is_stablecoin: isStable,
+        is_tokenized_rwa: isRwa,
+        asset_class_key: assetProfile.key,
+        etf_profile: assetProfile.etfProfile,
+        futures_contract: assetProfile.futuresContract,
+        index_proxy_hint: assetProfile.indexProxyHint,
         stablecoin_metrics: stableMetrics,
         momentum_confirmation: regime.momentum_confirmation,
         divergence: regime.divergence,
@@ -200,7 +219,7 @@ export const AIServiceProvider = {
       analysis: quantBase
         ? {
             ...quantBase,
-            trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+            trend_regime: resolvedRegime,
             momentum_confirmation: regime.momentum_confirmation,
             divergence: regime.divergence,
             macd_hist_direction: regime.macd_hist_direction,
@@ -259,6 +278,15 @@ export const AIServiceProvider = {
       ).catch(() => null),
     ]);
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const isRwa = !isStable && isTokenizedRwaAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const assetProfile = resolveAssetClassProfile({
+      assetType: resolved.asset_type,
+      ticker: ticker || resolved.asset_id,
+      id: resolved.asset_id,
+      name: assetName,
+      isStablecoin: isStable,
+    });
+    const resolvedRegime = isStable ? 'STABLECOIN' : isRwa ? 'TOKENIZED_RWA' : regime.trend_regime;
     const stableMetrics = isStable && lastPrice > 0 ? buildStablecoinMetrics(lastPrice, 0) : null;
     const baseDir =
       regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
@@ -267,7 +295,7 @@ export const AIServiceProvider = {
           ? 'LONG'
           : 'NEUTRAL';
     const marketStructure =
-      lastPrice > 0 && !isStable
+      lastPrice > 0 && !isStable && !isRwa
         ? computeMarketStructure({
             history: hist260,
             price: lastPrice,
@@ -292,7 +320,7 @@ export const AIServiceProvider = {
             change24h: change1dPct,
             isStablecoin: isStable,
             fullIndicators: indicators,
-            trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+            trendRegime: resolvedRegime,
             rvol: regime.rvol,
             obvTrend: regime.obv_trend,
             newsSentimentData: news,
@@ -338,8 +366,13 @@ export const AIServiceProvider = {
       market_structure: marketStructure,
       data_quality: dataQuality,
       sec_fundamentals: enrichedSec,
-      trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      trend_regime: resolvedRegime,
       is_stablecoin: isStable,
+      is_tokenized_rwa: isRwa,
+      asset_class_key: assetProfile.key,
+      etf_profile: assetProfile.etfProfile,
+      futures_contract: assetProfile.futuresContract,
+      index_proxy_hint: assetProfile.indexProxyHint,
       stablecoin_metrics: stableMetrics,
       momentum_confirmation: regime.momentum_confirmation,
       divergence: regime.divergence,
@@ -369,6 +402,7 @@ export const AIServiceProvider = {
         assetType: resolved.asset_type,
         currentPrice: lastPrice,
         isStablecoin: isStable,
+        isTokenizedRwa: isRwa,
       }),
     };
   },
@@ -435,6 +469,8 @@ export const AIServiceProvider = {
     ]);
 
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const isRwa = !isStable && isTokenizedRwaAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
+    const resolvedRegime = isStable ? 'STABLECOIN' : isRwa ? 'TOKENIZED_RWA' : regime.trend_regime;
     const prelimDir =
       regime.trend_regime === 'DOWNTREND' || regime.trend_regime === 'STRONG_DOWNTREND'
         ? 'SHORT'
@@ -442,7 +478,7 @@ export const AIServiceProvider = {
           ? 'LONG'
           : 'NEUTRAL';
     const marketStructure =
-      effectivePrice > 0 && !isStable
+      effectivePrice > 0 && !isStable && !isRwa
         ? computeMarketStructure({
             history: hist260,
             price: effectivePrice,
@@ -461,7 +497,7 @@ export const AIServiceProvider = {
       change24h: promena,
       isStablecoin: isStable,
       fullIndicators,
-      trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      trendRegime: resolvedRegime,
       rvol: regime.rvol,
       obvTrend: regime.obv_trend,
       newsSentimentData,
@@ -476,7 +512,7 @@ export const AIServiceProvider = {
     });
     const baseSetup = quantBase.trade_setup as SwingTradeSetup;
 
-    if (!isStable && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
+    if (!isStable && !isRwa && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
       const messages = buildMarketAnalysisMessages({
         trenutniDatum,
         assetName,
@@ -513,6 +549,13 @@ export const AIServiceProvider = {
         parsed.risk_level = quantBase.risk_level;
         parsed.risk_breakdown = quantBase.risk_breakdown;
         parsed.is_stablecoin = false;
+        parsed.is_tokenized_rwa = false;
+        parsed.is_etf = quantBase.is_etf;
+        parsed.asset_class_key = quantBase.asset_class_key;
+        parsed.etf_profile = quantBase.etf_profile;
+        parsed.futures_contract = quantBase.futures_contract;
+        parsed.index_proxy_hint = quantBase.index_proxy_hint;
+        parsed.portfolio_action = quantBase.portfolio_action;
         parsed.stablecoin_metrics = null;
         parsed.horizon_label = baseSetup.horizon;
         parsed.probability_status = baseSetup.probability_status;
@@ -547,7 +590,7 @@ export const AIServiceProvider = {
 
     return {
       ...quantBase,
-      trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      trend_regime: resolvedRegime,
       momentum_confirmation: regime.momentum_confirmation,
       divergence: regime.divergence,
       macd_hist_direction: regime.macd_hist_direction,
@@ -805,8 +848,10 @@ export const AIServiceProvider = {
               ? 'LONG'
               : 'NEUTRAL';
         const isStable = isStablecoinAsset(resolved.asset_id || asset.id, asset.ticker, asset.name, normType);
+        const isRwa = !isStable && isTokenizedRwaAsset(resolved.asset_id || asset.id, asset.ticker, asset.name, normType);
+        const resolvedRegime = isStable ? 'STABLECOIN' : isRwa ? 'TOKENIZED_RWA' : regime.trend_regime;
         const marketStructure =
-          effectivePrice > 0 && !isStable
+          effectivePrice > 0 && !isStable && !isRwa
             ? computeMarketStructure({
                 history: hist260,
                 price: effectivePrice,
@@ -834,7 +879,7 @@ export const AIServiceProvider = {
           volume24h: asset.volume_24h || 0,
           isStablecoin: isStable,
           fullIndicators,
-          trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+          trendRegime: resolvedRegime,
           rvol: regime.rvol,
           obvTrend: regime.obv_trend,
           newsSentimentData: cachedNews || {
@@ -861,7 +906,7 @@ export const AIServiceProvider = {
           ...asset,
           instrument_kind: instrumentKind,
           current_price: effectivePrice,
-          trend_regime: isStable ? 'STABLECOIN' : regime.trend_regime,
+          trend_regime: resolvedRegime,
           adx14: regime.adx14,
           data_quality_status: dataQuality.status,
           ...metrics,
@@ -882,9 +927,15 @@ export function deriveScreenerMetrics(
   const setup = quant.trade_setup as SwingTradeSetup;
   const forecast = (quant.forecast || {}) as { confidence?: number };
   const isStablecoin = Boolean(quant.is_stablecoin);
+  const isTokenizedRwa = Boolean(quant.is_tokenized_rwa);
   const stablecoinMetrics = (quant.stablecoin_metrics as ScreenerItem['stablecoin_metrics']) ?? null;
+  const assetClassKey = quant.asset_class_key as AssetClassKey | undefined;
+  const etfProfile = (quant.etf_profile as EtfProfileInfo | null | undefined) ?? null;
+  const futuresContract = (quant.futures_contract as FuturesContractMetadata | null | undefined) ?? null;
+  const indexProxyHint = (quant.index_proxy_hint as string | null | undefined) ?? null;
+  const portfolioAction = typeof quant.portfolio_action === 'string' ? quant.portfolio_action : undefined;
 
-  if (isStablecoin) {
+  if (isStablecoin || isTokenizedRwa) {
     return {
       recommendation: 'HOLD',
       market_outlook: 'NEUTRAL' as MarketOutlook,
@@ -894,7 +945,7 @@ export function deriveScreenerMetrics(
       entry_caution: false,
       entry_caution_reason: undefined,
       stance: 'NEUTRAL',
-      risk_level: String(quant.risk_level || 'LOW'),
+      risk_level: String(quant.risk_level || (isTokenizedRwa ? 'MEDIUM' : 'LOW')),
       rsi14: typeof fullIndicators.RSI_14 === 'number' ? Number(fullIndicators.RSI_14.toFixed(1)) : null,
       rsi_caution: null,
       atr_pct: setup.atr_pct,
@@ -912,7 +963,14 @@ export function deriveScreenerMetrics(
       dist_to_entry_pct: 0,
       target_pct: 0,
       in_entry_zone: false,
-      is_stablecoin: true,
+      is_stablecoin: isStablecoin,
+      is_tokenized_rwa: isTokenizedRwa,
+      asset_class_key: assetClassKey,
+      etf_profile: null,
+      futures_contract: null,
+      index_proxy_hint: null,
+      portfolio_action: portfolioAction,
+      confirmation_status: 'NEUTRAL' as const,
       stablecoin_metrics: stablecoinMetrics,
     };
   }
@@ -938,12 +996,18 @@ export function deriveScreenerMetrics(
     effectivePrice > 0 ? Number((((setup.target_1 - effectivePrice) / effectivePrice) * 100).toFixed(2)) : 0;
   const inEntryZone =
     effectivePrice > 0 && effectivePrice >= setup.entry_low && effectivePrice <= setup.entry_high;
+  const setupStatus = (quant.setup_status as SetupStatus) || undefined;
+  const confirmationStatus: ScreenerItem['confirmation_status'] = setup.entry_caution
+    ? 'WALL_CAUTION'
+    : setupStatus === 'CONFIRMED' || setup.breakout_confirmed
+      ? 'CONFIRMED'
+      : 'BREAKOUT_WAIT';
 
   return {
     recommendation: rec,
     market_outlook: (quant.market_outlook as MarketOutlook) || undefined,
     trade_action: (quant.trade_action as TradeAction) || undefined,
-    setup_status: (quant.setup_status as SetupStatus) || undefined,
+    setup_status: setupStatus,
     setup_quality: setup.setup_quality,
     entry_caution: setup.entry_caution,
     entry_caution_reason: setup.entry_caution_reason,
@@ -967,6 +1031,14 @@ export function deriveScreenerMetrics(
     target_pct: targetPct,
     in_entry_zone: inEntryZone,
     is_stablecoin: false,
+    is_tokenized_rwa: false,
+    is_etf: Boolean(quant.is_etf),
+    asset_class_key: assetClassKey,
+    etf_profile: etfProfile,
+    futures_contract: futuresContract,
+    index_proxy_hint: indexProxyHint,
+    portfolio_action: portfolioAction,
+    confirmation_status: confirmationStatus,
     stablecoin_metrics: null,
   };
 }
@@ -1092,8 +1164,10 @@ export const FinancialAgentService = {
           ? 'LONG'
           : 'NEUTRAL';
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, instrumentName, resolved.asset_type);
+    const isRwa = !isStable && isTokenizedRwaAsset(resolved.asset_id, ticker, instrumentName, resolved.asset_type);
+    const resolvedRegime = isStable ? 'STABLECOIN' : isRwa ? 'TOKENIZED_RWA' : regime.trend_regime;
     const marketStructure =
-      price > 0 && !isStable
+      price > 0 && !isStable && !isRwa
         ? computeMarketStructure({
             history: marketData.history || [],
             price,
@@ -1112,7 +1186,7 @@ export const FinancialAgentService = {
       change24h: change,
       isStablecoin: isStable,
       fullIndicators: ind,
-      trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      trendRegime: resolvedRegime,
       rvol: regime.rvol,
       obvTrend: regime.obv_trend,
       newsSentimentData: {
@@ -1138,6 +1212,7 @@ export const FinancialAgentService = {
       assetType: resolved.asset_type,
       currentPrice: price,
       isStablecoin: isStable,
+      isTokenizedRwa: isRwa,
     });
     const heads = (newsResult.headlines || [])
       .slice(0, 8)
@@ -1152,7 +1227,7 @@ export const FinancialAgentService = {
     let aiModelLabel: string | null = null;
     let narrativeEnrichment: ReportNarrativeEnrichment | null = null;
 
-    if (!isStable && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
+    if (!isStable && !isRwa && getProviderCandidates().length > 0 && dataQuality.status !== 'INSUFFICIENT_DATA') {
       const enrichMessages = buildReportNarrativeEnrichmentMessages({
         instrumentName,
         ticker,
@@ -1186,7 +1261,7 @@ export const FinancialAgentService = {
       change,
       series,
       ind,
-      trendRegime: isStable ? 'STABLECOIN' : regime.trend_regime,
+      trendRegime: resolvedRegime,
       rvol: regime.rvol,
       obvTrend: regime.obv_trend,
       relativeStrength,
@@ -1205,6 +1280,7 @@ export const FinancialAgentService = {
       narrativeEnrichment,
       aiModel: aiModelLabel,
       isStablecoin: isStable,
+      isTokenizedRwa: isRwa,
       stablecoinMetrics: stableMetrics,
     });
 

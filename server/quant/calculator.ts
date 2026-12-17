@@ -1,7 +1,11 @@
 import type { PriceHistoryPoint } from '../store.ts';
 import {
+  derivePortfolioActionNote,
+  evaluateFuturesContractRisk,
   formatCompactUsd,
   isStablecoinAsset,
+  isTokenizedRwaAsset,
+  resolveAssetClassProfile,
   type BinanceFuturesMetrics,
   type DataQualityInfo,
   type MacroContextInfo,
@@ -883,6 +887,8 @@ export function calcSwingTradeSetup(params: {
   marketStructure?: MarketStructureInfo | null;
   slippageRoundTripPct?: number;
   isStablecoin?: boolean;
+  isTokenizedRwa?: boolean;
+  assetType?: string;
 }): SwingTradeSetup {
   const {
     price,
@@ -892,6 +898,8 @@ export function calcSwingTradeSetup(params: {
     marketStructure = null,
     slippageRoundTripPct = 0.15,
     isStablecoin = false,
+    isTokenizedRwa = false,
+    assetType,
   } = params;
   const p = price > 0 ? price : 1;
   const decimals = p < 1 ? 4 : 2;
@@ -901,29 +909,35 @@ export function calcSwingTradeSetup(params: {
   const rawAtr = typeof indicators.ATR_14 === 'number' && indicators.ATR_14 > 0
     ? indicators.ATR_14
     : p * 0.025;
-  const atr = isStablecoin ? Math.max(0.0005, Math.min(0.01, rawAtr)) : Math.max(p * 0.008, Math.min(p * 0.12, rawAtr));
+  const atr = isStablecoin || isTokenizedRwa
+    ? Math.max(0.0005, Math.min(0.01, rawAtr))
+    : Math.max(p * 0.008, Math.min(p * 0.12, rawAtr));
   const atrPct = Number(((atr / p) * 100).toFixed(2));
 
-  if (isStablecoin) {
+  if (isStablecoin || isTokenizedRwa) {
     return {
       direction: 'NEUTRAL',
-      horizon: 'N/A (Stablecoin peg praćenje)',
+      horizon: isTokenizedRwa
+        ? 'N/A (Tokenizovani RWA / kreditni instrument)'
+        : 'N/A (Stablecoin peg praćenje)',
       probability_status: 'NOT_ESTIMATED',
-      probability_note: 'Stablecoin nije pogodan za smerni swing trejding; prati se odstupanje od $1.00 pega i 24h likvidnost.',
+      probability_note: isTokenizedRwa
+        ? 'Tokenizovani RWA / kreditni instrument nema standardnu swing distribuciju; prate se prinos, likvidnost i kreditni rizik izdavaoca.'
+        : 'Stablecoin nije pogodan za smerni swing trejding; prati se odstupanje od $1.00 pega i 24h likvidnost.',
       entry_ref: Number(p.toFixed(4)),
-      entry_low: 0.997,
-      entry_high: 1.003,
-      stop_loss: 0.99,
-      target_1: 1.0,
-      target_2: 1.0,
+      entry_low: Number((p * 0.997).toFixed(4)),
+      entry_high: Number((p * 1.003).toFixed(4)),
+      stop_loss: isTokenizedRwa ? Number((p * 0.985).toFixed(4)) : 0.99,
+      target_1: Number(p.toFixed(4)),
+      target_2: Number(p.toFixed(4)),
       risk_reward: 0,
       net_risk_reward: 0,
       rr_entry_low: 0,
       rr_entry_high: 0,
       atr14: Number(atr.toFixed(4)),
       atr_pct: atrPct,
-      support_level: 0.997,
-      resistance_level: 1.003,
+      support_level: Number((p * 0.997).toFixed(4)),
+      resistance_level: Number((p * 1.003).toFixed(4)),
       entry_caution: false,
       breakout_confirmed: false,
     };
@@ -1315,9 +1329,17 @@ export function calcSwingTradeSetup(params: {
     };
   }
 
+  const normAssetType = (assetType || '').trim().toLowerCase();
+  const swingHorizon =
+    normAssetType === 'crypto'
+      ? '3–14 kalendarskih dana (24/7)'
+      : normAssetType === 'commodity'
+        ? '3–14 trgovačkih sesija (proveriti istek ugovora)'
+        : '3–14 trgovačkih dana';
+
   return {
     direction,
-    horizon: '3–14 trgovačkih dana',
+    horizon: swingHorizon,
     probability_status: 'NOT_ESTIMATED',
     probability_note: 'Verovatnoća uspeha nije procenjena (model koristi konfluenciju indikatora bez istorijskog backtesta).',
     entry_ref: entryRefFinal,
@@ -1415,6 +1437,7 @@ export function buildSignalExplanation(params: {
   earningsAlert?: boolean;
   dataQuality?: DataQualityInfo | null;
   isStablecoin?: boolean;
+  isTokenizedRwa?: boolean;
   stablecoinMetrics?: StablecoinMetrics | null;
 }): SignalExplanation {
   const {
@@ -1432,6 +1455,7 @@ export function buildSignalExplanation(params: {
     earningsAlert = false,
     dataQuality,
     isStablecoin = false,
+    isTokenizedRwa = false,
     stablecoinMetrics,
   } = params;
 
@@ -1448,6 +1472,14 @@ export function buildSignalExplanation(params: {
       why_signal: `${assetName} (${ticker}) je stablecoin vezan za $1.00 (trenutno odstupanje ${dev >= 0 ? '+' : ''}${dev}%, status ${pegStatus}), pa se ne daju smerni BUY/SELL signali.`,
       what_changes: `Jedino trajnije odstupanje cene ispod $0.995 ili iznad $1.005 aktiviralo bi upozorenje za zaštitu kapitala.`,
       main_risk: `Rizik depega (<$0.990), blokade rezervi emitenta ili naglog pada likvidnosti na sekundarnom tržištu.`,
+    };
+  }
+
+  if (isTokenizedRwa || trendRegime === 'TOKENIZED_RWA') {
+    return {
+      why_signal: `${assetName} (${ticker}) je tokenizovani RWA / kreditni instrument (${fmtUsd(price)}), pa standardni swing BUY/SELL signali i ATR ciljevi nisu primenljivi.`,
+      what_changes: `Fokus je na praćenju sekundarne likvidnosti, prinosu podloge i stabilnosti vrednosti udela.`,
+      main_risk: `Rizik kreditne podloge (RWA portfelja), niske likvidnosti na sekundarnom tržištu i regulatornih ograničenja izdavaoca.`,
     };
   }
 
@@ -1581,6 +1613,15 @@ export function buildQuantitativeAnalysis(params: {
   } = params;
 
   const isStable = explicitStablecoin ?? isStablecoinAsset(assetId, ticker, assetName, assetType);
+  const isRwa = !isStable && isTokenizedRwaAsset(assetId, ticker, assetName, assetType);
+  const assetProfile = resolveAssetClassProfile({
+    assetType,
+    ticker,
+    id: assetId,
+    name: assetName,
+    isStablecoin: isStable,
+  });
+
   const topHeadline =
     premiumNews[0]?.text ||
     newsSentimentData.headlines?.[0]?.text ||
@@ -1598,6 +1639,7 @@ export function buildQuantitativeAnalysis(params: {
       marketStructure: null,
       slippageRoundTripPct: 0.05,
       isStablecoin: true,
+      assetType,
     });
     const stableRisk =
       stableMetrics.peg_status === 'DEPEG_RISK'
@@ -1627,6 +1669,13 @@ export function buildQuantitativeAnalysis(params: {
       setup_quality: undefined,
       trend_regime: 'STABLECOIN' as TrendRegime,
       is_stablecoin: true,
+      is_tokenized_rwa: false,
+      asset_class_key: 'STABLECOIN',
+      portfolio_action: derivePortfolioActionNote({
+        assetClassKey: 'STABLECOIN',
+        tradeAction: 'HOLD',
+        setupStatus: 'CONDITIONAL',
+      }),
       stablecoin_metrics: stableMetrics,
       horizon_label: stableSetup.horizon,
       probability_status: stableSetup.probability_status,
@@ -1660,6 +1709,82 @@ export function buildQuantitativeAnalysis(params: {
         dataQuality,
         isStablecoin: true,
         stablecoinMetrics: stableMetrics,
+      }),
+    };
+  }
+
+  if (isRwa) {
+    const rwaSetup = calcSwingTradeSetup({
+      price,
+      stance: 'NEUTRAL',
+      recommendation: 'HOLD',
+      indicators: fullIndicators,
+      marketStructure: null,
+      slippageRoundTripPct: 0.05,
+      isTokenizedRwa: true,
+      assetType,
+    });
+    const rwaCatalysts = [
+      `Klasifikacija: Tokenizovani RWA / kreditni instrument (${assetName}) — standardni kripto swing signali su isključeni.`,
+      volume24h > 0
+        ? `24h sekundarna likvidnost: ${formatCompactUsd(volume24h)}.`
+        : '24h likvidnost: praćenje sekundarnog tržišta i mogućnosti otkupa.',
+      'Rizik se ocenjuje kroz kvalitet kreditne podloge (HELOC / Treasury) i likvidnost, ne kroz ATR breakout ciljeve.',
+    ];
+    if (newsSentimentData.headlines?.[0]?.text && !newsSentimentData.headlines[0].text.startsWith('Nema pronađenih')) {
+      rwaCatalysts.push(`Vesti (${newsSentimentData.headlines[0].age_label || 'sveže'}): ${newsSentimentData.headlines[0].text}`);
+    }
+    return {
+      news_sentiment: {
+        score: newsScore,
+        headline: topHeadline,
+      },
+      stance: 'NEUTRAL',
+      market_outlook: 'NEUTRAL' as MarketOutlook,
+      trade_action: 'HOLD' as TradeAction,
+      setup_status: 'CONDITIONAL' as SetupStatus,
+      setup_quality: undefined,
+      trend_regime: 'TOKENIZED_RWA' as TrendRegime,
+      is_stablecoin: false,
+      is_tokenized_rwa: true,
+      asset_class_key: 'TOKENIZED_RWA',
+      portfolio_action: derivePortfolioActionNote({
+        assetClassKey: 'TOKENIZED_RWA',
+        tradeAction: 'HOLD',
+        setupStatus: 'CONDITIONAL',
+      }),
+      stablecoin_metrics: null,
+      horizon_label: rwaSetup.horizon,
+      probability_status: rwaSetup.probability_status,
+      probability_note: rwaSetup.probability_note,
+      summary: `${assetName} (${ticker}) je tokenizovani RWA / kreditni instrument ($${price.toFixed(4)}). Smerni swing BUY/SELL/SHORT ciljevi su isključeni kako sistem ne bi generisao lažne signale na imovini vezanoj za realni kreditni portfelj.`,
+      catalysts: rwaCatalysts.slice(0, 5),
+      recommendation: 'HOLD',
+      risk_level: 'MEDIUM',
+      forecast: {
+        expected: Number(price.toFixed(4)),
+        bull: Number((price * 1.003).toFixed(4)),
+        bear: Number((price * 0.997).toFixed(4)),
+        confidence: 0,
+      },
+      trade_setup: rwaSetup,
+      market_structure: null,
+      data_quality: dataQuality ?? null,
+      signal_explanation: buildSignalExplanation({
+        assetName,
+        ticker,
+        price,
+        trendRegime: 'TOKENIZED_RWA',
+        marketOutlook: 'NEUTRAL',
+        tradeAction: 'HOLD',
+        setupStatus: 'CONDITIONAL',
+        tradeSetup: rwaSetup,
+        marketStructure: null,
+        indicators: fullIndicators,
+        rvol,
+        earningsAlert: false,
+        dataQuality,
+        isTokenizedRwa: true,
       }),
     };
   }
@@ -1795,6 +1920,7 @@ export function buildQuantitativeAnalysis(params: {
     marketStructure,
     slippageRoundTripPct: assetType === 'crypto' ? 0.2 : 0.15,
     isStablecoin: false,
+    assetType,
   });
 
   const bestRr =
@@ -1927,13 +2053,46 @@ export function buildQuantitativeAnalysis(params: {
     catalysts.push(`Vesti (${h0.age_label || 'sveže'}): ${h0.text}`);
   }
 
+  if (assetProfile.key === 'COMMODITY_FUTURES' && assetProfile.futuresContract) {
+    const fc = assetProfile.futuresContract;
+    const fRisk = evaluateFuturesContractRisk({
+      contract: fc,
+      currentPrice: price,
+      stopLoss: tradeSetup.stop_loss,
+    });
+    catalysts.push(
+      `Ugovor (${fc.series_label}): 1 ugovor = ${fc.contract_size.toLocaleString('en-US')} ${fc.contract_unit} | SL rizik ~$${Math.round(fRisk.risk_per_contract_usd).toLocaleString('en-US')}${fRisk.exceeds_risk_budget ? ' (premašuje 1% budžet na $10K)' : ''}.`
+    );
+  }
+  if (assetProfile.key === 'ETF' && assetProfile.etfProfile) {
+    catalysts.push(
+      `ETF Profil (${assetProfile.etfProfile.fund_category_label}): Benchmark ${assetProfile.etfProfile.benchmark}.`
+    );
+  }
+  if (assetProfile.key === 'INDEX') {
+    catalysts.push(
+      `Indeks (nije direktno trgovljiv): za izvršenje koristiti proxy (${assetProfile.indexProxyHint}).`
+    );
+  }
+
   const forecast = reconcileForecastWithSetup(undefined, price, tradeSetup, stance);
   forecast.confidence = Math.min(85, Math.max(45, Math.round(50 + Math.abs(score) * 6)));
 
+  const portfolioAction = derivePortfolioActionNote({
+    assetClassKey: assetProfile.key,
+    tradeAction,
+    setupStatus,
+    indexProxyHint: assetProfile.indexProxyHint,
+  });
+
   const actionNote =
-    tradeAction === 'WAIT' && marketOutlook === 'BULLISH'
-      ? `Stav je BULLISH, ali akcija je WAIT (${tradeSetup.entry_caution ? 'otpor < 0.5×ATR' : 'indikativni R:R sa trenutne cene ispod 1:2.0'}).`
-      : `Akcija modela: ${tradeAction} (${setupStatus}).`;
+    assetProfile.key === 'INDEX'
+      ? `Market Bias je ${marketOutlook} (teorijski scenario ${tradeSetup.direction}, akcija ${tradeAction} — izvršenje preko proxy ETF/fjučersa).`
+      : tradeAction === 'WAIT' && marketOutlook === 'BULLISH'
+        ? `Stav je BULLISH, ali akcija je WAIT (${tradeSetup.entry_caution ? 'otpor < 0.5×ATR' : 'indikativni R:R sa trenutne cene ispod 1:2.0'}).`
+        : tradeAction === 'REDUCE'
+          ? `Akcija modela: REDUCE (${setupStatus}) — važi za postojeće pozicije; bez otvorene pozicije nema novog ulaza.`
+          : `Akcija modela: ${tradeAction} (${setupStatus}).`;
 
   return {
     news_sentiment: {
@@ -1946,6 +2105,13 @@ export function buildQuantitativeAnalysis(params: {
     setup_status: setupStatus,
     setup_quality: tradeSetup.setup_quality,
     is_stablecoin: false,
+    is_tokenized_rwa: false,
+    is_etf: assetProfile.key === 'ETF',
+    asset_class_key: assetProfile.key,
+    etf_profile: assetProfile.etfProfile,
+    futures_contract: assetProfile.futuresContract,
+    index_proxy_hint: assetProfile.indexProxyHint,
+    portfolio_action: portfolioAction,
     stablecoin_metrics: null,
     horizon_label: tradeSetup.horizon,
     probability_status: tradeSetup.probability_status,

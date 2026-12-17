@@ -24,6 +24,11 @@ export interface ScreenerCardSourceItem {
     risk_reward: number;
     in_entry_zone: boolean;
     is_stablecoin?: boolean;
+    is_tokenized_rwa?: boolean;
+    trade_action?: string;
+    setup_status?: string;
+    data_quality_status?: string;
+    confirmation_status?: string;
   } | null;
 }
 
@@ -42,13 +47,15 @@ export function computeScreenerHeaderCards(params: {
 }): ScreenerHeaderCard[] {
   const { assetType, items, screenerLoading, scopeLabel, cryptoGlobal } = params;
 
-  const nonStableItems = items.filter(
+  const activeSwingItems = items.filter(
     (item) =>
       !item.screener?.is_stablecoin &&
-      item.screener?.trend_regime !== 'STABLECOIN'
+      item.screener?.trend_regime !== 'STABLECOIN' &&
+      !item.screener?.is_tokenized_rwa &&
+      item.screener?.trend_regime !== 'TOKENIZED_RWA'
   );
-  const pricedItems = nonStableItems.filter((item) => item.current_price > 0);
-  const withScreener = nonStableItems.filter((item) => Boolean(item.screener));
+  const pricedItems = activeSwingItems.filter((item) => item.current_price > 0);
+  const withScreener = activeSwingItems.filter((item) => Boolean(item.screener));
 
   // 1. 200D Režim (% u UPTREND ili STRONG_UPTREND)
   let regimeCard: ScreenerHeaderCard;
@@ -77,7 +84,7 @@ export function computeScreenerHeaderCards(params: {
     };
   }
 
-  // 2. Lider dana (najveći apsolutni 24h pokret)
+  // 2. Lider dana (najveći apsolutni pokret)
   let leaderCard: ScreenerHeaderCard;
   if (pricedItems.length === 0) {
     leaderCard = {
@@ -105,23 +112,21 @@ export function computeScreenerHeaderCards(params: {
     };
   }
 
-  // 3. Najbolji R:R u trenutnoj korpi
+  // 3. Najbolji indikativni R:R u trenutnoj korpi (isključuje NEUTRAL, STABLECOIN, TOKENIZED_RWA, INSUFFICIENT_DATA)
   let bestRrCard: ScreenerHeaderCard;
   const rrCandidates = withScreener.filter(
     (item) =>
       item.screener &&
+      (item.screener.direction === 'LONG' || item.screener.direction === 'SHORT') &&
+      item.screener.data_quality_status !== 'INSUFFICIENT_DATA' &&
       Number.isFinite(item.screener.risk_reward) &&
       item.screener.risk_reward > 0
   );
-  const directionalCandidates = rrCandidates.filter(
-    (item) => item.screener?.direction === 'LONG' || item.screener?.direction === 'SHORT'
-  );
-  const pool = directionalCandidates.length > 0 ? directionalCandidates : rrCandidates;
 
-  if (pool.length === 0) {
+  if (rrCandidates.length === 0) {
     bestRrCard = {
       id: 'best_rr',
-      title: 'Najbolji R:R',
+      title: 'Najbolji indikativni R:R',
       value: screenerLoading && withScreener.length === 0 ? 'Skenira...' : '—',
       subtitle:
         screenerLoading && withScreener.length === 0
@@ -130,27 +135,51 @@ export function computeScreenerHeaderCards(params: {
       tone: 'neutral',
     };
   } else {
-    let best = pool[0];
-    for (let i = 1; i < pool.length; i++) {
-      if ((pool[i].screener?.risk_reward || 0) > (best.screener?.risk_reward || 0)) {
-        best = pool[i];
+    const scoreTier = (item: ScreenerCardSourceItem): number => {
+      const s = item.screener;
+      if (!s) return 0;
+      const verified = s.data_quality_status !== 'STALE';
+      const confirmed = s.setup_status === 'CONFIRMED' || s.confirmation_status === 'CONFIRMED';
+      if (confirmed && verified) return 3;
+      if (verified) return 2;
+      if (confirmed) return 1;
+      return 0;
+    };
+
+    let best = rrCandidates[0];
+    for (let i = 1; i < rrCandidates.length; i++) {
+      const cand = rrCandidates[i];
+      const candTier = scoreTier(cand);
+      const bestTier = scoreTier(best);
+      if (
+        candTier > bestTier ||
+        (candTier === bestTier && (cand.screener?.risk_reward || 0) > (best.screener?.risk_reward || 0))
+      ) {
+        best = cand;
       }
     }
     const sc = best.screener!;
-    const dirLabel =
-      sc.direction === 'SHORT' ? 'SHORT' : sc.direction === 'LONG' ? 'LONG' : 'NEUTRAL';
+    const dirLabel = sc.direction === 'SHORT' ? 'SHORT' : 'LONG';
+    const actionPart = sc.trade_action ? ` · ${sc.trade_action}` : '';
+    const statusPart =
+      sc.setup_status && sc.setup_status !== 'CONFIRMED'
+        ? ` · Setup: ${sc.setup_status}`
+        : sc.in_entry_zone
+          ? ' · Entry zona'
+          : '';
     bestRrCard = {
       id: 'best_rr',
-      title: 'Najbolji R:R',
+      title: 'Najbolji indikativni R:R',
       value: `1:${sc.risk_reward.toFixed(1)}`,
-      subtitle: `${best.ticker} · ${dirLabel}${sc.in_entry_zone ? ' · Entry zona' : ''}`,
+      subtitle: `${best.ticker} · ${dirLabel}${actionPart}${statusPart}`,
       tone: sc.risk_reward >= 2.0 ? 'positive' : 'neutral',
       targetAssetId: best.id,
     };
   }
 
-  // 4. Za Kripto: BTC Dom & Fear & Greed; za ostale: 24h Širina korpe
+  // 4. Za Kripto: BTC Dom & Fear & Greed (fallback 24h Širina korpe); za ostale: Širina sesije
   let fourthCard: ScreenerHeaderCard;
+  const breadthTitle = assetType === 'crypto' ? '24h Širina korpe' : 'Širina sesije';
   const hasCryptoGlobal =
     assetType === 'crypto' &&
     cryptoGlobal &&
@@ -193,7 +222,7 @@ export function computeScreenerHeaderCards(params: {
   } else if (pricedItems.length === 0) {
     fourthCard = {
       id: 'breadth_24h',
-      title: '24h Širina korpe',
+      title: breadthTitle,
       value: '—',
       subtitle: 'Nema aktivnih cena',
       tone: 'neutral',
@@ -204,7 +233,7 @@ export function computeScreenerHeaderCards(params: {
     const breadthPct = Math.round((advancers / pricedItems.length) * 100);
     fourthCard = {
       id: 'breadth_24h',
-      title: '24h Širina korpe',
+      title: breadthTitle,
       value: `${breadthPct}%`,
       subtitle: `${advancers} u plusu · ${decliners} u minusu`,
       tone: breadthPct >= 60 ? 'positive' : breadthPct <= 40 ? 'negative' : 'neutral',

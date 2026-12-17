@@ -55,6 +55,9 @@ interface DashboardTabProps {
 type ScreenerFilter = 'ALL' | 'ACTIONABLE' | 'IN_ENTRY' | 'UPTREND' | 'DOWNTREND' | 'RR2' | 'EARNINGS';
 type ScreenerSort = 'DEFAULT' | 'BEST_RR' | 'DIST_ASC' | 'CHANGE_DESC' | 'RSI_ASC';
 type EquitySubFilter = 'ALL' | 'EQUITY' | 'ETF';
+type SetupStatusFilter = 'ALL' | 'CONFIRMED' | 'CONDITIONAL';
+type DataQualityFilter = 'ALL' | 'VERIFIED' | 'STALE';
+type ConfirmationStatusFilter = 'ALL' | 'CONFIRMED' | 'BREAKOUT_WAIT' | 'WALL_CAUTION';
 
 const TONE_COLOR_MAP: Record<ScreenerHeaderTone, string> = {
   positive: 'text-emerald-400',
@@ -119,6 +122,9 @@ export function DashboardTab({
   const [filterQuery, setFilterQuery] = useState('');
   const [equitySubFilter, setEquitySubFilter] = useState<EquitySubFilter>('ALL');
   const [screenerFilter, setScreenerFilter] = useState<ScreenerFilter>('ALL');
+  const [setupStatusFilter, setSetupStatusFilter] = useState<SetupStatusFilter>('ALL');
+  const [dataQualityFilter, setDataQualityFilter] = useState<DataQualityFilter>('ALL');
+  const [confirmationFilter, setConfirmationFilter] = useState<ConfirmationStatusFilter>('ALL');
   const [screenerSort, setScreenerSort] = useState<ScreenerSort>('DEFAULT');
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [trackingId, setTrackingId] = useState<string | null>(null);
@@ -300,7 +306,9 @@ export function DashboardTab({
       !sc ||
       trackingId === asset.id ||
       sc.is_stablecoin ||
-      sc.trend_regime === 'STABLECOIN'
+      sc.trend_regime === 'STABLECOIN' ||
+      sc.is_tokenized_rwa ||
+      sc.trend_regime === 'TOKENIZED_RWA'
     ) {
       return;
     }
@@ -400,14 +408,33 @@ export function DashboardTab({
       if (q && !base.name.toLowerCase().includes(q) && !base.ticker.toLowerCase().includes(q)) {
         return false;
       }
+      if (setupStatusFilter !== 'ALL') {
+        if (!sc || (sc.setup_status || 'CONDITIONAL') !== setupStatusFilter) return false;
+      }
+      if (dataQualityFilter !== 'ALL') {
+        if (!sc || (sc.data_quality_status || 'VERIFIED') !== dataQualityFilter) return false;
+      }
+      if (confirmationFilter !== 'ALL') {
+        if (!sc) return false;
+        const derivedConf =
+          sc.confirmation_status ||
+          (sc.entry_caution ? 'WALL_CAUTION' : sc.setup_status === 'CONFIRMED' ? 'CONFIRMED' : 'BREAKOUT_WAIT');
+        if (derivedConf !== confirmationFilter) return false;
+      }
       if (screenerFilter === 'ALL') return true;
       if (!sc) return false;
+      const nonSwing = Boolean(
+        sc.is_stablecoin ||
+          sc.trend_regime === 'STABLECOIN' ||
+          sc.is_tokenized_rwa ||
+          sc.trend_regime === 'TOKENIZED_RWA'
+      );
       if (screenerFilter === 'ACTIONABLE') {
         const action = sc.trade_action || sc.recommendation;
-        return action === 'BUY' || action === 'SELL';
+        return !nonSwing && (action === 'BUY' || action === 'SELL');
       }
       if (screenerFilter === 'IN_ENTRY') {
-        return !sc.is_stablecoin && sc.trend_regime !== 'STABLECOIN' && Boolean(sc.in_entry_zone);
+        return !nonSwing && Boolean(sc.in_entry_zone);
       }
       if (screenerFilter === 'EARNINGS') {
         return Boolean(sc.earnings_alert);
@@ -419,7 +446,7 @@ export function DashboardTab({
         return sc.trend_regime === 'DOWNTREND' || sc.trend_regime === 'STRONG_DOWNTREND';
       }
       if (screenerFilter === 'RR2') {
-        return !sc.is_stablecoin && sc.trend_regime !== 'STABLECOIN' && sc.risk_reward >= 2.0;
+        return !nonSwing && sc.risk_reward >= 2.0;
       }
       return true;
     });
@@ -428,13 +455,23 @@ export function DashboardTab({
 
     return [...filtered].sort((x, y) => {
       if (screenerSort === 'BEST_RR') {
-        const rrX = x.sc && !x.sc.is_stablecoin ? x.sc.risk_reward : -1;
-        const rrY = y.sc && !y.sc.is_stablecoin ? y.sc.risk_reward : -1;
+        const rrX = x.sc && !x.sc.is_stablecoin && !x.sc.is_tokenized_rwa ? x.sc.risk_reward : -1;
+        const rrY = y.sc && !y.sc.is_stablecoin && !y.sc.is_tokenized_rwa ? y.sc.risk_reward : -1;
         return rrY - rrX;
       }
       if (screenerSort === 'DIST_ASC') {
-        const dX = x.sc && !x.sc.is_stablecoin ? (x.sc.in_entry_zone ? 0 : Math.abs(x.sc.dist_to_entry_pct)) : 9999;
-        const dY = y.sc && !y.sc.is_stablecoin ? (y.sc.in_entry_zone ? 0 : Math.abs(y.sc.dist_to_entry_pct)) : 9999;
+        const dX =
+          x.sc && !x.sc.is_stablecoin && !x.sc.is_tokenized_rwa
+            ? x.sc.in_entry_zone
+              ? 0
+              : Math.abs(x.sc.dist_to_entry_pct)
+            : 9999;
+        const dY =
+          y.sc && !y.sc.is_stablecoin && !y.sc.is_tokenized_rwa
+            ? y.sc.in_entry_zone
+              ? 0
+              : Math.abs(y.sc.dist_to_entry_pct)
+            : 9999;
         return dX - dY;
       }
       if (screenerSort === 'CHANGE_DESC') {
@@ -447,7 +484,15 @@ export function DashboardTab({
       }
       return 0;
     });
-  }, [classScopedAssets, filterQuery, screenerFilter, screenerSort]);
+  }, [
+    classScopedAssets,
+    filterQuery,
+    screenerFilter,
+    setupStatusFilter,
+    dataQualityFilter,
+    confirmationFilter,
+    screenerSort,
+  ]);
 
   const triageCounts = useMemo(() => {
     let inEntry = 0;
@@ -456,11 +501,16 @@ export function DashboardTab({
     let earnings = 0;
     for (const { sc } of classScopedAssets) {
       if (!sc) continue;
-      const stable = Boolean(sc.is_stablecoin || sc.trend_regime === 'STABLECOIN');
-      if (!stable && sc.in_entry_zone) inEntry += 1;
-      if (!stable && sc.risk_reward >= 2.0) rr2 += 1;
+      const nonSwing = Boolean(
+        sc.is_stablecoin ||
+          sc.trend_regime === 'STABLECOIN' ||
+          sc.is_tokenized_rwa ||
+          sc.trend_regime === 'TOKENIZED_RWA'
+      );
+      if (!nonSwing && sc.in_entry_zone) inEntry += 1;
+      if (!nonSwing && sc.risk_reward >= 2.0) rr2 += 1;
       const action = sc.trade_action || sc.recommendation;
-      if (action === 'BUY' || action === 'SELL') actionable += 1;
+      if (!nonSwing && (action === 'BUY' || action === 'SELL')) actionable += 1;
       if (sc.earnings_alert) earnings += 1;
     }
     return { inEntry, rr2, actionable, earnings };
@@ -502,6 +552,11 @@ export function DashboardTab({
               risk_reward: sc.risk_reward,
               in_entry_zone: sc.in_entry_zone,
               is_stablecoin: sc.is_stablecoin,
+              is_tokenized_rwa: sc.is_tokenized_rwa,
+              trade_action: sc.trade_action || sc.recommendation,
+              setup_status: sc.setup_status,
+              data_quality_status: sc.data_quality_status,
+              confirmation_status: sc.confirmation_status,
             }
           : null,
       })),
@@ -893,20 +948,59 @@ export function DashboardTab({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 text-xs">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <select
-                value={screenerSort}
-                onChange={(e) => setScreenerSort(e.target.value as ScreenerSort)}
-                aria-label="Sortiraj skener"
-                className="bg-[#0d1016] border border-white/[0.08] rounded-lg px-2.5 py-1 text-[11px] font-medium text-slate-300 focus:outline-none focus:border-blue-400"
+                value={setupStatusFilter}
+                onChange={(e) => setSetupStatusFilter(e.target.value as SetupStatusFilter)}
+                aria-label="Filter Setup Status"
+                title="Filtriraj po statusu postavke (CONFIRMED / CONDITIONAL)"
+                className="bg-[#0d1016] border border-white/[0.08] rounded-lg px-2 py-1 text-[11px] font-medium text-slate-300 focus:outline-none focus:border-blue-400"
               >
-                <option value="DEFAULT">Redosled: Podrazumevano</option>
-                <option value="DIST_ASC">Sortiraj: Najbliže zoni ulaza</option>
-                <option value="BEST_RR">Sortiraj: Najbolji R:R</option>
-                <option value="CHANGE_DESC">Sortiraj: Promena 24h</option>
-                <option value="RSI_ASC">Sortiraj: Najniži RSI</option>
+                <option value="ALL">Setup: Svi</option>
+                <option value="CONFIRMED">Setup: CONFIRMED</option>
+                <option value="CONDITIONAL">Setup: CONDITIONAL</option>
               </select>
+
+              <select
+                value={dataQualityFilter}
+                onChange={(e) => setDataQualityFilter(e.target.value as DataQualityFilter)}
+                aria-label="Filter Kvalitet Podataka"
+                title="Filtriraj po svežini podataka (VERIFIED / STALE)"
+                className="bg-[#0d1016] border border-white/[0.08] rounded-lg px-2 py-1 text-[11px] font-medium text-slate-300 focus:outline-none focus:border-blue-400"
+              >
+                <option value="ALL">Podaci: Svi</option>
+                <option value="VERIFIED">Podaci: VERIFIED</option>
+                <option value="STALE">Podaci: STALE</option>
+              </select>
+
+              <select
+                value={confirmationFilter}
+                onChange={(e) => setConfirmationFilter(e.target.value as ConfirmationStatusFilter)}
+                aria-label="Filter Status Potvrde"
+                title="Filtriraj po potvrdi ulaza i zoni otpora/podrške"
+                className="bg-[#0d1016] border border-white/[0.08] rounded-lg px-2 py-1 text-[11px] font-medium text-slate-300 focus:outline-none focus:border-blue-400"
+              >
+                <option value="ALL">Potvrda: Sva stanja</option>
+                <option value="CONFIRMED">Potvrđen setup</option>
+                <option value="BREAKOUT_WAIT">Čekanje proboja / ulaza</option>
+                <option value="WALL_CAUTION">Oprez zid (&lt;0.5×ATR)</option>
+              </select>
+
+              <div className="flex items-center gap-1.5">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+                <select
+                  value={screenerSort}
+                  onChange={(e) => setScreenerSort(e.target.value as ScreenerSort)}
+                  aria-label="Sortiraj skener"
+                  className="bg-[#0d1016] border border-white/[0.08] rounded-lg px-2.5 py-1 text-[11px] font-medium text-slate-300 focus:outline-none focus:border-blue-400"
+                >
+                  <option value="DEFAULT">Redosled: Podrazumevano</option>
+                  <option value="DIST_ASC">Sortiraj: Najbliže zoni ulaza</option>
+                  <option value="BEST_RR">Sortiraj: Najbolji R:R</option>
+                  <option value="CHANGE_DESC">Sortiraj: Promena 24h</option>
+                  <option value="RSI_ASC">Sortiraj: Najniži RSI</option>
+                </select>
+              </div>
             </div>
           </div>
         </div>
@@ -926,11 +1020,20 @@ export function DashboardTab({
             <thead>
               <tr className="border-b border-white/[0.06] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th className="py-2.5 pl-4 pr-2 sm:w-[195px] md:w-[210px] lg:w-[225px]">Instrument</th>
-                <th className="py-2.5 px-3 hidden md:table-cell">Režim &amp; RSI</th>
-                <th className="py-2.5 px-3 sm:px-4 hidden sm:table-cell sm:min-w-[220px] lg:min-w-[260px]">Signal &amp; R:R</th>
-                <th className="py-2.5 px-3 text-right hidden xl:table-cell">Volumen 24h</th>
+                <th className="py-2.5 px-3 hidden md:table-cell">Režim &amp; Indikatori</th>
+                <th
+                  className="py-2.5 px-3 sm:px-4 hidden sm:table-cell sm:min-w-[220px] lg:min-w-[260px]"
+                  title="Ind. R:R = odnos rizika i nagrade sa trenutne cene; Uslovni R:R = odnos na ivici pullback zone; REDUCE/SELL važe za postojeću poziciju."
+                >
+                  Signal &amp; R:R
+                </th>
+                <th className="py-2.5 px-3 text-right hidden xl:table-cell">
+                  {selectedAssetType === 'crypto' ? 'Volumen 24h' : 'Obim sesije'}
+                </th>
                 <th className="py-2.5 px-3 text-right">Cena</th>
-                <th className="py-2.5 px-4 text-right">Promena 24h</th>
+                <th className="py-2.5 px-4 text-right">
+                  {selectedAssetType === 'crypto' ? 'Promena 24h' : 'Promena'}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
@@ -941,25 +1044,62 @@ export function DashboardTab({
                 const hasHttpImage = Boolean(a.icon && a.icon.startsWith('http'));
 
                 const isStable = Boolean(sc?.is_stablecoin || sc?.trend_regime === 'STABLECOIN');
-                const displayAction = isStable ? 'HOLD' : sc?.trade_action || sc?.recommendation || 'WAIT';
+                const isRwa = Boolean(sc?.is_tokenized_rwa || sc?.trend_regime === 'TOKENIZED_RWA');
+                const isNonSwing = isStable || isRwa;
+                const assetTypeNorm = String(a.asset_type || selectedAssetType).toLowerCase();
+                const isIndexRow = sc?.asset_class_key === 'INDEX' || assetTypeNorm === 'index';
+                const isCommodityRow =
+                  sc?.asset_class_key === 'COMMODITY_FUTURES' || assetTypeNorm === 'commodity';
+
+                const displayAction = isNonSwing
+                  ? 'HOLD'
+                  : sc?.trade_action || sc?.recommendation || 'WAIT';
                 const recClass = isStable
                   ? 'text-cyan-300 bg-cyan-400/10'
-                  : displayAction === 'BUY'
-                    ? 'text-green-400 bg-green-400/10'
-                    : displayAction === 'SELL'
-                      ? 'text-red-400 bg-red-400/10'
-                      : 'text-amber-300 bg-amber-400/10';
+                  : isRwa
+                    ? 'text-indigo-300 bg-indigo-400/10'
+                    : displayAction === 'BUY'
+                      ? 'text-green-400 bg-green-400/10'
+                      : displayAction === 'SELL' || displayAction === 'REDUCE'
+                        ? 'text-red-400 bg-red-400/10'
+                        : 'text-amber-300 bg-amber-400/10';
 
                 const regimeClass =
                   sc?.trend_regime === 'STABLECOIN'
                     ? 'text-cyan-300'
-                    : sc?.trend_regime === 'STRONG_UPTREND' || sc?.trend_regime === 'UPTREND'
-                      ? 'text-green-400'
-                      : sc?.trend_regime === 'STRONG_DOWNTREND' || sc?.trend_regime === 'DOWNTREND'
-                        ? 'text-red-400'
-                        : sc?.trend_regime === 'TRANSITION'
-                          ? 'text-amber-400'
-                          : 'text-slate-300';
+                    : sc?.trend_regime === 'TOKENIZED_RWA'
+                      ? 'text-indigo-300'
+                      : sc?.trend_regime === 'STRONG_UPTREND' || sc?.trend_regime === 'UPTREND'
+                        ? 'text-green-400'
+                        : sc?.trend_regime === 'STRONG_DOWNTREND' || sc?.trend_regime === 'DOWNTREND'
+                          ? 'text-red-400'
+                          : sc?.trend_regime === 'TRANSITION'
+                            ? 'text-amber-400'
+                            : 'text-slate-300';
+
+                const subTypeLabel = isRwa
+                  ? 'RWA'
+                  : isStable
+                    ? 'STABLE'
+                    : isEtf
+                      ? 'ETF'
+                      : isIndexRow
+                        ? 'INDEKS'
+                        : isCommodityRow
+                          ? 'FJUČERS'
+                          : (a.asset_type || selectedAssetType).toUpperCase();
+
+                const actionTooltip = isStable
+                  ? 'Stablecoin vezan za $1.00 — ne daje se swing BUY/SELL signal'
+                  : isRwa
+                    ? 'Tokenizovani RWA / kreditni instrument — bez smernih swing BUY/SELL signala'
+                    : isIndexRow
+                      ? `Teorijski indeksni scenario · Bias: ${sc?.market_outlook || 'NEUTRAL'} · Portfolio akcija: ${sc?.portfolio_action || 'N/A — proxy ETF/fjučers'}`
+                      : displayAction === 'REDUCE' || displayAction === 'SELL'
+                        ? `${displayAction} važi ako već držiš poziciju (N/A ako nema pozicije) · Bias: ${sc?.market_outlook || 'NEUTRAL'} · Setup: ${sc?.setup_status || 'CONDITIONAL'}`
+                        : sc?.market_outlook
+                          ? `Bias: ${sc.market_outlook} · Akcija: ${displayAction} · Status: ${sc.setup_status || 'CONDITIONAL'}`
+                          : undefined;
 
                 return (
                   <tr
@@ -1004,7 +1144,7 @@ export function DashboardTab({
                           </div>
                           <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5 truncate">
                             <span>
-                              {a.ticker || 'UNK'} · {isEtf ? 'ETF' : (a.asset_type || selectedAssetType).toUpperCase()}
+                              {a.ticker || 'UNK'} · {subTypeLabel}
                             </span>
                             {sc && (
                               <span className="sm:hidden text-slate-300">
@@ -1014,7 +1154,9 @@ export function DashboardTab({
                                         ? `${sc.stablecoin_metrics.peg_deviation_pct >= 0 ? '+' : ''}${sc.stablecoin_metrics.peg_deviation_pct}%`
                                         : '$1.00'
                                     }`
-                                  : `· ${displayAction} Ind. 1:${sc.risk_reward.toFixed(2)}`}
+                                  : isRwa
+                                    ? '· HOLD · RWA kredit'
+                                    : `· ${displayAction} Ind. 1:${sc.risk_reward.toFixed(2)}`}
                               </span>
                             )}
                           </div>
@@ -1024,31 +1166,73 @@ export function DashboardTab({
 
                     <td className="py-2.5 px-3 hidden md:table-cell">
                       {sc ? (
-                        <div className="space-y-0.5 font-mono tabular-nums">
-                          <div className={`text-xs font-semibold ${regimeClass}`}>
-                            {sc.trend_regime}
+                        isStable ? (
+                          <div className="space-y-0.5 font-mono tabular-nums">
+                            <div className="text-xs font-semibold text-cyan-300">
+                              STABLECOIN
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Peg{' '}
+                              {sc.stablecoin_metrics
+                                ? `${sc.stablecoin_metrics.peg_deviation_pct >= 0 ? '+' : ''}${sc.stablecoin_metrics.peg_deviation_pct}%`
+                                : '0.00%'}
+                              {' · '}Obim {formatCompactMoney(sc.stablecoin_metrics?.volume_24h_usd || a.volume_24h)}
+                              {' · '}
+                              <span
+                                className={
+                                  sc.stablecoin_metrics?.peg_status === 'PEGGED'
+                                    ? 'text-cyan-300'
+                                    : 'text-amber-400'
+                                }
+                              >
+                                {sc.stablecoin_metrics?.peg_status || 'PEGGED'}
+                              </span>
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-400 flex items-center gap-1">
-                            <span
-                              className={
-                                sc.rsi14 !== null && (sc.rsi14 < 30 || sc.rsi14 > 70)
-                                  ? 'text-amber-400 font-semibold'
-                                  : ''
-                              }
-                            >
-                              RSI {sc.rsi14 !== null ? sc.rsi14.toFixed(1) : 'N/A'}
-                              {sc.rsi14 !== null && sc.rsi14 < 30
-                                ? ' (OS)'
-                                : sc.rsi14 !== null && sc.rsi14 > 70
-                                  ? ' (OB)'
-                                  : ''}
-                            </span>
-                            <span>· ATR {sc.atr_pct.toFixed(1)}%</span>
-                            {typeof sc.adx14 === 'number' && (
-                              <span>· ADX {sc.adx14.toFixed(0)}</span>
-                            )}
+                        ) : isRwa ? (
+                          <div className="space-y-0.5 font-mono tabular-nums">
+                            <div className="text-xs font-semibold text-indigo-300">
+                              TOKENIZED_RWA
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Kredit / RWA token · Obim {formatCompactMoney(a.volume_24h)}
+                            </div>
                           </div>
-                        </div>
+                        ) : (
+                          <div className="space-y-0.5 font-mono tabular-nums">
+                            <div className={`text-xs font-semibold ${regimeClass}`}>
+                              {sc.trend_regime}
+                            </div>
+                            <div className="text-[11px] text-slate-400 flex items-center gap-1 flex-wrap">
+                              <span
+                                className={
+                                  sc.rsi14 !== null && (sc.rsi14 < 30 || sc.rsi14 > 70)
+                                    ? 'text-amber-400 font-semibold'
+                                    : ''
+                                }
+                              >
+                                RSI {sc.rsi14 !== null ? sc.rsi14.toFixed(1) : 'N/A'}
+                                {sc.rsi14 !== null && sc.rsi14 < 30
+                                  ? ' (OS)'
+                                  : sc.rsi14 !== null && sc.rsi14 > 70
+                                    ? ' (OB)'
+                                    : ''}
+                              </span>
+                              <span>· ATR {sc.atr_pct.toFixed(1)}%</span>
+                              {typeof sc.adx14 === 'number' && (
+                                <span>· ADX {sc.adx14.toFixed(0)}</span>
+                              )}
+                              {isCommodityRow && sc.futures_contract && (
+                                <span
+                                  className="text-slate-500"
+                                  title={`${sc.futures_contract.series_label} · ${sc.futures_contract.contract_size.toLocaleString('en-US')} ${sc.futures_contract.contract_unit}`}
+                                >
+                                  · Front-Month
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )
                       ) : (
                         <span className="text-[11px] font-mono text-slate-500">
                           {screenerLoading ? '...' : '—'}
@@ -1063,7 +1247,7 @@ export function DashboardTab({
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span
                                 className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${recClass}`}
-                                title="Stablecoin vezan za $1.00 — ne daje se swing BUY/SELL signal"
+                                title={actionTooltip}
                               >
                                 HOLD
                               </span>
@@ -1084,24 +1268,45 @@ export function DashboardTab({
                               Stablecoin · {sc.stablecoin_metrics?.peg_status || 'PEGGED'} · Bez swing signala
                             </div>
                           </div>
+                        ) : isRwa ? (
+                          <div className="space-y-0.5 font-mono tabular-nums">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${recClass}`}
+                                title={actionTooltip}
+                              >
+                                HOLD
+                              </span>
+                              <span className="text-xs font-semibold text-indigo-300">
+                                Tokenizovani RWA / kredit
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Bez swing BUY/SELL ciljeva · Praćenje likvidnosti
+                            </div>
+                          </div>
                         ) : (
                           <div className="space-y-0.5 font-mono tabular-nums">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span
                                 className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${recClass}`}
-                                title={
-                                  sc.market_outlook
-                                    ? `Outlook: ${sc.market_outlook} · Akcija: ${displayAction} · Status: ${sc.setup_status || 'CONDITIONAL'}`
-                                    : undefined
-                                }
+                                title={actionTooltip}
                               >
                                 {displayAction}
                               </span>
+                              {isIndexRow && (
+                                <span
+                                  className="text-[10px] font-sans text-slate-400"
+                                  title={sc.portfolio_action || 'Indeks nije direktno trgovljiv'}
+                                >
+                                  Bias {sc.market_outlook || 'NEUTRAL'} · Teor. {sc.direction}
+                                </span>
+                              )}
                               <span
                                 className={`text-xs font-semibold ${
                                   sc.risk_reward >= 2.0 ? 'text-emerald-400' : 'text-slate-300'
                                 }`}
-                                title={`Indikativni Spot R:R sa trenutne cene 1:${sc.risk_reward.toFixed(2)}${typeof sc.net_risk_reward === 'number' ? ` · Neto 1:${sc.net_risk_reward.toFixed(2)}` : ''}${sc.best_rr > sc.risk_reward + 0.05 ? ` · Uslovni R:R na ivici pullback zone 1:${sc.best_rr.toFixed(2)}` : ''}`}
+                                title={`Indikativni R:R sa trenutne cene 1:${sc.risk_reward.toFixed(2)}${typeof sc.net_risk_reward === 'number' ? ` · Neto 1:${sc.net_risk_reward.toFixed(2)}` : ''}${sc.best_rr > sc.risk_reward + 0.05 ? ` · Uslovni R:R na ivici pullback zone 1:${sc.best_rr.toFixed(2)}` : ''}`}
                               >
                                 Ind. 1:{sc.risk_reward.toFixed(2)}
                               </span>
@@ -1121,6 +1326,14 @@ export function DashboardTab({
                                   className="text-[10px] font-sans font-semibold text-red-400"
                                 >
                                   Nedovoljno podataka
+                                </span>
+                              )}
+                              {sc.data_quality_status === 'STALE' && (
+                                <span
+                                  title="Tržišni podaci nisu sa najnovijeg zatvaranja — proveriti svežinu pre odluke"
+                                  className="text-[10px] font-sans font-semibold text-amber-400"
+                                >
+                                  STALE
                                 </span>
                               )}
                               {sc.entry_caution && (
@@ -1147,7 +1360,7 @@ export function DashboardTab({
                                 </span>
                               )}
                             </div>
-                            <div className="text-[10px] text-slate-400">
+                            <div className="text-[10px] text-slate-400 truncate">
                               <span className={sc.in_entry_zone ? 'text-blue-300 font-semibold' : ''}>
                                 {sc.in_entry_zone
                                   ? 'U zoni ulaza'
@@ -1158,6 +1371,9 @@ export function DashboardTab({
                                 T1 {sc.target_pct >= 0 ? '+' : ''}
                                 {sc.target_pct.toFixed(1)}%
                               </span>
+                              {isIndexRow && sc.index_proxy_hint && (
+                                <span className="text-slate-500"> · Proxy: {sc.index_proxy_hint}</span>
+                              )}
                             </div>
                           </div>
                         )
@@ -1203,7 +1419,7 @@ export function DashboardTab({
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
-                        {!isStable &&
+                        {!isNonSwing &&
                           String(a.asset_type || selectedAssetType).toLowerCase() === 'crypto' &&
                           (() => {
                             const binanceLink = buildExternalResearchLinks(a.ticker, 'crypto', a.id).find(
@@ -1224,7 +1440,7 @@ export function DashboardTab({
                               </a>
                             );
                           })()}
-                        {sc && !isStable && (
+                        {sc && !isNonSwing && (
                           <button
                             type="button"
                             disabled={trackedIds.has(a.id.toLowerCase()) || trackingId === a.id}
@@ -1232,7 +1448,9 @@ export function DashboardTab({
                             title={
                               trackedIds.has(a.id.toLowerCase())
                                 ? 'Već praćeno u Trackeru'
-                                : 'Zaprati swing setup u Trackeru jednim klikom'
+                                : isIndexRow
+                                  ? 'Zaprati teorijske indeksne nivoe u Trackeru'
+                                  : 'Zaprati swing setup u Trackeru jednim klikom'
                             }
                             aria-label={`Zaprati ${a.ticker} u Trackeru`}
                             className={`p-1 rounded transition-colors ${

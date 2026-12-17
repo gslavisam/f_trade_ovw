@@ -1,7 +1,14 @@
 import {
+  derivePortfolioActionNote,
+  evaluateFuturesContractRisk,
   formatCompactUsd,
   isEtfAsset,
   isStablecoinAsset,
+  isTokenizedRwaAsset,
+  resolveAssetClassProfile,
+  resolveEtfProfile,
+  resolveFuturesContract,
+  resolveIndexProxyHint,
   type BinanceFuturesMetrics,
   type DataQualityInfo,
   type ForecastEngineResult,
@@ -29,7 +36,11 @@ export function getAssetClassPromptGuidelines(assetType: string, ticker: string,
   const isBtc = norm === 'crypto' && (tUpper === 'BTC' || idLower === 'bitcoin' || idLower === 'btc');
   const isSp500 = norm === 'index' && (tUpper === '^GSPC' || tUpper === 'SPX' || idLower === '^gspc');
   const isStable = isStablecoinAsset(idLower, tUpper, '', norm);
+  const isRwa = isTokenizedRwaAsset(idLower, tUpper, assetId, norm);
   const isEtf = norm === 'stock' && isEtfAsset(tUpper, assetId, norm);
+  const etfProfile = isEtf ? resolveEtfProfile(tUpper, assetId, norm) : null;
+  const futuresContract = norm === 'commodity' || norm === 'futures' ? resolveFuturesContract(tUpper, assetId, 'commodity') : null;
+  const indexProxy = norm === 'index' ? resolveIndexProxyHint(tUpper) : null;
 
   if (isStable) {
     return `**Specifične smernice za STABLECOIN (${tUpper || 'USD-pegged'}):**
@@ -37,30 +48,37 @@ export function getAssetClassPromptGuidelines(assetType: string, ticker: string,
 - Fokusiraj se ISKLJUČIVO na stabilnost pega oko $1.00 (odstupanje u %), 24h likvidnost/obim, dubinu tržišta, regulatorne vesti i rizik izdavaoca/rezervi (depeg risk).`;
   }
 
+  if (isRwa) {
+    return `**Specifične smernice za TOKENIZOVANI RWA / KREDIT (${tUpper || 'RWA'}):**
+- OVO JE TOKENIZOVANI RWA / KREDITNI INSTRUMENT — ZABRANJENO je tretirati ga kao volatilnu kriptovalutu ili davati smerne swing BUY/SELL/SHORT ciljeve i Forecast prognozu.
+- Fokusiraj se ISKLJUČIVO na sekundarnu likvidnost, prinos/kreditnu strukturu, uslove otkupa i rizik izdavaoca.`;
+  }
+
   if (isEtf) {
-    return `**Specifične smernice za SEKTORSKE I TEMATSKE ETF-OVE (${tUpper || 'ETF'}):**
-- Ovo je ETF fond (diverzifikovana korpa sektora, obveznica ili roba) — nema pojedinačni korporativni earnings gap niti pojedinačni SEC 10-K bilans rizik.
-- Fokusiraj analizu na **sektorsku rotaciju** (prelivanje kapitala između ciklika, tehnologije, energije, finansija, defanzive i obveznica), 5D/20D(30D)/60D relativnu snagu u odnosu na S&P 500, RVOL i OBV tok novca, kao i makro korelaciju sa DXY, US 10Y prinosom i VIX indeksom straha.`;
+    return `**Specifične smernice za SEKTORSKE I TEMATSKE ETF-OVE / ETF FONDOVE (${tUpper || 'ETF'}${etfProfile ? ` · ${etfProfile.fund_category_label}` : ''}):**
+- Ovo je ETF fond${etfProfile ? ` (Benchmark: ${etfProfile.benchmark}; Fokus: ${etfProfile.exposure_focus}${etfProfile.duration_or_commodity_note ? `; ${etfProfile.duration_or_commodity_note}` : ''})` : ''} — nema pojedinačni korporativni earnings gap niti pojedinačni SEC 10-K bilans rizik.
+- Fokusiraj analizu na **sektorsku rotaciju i makro tokove**, 5D/20D(30D)/60D relativnu snagu u odnosu na S&P 500, RVOL i OBV tok novca, kao i makro korelaciju sa DXY, US 10Y prinosom i VIX indeksom straha.`;
   }
 
   if (norm === 'crypto') {
-    return `**Specifične smernice za KRIPTO:**
+    return `**Specifične smernice za KRIPTO (24/7 tržište):**
+- Horizont je u **kalendarskim danima (24/7)** — naglasi vikend volatilnost i šire ATR raspone.
 - Obavezno protumači Binance Futures Funding Rate i Open Interest (proceni rizik od long/short squeeze-a; visok pozitivan funding uz rast cene = rizik od long squeeze-a, negativan funding = potencijal za short squeeze — nemoj samo prepisati brojke).
-- Iskoristi L2 dubinu knjige naloga (bid/ask zidove) da potvrdiš zone podrške/otpora i upozori na 24/7 vikend volatilnost i šire ATR raspone.
+- Iskoristi L2 dubinu knjige naloga (bid/ask zidove) da potvrdiš zone podrške/otpora.
 - ${isBtc ? 'Za BTC tumači relativnu snagu u odnosu na šire rizično tržište (S&P 500) i institucionalni tok kapitala.' : 'Za altcoine tumači relativnu snagu u odnosu na BTC (dominacija Bitcoina i rotacija kapitala).'}`;
   }
 
   if (norm === 'index') {
-    return `**Specifične smernice za INDEKSE:**
+    return `**Specifične smernice za INDEKSE (${tUpper || 'INDEX'}):**
+- OVO JE REFERENTNI INDEKS — NIJE DIREKTNO TRGOVLJIV. Nikada ne preporučuj direktan % portfolija na spot indeksu bez proxy instrumenta! Koristi terminologiju **Market Bias** i **Teorijski indeksni scenario**, a za izvršenje uputi na proxy: **${indexProxy}**.
 - Fokusiraj fundamentalnu sekciju na makro kontekst (kamatne stope, inflacija, prinosi obveznica, likvidnost i risk-on/risk-off sentiment), bez tvrdnji o direktnoj uzročnosti — opiši korelaciju sa DXY i US 10Y prinosom.
-- ${isSp500 ? 'Ovo je referentni indeks (S&P 500) — oceni ukupnu širinu i zdravlje tržišta.' : 'Uporedi 5D/20D(30D)/60D relativnu snagu i Beta u odnosu na S&P 500 kako bi video da li ovaj indeks prednjači ili zaostaje globalno.'}
-- Indeksi imaju niži ATR i manji šum od pojedinačnih akcija — probijanje SMA_50 ili SMA_200 tretiraj kao snažan sistemski signal za celo tržište i prilagodi veličinu pozicije.`;
+- ${isSp500 ? 'Ovo je referentni indeks (S&P 500) — oceni ukupnu širinu i zdravlje tržišta.' : 'Uporedi 5D/20D(30D)/60D relativnu snagu i Beta u odnosu na S&P 500 kako bi video da li ovaj indeks prednjači ili zaostaje globalno.'}`;
   }
 
   if (norm === 'commodity' || norm === 'futures') {
-    return `**Specifične smernice za ROBE / FUTURES:**
-- Poveži kretanje cene sa snagom američkog dolara (DXY) i realnim prinosima kao korelacionim makro kontekstom (izbegavaj kategorične uzročne tvrdnje), zalihama, sezonalnošću, OPEC/proizvodnim kvotama i geopolitičkim rizicima iz vesti.
-- U sekciji o riziku obavezno naglasi prirodu futures ugovora (ugrađena poluga / leverage, rollover rizik i osetljivost na nagle makro i geopolitičke vesti).`;
+    return `**Specifične smernice za ROBE / FUTURES (${tUpper || 'FUTURES'}${futuresContract ? ` · ${futuresContract.series_label}` : ''}):**
+${futuresContract ? `- **Ugovorna specifikacija:** ${futuresContract.underlying} (${futuresContract.exchange}), multiplikator **${futuresContract.contract_size.toLocaleString('en-US')} ${futuresContract.contract_unit}**, tick **${futuresContract.tick_size}** ($${futuresContract.tick_value_usd}/tick). ${futuresContract.expiration_note}\n` : ''}- Poveži kretanje cene sa snagom američkog dolara (DXY) i realnim prinosima kao korelacionim makro kontekstom (izbegavaj kategorične uzročne tvrdnje), zalihama, sezonalnošću, OPEC/proizvodnim kvotama i geopolitičkim rizicima iz vesti.
+- U sekciji o riziku obavezno razdvoj teorijski % risk-budget od **izvršivosti 1 standardnog ugovora ($ SL rizik vs budžet kapitala)**, polugu (leverage) i rollover rizik pred istek ugovora.`;
   }
 
   return `**Specifične smernice za AKCIJE:**
@@ -285,9 +303,38 @@ export function buildFinancialReportPrompts(params: {
   } = params;
 
   const isStable = explicitStable ?? isStablecoinAsset(resolvedAssetId, ticker, instrumentName, resolvedAssetType);
+  const isRwa = !isStable && isTokenizedRwaAsset(resolvedAssetId, ticker, instrumentName, resolvedAssetType);
+  const assetClassProfile = resolveAssetClassProfile({
+    assetType: resolvedAssetType || assetType,
+    ticker,
+    id: resolvedAssetId,
+    name: instrumentName,
+    isStablecoin: isStable,
+  });
 
   const pDec = price > 0 && price < 1.5 ? 4 : 2;
   const fmt = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(pDec) : 'N/A');
+
+  if (isRwa) {
+    const systemMsg =
+      'Ti si institucionalni analitičar tokenizovane imovine (RWA / privatni kredit). Piši isključivo na književnom srpskom jeziku (ekavica). OVO JE TOKENIZOVANI RWA INSTRUMENT — STROGO JE ZABRANJENO davati smerne swing BUY/SELL/SHORT signale, Target 1/2 ciljeve ili lažni R:R odnos. Analiziraj isključivo sekundarnu likvidnost, kreditnu namenu i rizik izdavaoca.';
+    const userMsg = `Napiši sažet izveštaj za TOKENIZOVANI RWA / KREDITNI INSTRUMENT:
+
+**Instrument:** ${instrumentName} (${ticker}) — TOKENIZED_RWA
+**Datum generisanja:** ${today}
+**Referentna cena:** $${fmt(price)} (24h promena: ${change >= 0 ? '+' : ''}${change.toFixed(2)}%)
+**24h Promet:** ${latestDollarVol ? formatCompactUsd(latestDollarVol) : 'Ograničena likvidnost'}
+**Relevantne vesti:** ${JSON.stringify(heads)}
+
+Struktura izveštaja (koristi 0–5 numeraciju):
+0. **Izvršni rezime** — naglasi da je ${ticker} TOKENIZED_RWA (ne volatilna kriptovaluta za swing trejding).
+1. **Klasifikacija & Tržišna Mikrostruktura**
+2. **Likvidnost, Rizik Izdavaoca i Vesti**
+3. **Operativni Okvir (Bez Smernog Swing Trejda)**
+4. **Preporuka i Nivo Rizika** — Market Bias: **NEUTRAL**, Portfolio Action: **HOLD**, Setup Status: **TOKENIZED_RWA**.
+5. **Konačni zaključak**`;
+    return { systemMsg, userMsg };
+  }
 
   if (isStable) {
     const devPct =
@@ -326,10 +373,10 @@ Struktura izveštaja (koristi tačno ovu 0–5 numeraciju i Markdown naslove, be
   }
 
   const typeLabelMap: Record<string, string> = {
-    stock: 'akcija',
-    index: 'indeks',
-    commodity: 'roba/futures',
-    crypto: 'kriptovaluta',
+    stock: assetClassProfile.key === 'ETF' ? 'ETF fond' : 'akcija',
+    index: 'indeks (direktno netrgovljiv — proxy analiza)',
+    commodity: 'robni fjučers (continuous front-month)',
+    crypto: 'kriptovaluta (24/7)',
   };
   const typeLabel = typeLabelMap[assetType] || 'instrument';
 
@@ -477,22 +524,33 @@ ${secFundamentals.filing_date_check ? `- Provera datuma SEC prijava (kod): ${sec
 
   const forecastSectionText = (() => {
     if (!forecastEngine) {
-      return '**Statistički Forecast Engine v1:** Nije izračunat.';
+      return '**Statistički Forecast Engine v2:** Nije izračunat.';
     }
     if (forecastEngine.status === 'INSUFFICIENT_HISTORY') {
-      return `**Statistički Forecast Engine v1:** Status=**INSUFFICIENT_HISTORY** (${forecastEngine.observations_count} opažanja < ${forecastEngine.min_experimental_observations} minimuma). ${forecastEngine.note} STROGO ZABRANJENO izmišljati statističku prognozu cene.`;
+      return `**Statistički Forecast Engine v2:** Status=**INSUFFICIENT_HISTORY** (${forecastEngine.observations_count} opažanja < ${forecastEngine.min_experimental_observations} minimuma). ${forecastEngine.note} STROGO ZABRANJENO izmišljati statističku prognozu cene.`;
     }
     if (forecastEngine.status === 'NOT_APPLICABLE') {
-      return `**Statistički Forecast Engine v1:** ${forecastEngine.note}`;
+      return `**Statistički Forecast Engine v2:** ${forecastEngine.note}`;
     }
     const modelScoreStr = forecastEngine.model_scores
       .map((m) => `${m.label}: MAPE=${m.avg_mape_pct}% (RMSE=${m.avg_rmse_pct}%)`)
       .join(' | ');
+    const intervalScoreStr =
+      forecastEngine.interval_scores && forecastEngine.interval_scores.length > 0
+        ? `\n- Poređenje intervalnih modela (Winkler Score & Pokrivenost): ${forecastEngine.interval_scores
+            .map(
+              (im) =>
+                `${im.label}: Score=${im.avg_interval_score}, Pokrivenost=${im.avg_coverage_pct !== null ? `${im.avg_coverage_pct}%` : 'N/A'}, Širina=${im.avg_width_pct}%`
+            )
+            .join(' | ')}`
+        : '';
     const rows = forecastEngine.horizons
-      .map(
-        (h) =>
-          `  - **${h.horizon_days} ${h.calendar_unit}:** Očekivana cena **$${fmt(h.expected_price)}** (${h.expected_change_pct >= 0 ? '+' : ''}${h.expected_change_pct}%) | Empirijski 80% opseg (P10–P90): **$${fmt(h.interval_low)} – $${fmt(h.interval_high)}** (${h.interval_pct_low >= 0 ? '+' : ''}${h.interval_pct_low}% do ${h.interval_pct_high >= 0 ? '+' : ''}${h.interval_pct_high}%) | Istorijska greška: MAPE=${h.historical_mape_pct}%, MAE=$${fmt(h.historical_mae)} | Izmerena pokrivenost 80% intervala: ${h.empirical_coverage_pct !== null ? `${h.empirical_coverage_pct}%` : 'N/A'} (n=${h.sample_count})`
-      )
+      .map((h) => {
+        const widthPart = typeof h.interval_width_pct === 'number' ? `, Širina=${h.interval_width_pct}%` : '';
+        const isPart = typeof h.interval_score === 'number' ? `, Winkler Score=${h.interval_score}` : '';
+        const qualPart = h.interval_quality ? ` [${h.interval_quality}]` : '';
+        return `  - **${h.horizon_days} ${h.calendar_unit}:** Očekivana cena **$${fmt(h.expected_price)}** (${h.expected_change_pct >= 0 ? '+' : ''}${h.expected_change_pct}%) | 80% opseg (P10–P90): **$${fmt(h.interval_low)} – $${fmt(h.interval_high)}** (${h.interval_pct_low >= 0 ? '+' : ''}${h.interval_pct_low}% do ${h.interval_pct_high >= 0 ? '+' : ''}${h.interval_pct_high}%${widthPart}) | Greška: MAPE=${h.historical_mape_pct}%, MAE=$${fmt(h.historical_mae)} | Pokrivenost 80% intervala: ${h.empirical_coverage_pct !== null ? `${h.empirical_coverage_pct}%` : 'N/A'} (n=${h.sample_count}${isPart})${qualPart}`;
+      })
       .join('\n');
     const underCovered = forecastEngine.horizons.filter(
       (h) => typeof h.empirical_coverage_pct === 'number' && h.empirical_coverage_pct < h.nominal_coverage_pct - 5
@@ -503,9 +561,15 @@ ${secFundamentals.filing_date_check ? `- Provera datuma SEC prijava (kod): ${sec
             .map((h) => `${h.horizon_days}D iznosi ${h.empirical_coverage_pct}% (${(h.nominal_coverage_pct - (h.empirical_coverage_pct ?? 0)).toFixed(1)} pp ispod nominalnih ${h.nominal_coverage_pct}%)`)
             .join('; ')} — obavezno istakni da je interval za taj horizont slabije kalibrisan u istorijskoj evaluaciji i da ga treba tumačiti sa oprezom!`
         : '';
-    return `**Statistički Forecast Engine v1 (TypeScript · Rolling Evaluacija · Kalendar: ${forecastEngine.calendar_label}):**
-- Status: **${forecastEngine.status}** (${forecastEngine.observations_count} dnevnih opažanja) | Izabrani model (najmanji rolling MAPE): **${forecastEngine.model_label}**
-- Poređenje modela (out-of-sample): ${modelScoreStr}
+    const pointLabel = forecastEngine.point_model_label || forecastEngine.model_label;
+    const intervalLabel = forecastEngine.interval_model_label || 'Empirical Conformal';
+    const ewmaNote =
+      typeof forecastEngine.ewma_daily_vol_pct === 'number'
+        ? ` | EWMA dnevna vol: ${forecastEngine.ewma_daily_vol_pct}%`
+        : '';
+    return `**Statistički Forecast Engine v2 (TypeScript · Out-of-Sample Evaluacija · Kalendar: ${forecastEngine.calendar_label}):**
+- Status: **${forecastEngine.status}** (${forecastEngine.observations_count} dnevnih opažanja${ewmaNote}) | Centralni model: **${pointLabel}** | Intervalni model: **${intervalLabel}**
+- Poređenje centralnih modela (out-of-sample): ${modelScoreStr}${intervalScoreStr}
 ${rows}${calWarnLine}
 - Napomena: ${forecastEngine.note} (Statistička prognoza je ODVOJENA od Swing Target 1 / Stop-Loss nivoa!)`;
   })();
@@ -547,9 +611,49 @@ ${rows}${calWarnLine}
     return `\n**TradingView Scanner & Wall Street Konsenzus (${tradingviewConsensus.symbol}):**\n- ${parts.join('\n- ')}\n- Napomena: 1Y ciljevi analitičara su dugoročna institucionalna procena (sekcija 2) i NE zamenjuju 3–14D Swing Target 1/2 nivoe (sekcija 3).`;
   })();
 
-  const userMsg = `Napiši detaljan finansijski izveštaj za sledeći instrument:
+  const portfolioActionNote = derivePortfolioActionNote({
+    assetClassKey: assetClassProfile.key,
+    tradeAction: String(quantAnchor.trade_action || quantAnchor.recommendation || 'HOLD'),
+    setupStatus: String(quantAnchor.setup_status || 'CONDITIONAL'),
+    indexProxyHint: assetClassProfile.indexProxyHint,
+  });
 
-**Instrument:** ${instrumentName} (${ticker}) — ${typeLabel}
+  const futuresRiskInfo =
+    assetClassProfile.key === 'COMMODITY_FUTURES' && assetClassProfile.futuresContract
+      ? evaluateFuturesContractRisk({
+          contract: assetClassProfile.futuresContract,
+          currentPrice: price,
+          stopLoss: quantSetup.stop_loss,
+          capitalUsd: 10000,
+          riskPct: riskCapPct,
+        })
+      : null;
+
+  const assetClassMetadataBlock = [
+    assetClassProfile.etfProfile
+      ? `- **ETF Profil (${assetClassProfile.etfProfile.fund_category_label}):** Benchmark=${assetClassProfile.etfProfile.benchmark} | Fokus=${assetClassProfile.etfProfile.exposure_focus}${assetClassProfile.etfProfile.duration_or_commodity_note ? ` | Napomena=${assetClassProfile.etfProfile.duration_or_commodity_note}` : ''}`
+      : '',
+    assetClassProfile.futuresContract
+      ? `- **Futures Contract Metadata (${assetClassProfile.futuresContract.series_label}):** Underlying=${assetClassProfile.futuresContract.underlying} (${assetClassProfile.futuresContract.exchange}) | Multiplikator=${assetClassProfile.futuresContract.contract_size} ${assetClassProfile.futuresContract.contract_unit} | Tick=${assetClassProfile.futuresContract.tick_size} ($${assetClassProfile.futuresContract.tick_value_usd}/tick) | ${assetClassProfile.futuresContract.expiration_note}`
+      : '',
+    futuresRiskInfo
+      ? `- **Izvršivost 1 Futures ugovora ($10,000 kapital, ${riskCapPct}% budžet = $${Math.round(futuresRiskInfo.allowed_risk_usd)}):** 1 ugovor nosi nominalu ~$${Math.round(futuresRiskInfo.one_contract_notional_usd)} i Spot SL rizik ~$${Math.round(futuresRiskInfo.risk_per_contract_usd)}${futuresRiskInfo.warning_note ? ` (⚠️ ${futuresRiskInfo.warning_note})` : ''}`
+      : '',
+    assetClassProfile.key === 'INDEX'
+      ? `- **Indeks Proxy Napomena:** Indeks ${ticker} nije direktno trgovljiv; za eventualno izvršenje koristiti proxy (${assetClassProfile.indexProxyHint}).`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const sizingPromptLine =
+    assetClassProfile.key === 'INDEX'
+      ? `- Pravilo veličine pozicije: N/A — indeks (${ticker}) nije direktno trgovljiv; koristiti Market Bias + proxy ETF/fjučers (${assetClassProfile.indexProxyHint}) za računanje stvarne veličine pozicije.`
+      : `- Pravilo veličine pozicije (Final Notional Exposure, Exposure Cap ${MAX_EXPOSURE_CAP_PCT}%): Planirani maksimalni rizik kapitala do Stop-Loss nivoa je ${riskCapPct.toFixed(1)}% (gubitak na Stop-Lossu) → uz Spot Stop-Loss (${stopDistPct.toFixed(1)}%), nominalna veličina pozicije iznosi ~${riskBasedSpotSizePct.toFixed(1)}% kapitala${recommendedCapNote}${pbSizing && boSizing ? ` | Strategija A (${pbSizing.stopDistancePct.toFixed(2)}% SL) → ${fmtPosCap(pbSizing)} | Strategija B (${boSizing.stopDistancePct.toFixed(2)}% SL) → ${fmtPosCap(boSizing)}` : ''}.`;
+
+  const userMsgWithClass = `Napiši detaljan finansijski izveštaj za sledeći instrument:
+
+**Instrument:** ${instrumentName} (${ticker}) — ${typeLabel} [${assetClassProfile.badgeLabel}]
 **Datum generisanja:** ${today}
 **Referentna cena:** $${price.toLocaleString('en-US', { minimumFractionDigits: pDec, maximumFractionDigits: pDec })} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)
 ${dataQuality ? `**Validacija podataka (Data Quality Gate):** Status=${dataQuality.status} | As-Of=${dataQuality.as_of_label} | Sesija=${dataQuality.session} | Izvor=${dataQuality.source} (${dataQuality.adjustment}) | Istorija=${dataQuality.bars_count} dnevnih sveća${dataQuality.stale_market_note ? ` | NAPOMENA: ${dataQuality.stale_market_note}` : ''}` : ''}
@@ -570,9 +674,10 @@ ${relativeStrength ? `- Relativna snaga & Rizik vs ${relativeStrength.benchmark}
 ${macroContext ? `- Makro kontekst (DXY & US 10Y Prinos — korelacija, ne direktna uzročnost): ${macroContext.summary}` : ''}
 ${l2Zones ? `- L2 Dubina: ${l2Zones.summary}` : ''}
 ${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, OI=${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
+${assetClassMetadataBlock}
 
 **Struktura tržišta & Referentni kvantitativni oslonci:**
-- Odluka modela (razdvojeno): Short-Term Technical Outlook (Market Outlook)=${String(quantAnchor.market_outlook || quantAnchor.stance || 'NEUTRAL')} | Trade Action=${String(quantAnchor.trade_action || quantAnchor.recommendation || 'HOLD')} | Setup Status=${String(quantAnchor.setup_status || 'CONDITIONAL')} | Ukupan Rizik=${String(quantAnchor.risk_level || 'MEDIUM')}${riskBreakdownPromptLine}
+- Odluka modela (razdvojeno): Market Bias (Outlook)=${String(quantAnchor.market_outlook || quantAnchor.stance || 'NEUTRAL')} | Trade Action=${String(quantAnchor.trade_action || quantAnchor.recommendation || 'HOLD')} | Setup Status=${String(quantAnchor.setup_status || 'CONDITIONAL')} | Portfolio Action=${portfolioActionNote} | Ukupan Rizik=${String(quantAnchor.risk_level || 'MEDIUM')}${riskBreakdownPromptLine}
 ${marketStructure ? `- Struktura podrške/otpora (pivoti): Najbliža podrška=$${fmt(marketStructure.nearest_support)} (-${marketStructure.dist_to_support_pct}%, ${marketStructure.dist_to_support_atr}×ATR) | Najbliži otpor (kratkoročni pivot)=$${fmt(marketStructure.nearest_resistance)} (+${marketStructure.dist_to_resistance_pct}%, ${marketStructure.dist_to_resistance_atr}×ATR)${majorResLine} | Proboj potvrđen=${marketStructure.breakout_confirmed ? 'DA' : 'NE'}${marketStructure.entry_caution ? ` | ⚠️ ENTRY_CAUTION: ${marketStructure.entry_caution_reason}` : ''}` : `- 20D Podrška / Otpor: $${fmt(quantSetup.support_level)} / $${fmt(quantSetup.resistance_level)}${majorResLine}`}
 - Indikativni Spot Setup (sa trenutne cene $${fmt(price)}): Stop-Loss (1.5×ATR)=$${fmt(quantSetup.stop_loss)} (${stopDistPct.toFixed(1)}% udaljeno) | Target 1 / Target 2: $${fmt(quantSetup.target_1)} (${t1PctPrompt >= 0 ? '+' : ''}${t1PctPrompt.toFixed(2)}% · ${t1AtrPrompt.toFixed(2)}×ATR) / $${fmt(quantSetup.target_2)} (${t2PctPrompt >= 0 ? '+' : ''}${t2PctPrompt.toFixed(2)}% · ${t2AtrPrompt.toFixed(2)}×ATR)${quantSetup.soft_invalidation ? ` | Meka invalidacija (MA/struktura): $${fmt(quantSetup.soft_invalidation)}` : ''}
 - Indikativni Bruto R:R sa trenutne cene: 1:${quantSetup.risk_reward} | Neto R:R (sa slippage-om): 1:${quantSetup.net_risk_reward ?? quantSetup.risk_reward} | R:R sa ivica referentne zone ulaza: 1:${quantSetup.rr_entry_low ?? quantSetup.risk_reward} (donja ivica $${fmt(quantSetup.entry_low)}) – 1:${quantSetup.rr_entry_high ?? quantSetup.risk_reward} (gornja ivica $${fmt(quantSetup.entry_high)})
@@ -581,8 +686,8 @@ ${strategiesSummary}
 ${stopVsSmaLine ? `- ${stopVsSmaLine}` : ''}
 ${quantSetup.structural_blocker ? `- ⚠️ STRUKTURNA PREPREKA PRE TARGET 1: ${quantSetup.structural_blocker_label} ($${fmt(quantSetup.structural_blocker)}) leži između trenutne cene ($${fmt(price)}) i ATR Target 1 ($${fmt(quantSetup.target_1)}) — realni R:R do prvog zida je samo 1:${quantSetup.structural_rr} (tek proboj tog nivoa otvara Target 1 uz R:R 1:${quantSetup.risk_reward})!` : ''}
 ${targetAbove52Note}
-- Pravilo veličine pozicije (Final Notional Exposure, Exposure Cap ${MAX_EXPOSURE_CAP_PCT}%): Planirani maksimalni rizik kapitala do Stop-Loss nivoa je ${riskCapPct.toFixed(1)}% (gubitak na Stop-Lossu) → uz Spot Stop-Loss (${stopDistPct.toFixed(1)}%), nominalna veličina pozicije iznosi ~${riskBasedSpotSizePct.toFixed(1)}% kapitala${recommendedCapNote}${pbSizing && boSizing ? ` | Strategija A (${pbSizing.stopDistancePct.toFixed(2)}% SL) → ${fmtPosCap(pbSizing)} | Strategija B (${boSizing.stopDistancePct.toFixed(2)}% SL) → ${fmtPosCap(boSizing)}` : ''}.
-- Horizont & Verovatnoća (Swing Plan): ${quantSetup.horizon || '3–14 trgovačkih dana'} | Verovatnoća swing cilja: NIJE PROCENJENA (konfluencija indikatora bez istorijske kalibracije ciljeva).
+${sizingPromptLine}
+- Horizont & Verovatnoća (Swing Plan): ${quantSetup.horizon || assetClassProfile.swingHorizonLabel} | Verovatnoća swing cilja: NIJE PROCENJENA (konfluencija indikatora bez istorijske kalibracije ciljeva).
 
 ${forecastSectionText}
 
@@ -595,18 +700,18 @@ ${secSectionText}${tvConsensusText}
 ${getAssetClassPromptGuidelines(resolvedAssetType, ticker, resolvedAssetId)}
 
 Struktura izveštaja (Financial Intelligence Report v2.1 — koristi tačno ovu 0–5 numeraciju i Markdown naslove; jasno razdvajaj **DATA**, **CALCULATED** i **INTERPRETATION**, bez ponavljanja istih rečenica između sekcija 0 i 1–2, i na kraju sekcija 1–3 dodaj po jednu zaključnu rečenicu u **bold** formatu BEZ meta-naslova "Boldovani rezime"):
-0. **Izvršni rezime** — na početku odvoj **Short-Term Technical Outlook**, **Long-Term Fundamental Context** i **Statistical Forecast**, zatim sažmi stanje u 3 koncizne rečenice bez ponavljanja (vreme/sesija ${dataQuality?.as_of_label || today}, ${dataQuality?.session || 'REGULAR'}, Trade Action + Setup Status, Spot R:R) + dodaj kratku **Market Intelligence (5 pitanja)** tabelu (Pravac, Snaga, Potvrda, Rizik, Kontekst).
+0. **Izvršni rezime** — na početku odvoj **Short-Term Technical Outlook (Market Bias)**, **Long-Term Fundamental Context** i **Statistical Forecast**, zatim sažmi stanje u 3 koncizne rečenice bez ponavljanja (vreme/sesija ${dataQuality?.as_of_label || today}, ${dataQuality?.session || 'REGULAR'}, Trade Action + Setup Status + Portfolio Action, Spot R:R) + dodaj kratku **Market Intelligence (5 pitanja)** tabelu (Pravac, Snaga, Potvrda, Rizik, Kontekst).
 1. **Tehnička analiza i Režim trenda (200D)** — odvoji **DATA (Izmerene vrednosti)** od **INTERPRETATION**; navedi ADX/±DI (ADX oko 25 kao trend u razvoju, bez tvrdnji o "punoj snazi" bez rasta kroz vreme), nagibe SMA-50 i SMA-200, 5D RSI promenu, 3D MACD histogram i 25D pivot divergenciju (RSI 30–40, Stoch 20–80 i W%R -80..-20 NIKADA ne nazivaj oversold; za Stop-Loss koristi tačan odnos prema SMA_20/50/200; razdvoj najbliži pivot od glavne zone otpora).
-2. **Fundamentalni kontekst, Likvidnost i Benchmark** — razdvoj **DATA & Činjenice** (SEC EDGAR TTM vs. poslednji kvartal, eksplicitno Ukupan dug, Gotovina, STI ako postoji, formula Neto dug = Ukupan dug − Gotovina i Pokriće gotovinom %, FCF Yield formula, P/S & EV/EBIT kroz EBIT maržu i CapEx, neto dug vs OCF/FCF; vesti sa starošću i tipom događaja) od **INTERPRETATION**, i obavezno uključi kratak pododeljak **Ključni konflikti i tržišne nijanse**. Makro pominji isključivo kao korelaciju; analiziraj 5D/20D(30D)/60D RS, 1Y Betu, realizovanu volatilnost, Max Drawdown, 20D RVOL i OBV (10D, ±12%).
-3. **Swing Plan, Scenariji & Statistička prognoza (${quantSetup.horizon || '3–14 trgovačkih dana'})** — prikaži **CALCULATED** nivoe, Target 1/2 (u % i ×ATR jedinicama), Horizont i Verovatnoću (**Nije procenjena**); odvoj **Strategiju A (Pullback)** i **Strategiju B (Breakout)** sa nezavisnim ulazima, nezavisnim Stop-Loss-om, SL distancom %, **Final Notional Exposure MIN(Risk-Based, ${MAX_EXPOSURE_CAP_PCT}% Cap)**, planiranim rizikom na SL, Target-ima, R:R i jednosmernom invalidacijom. Dodaj uslovne scenarije (potvrda vs. invalidacija) i poseban pododeljak **Statistička prognoza (Forecast Engine v1) vs. Swing Ciljevi** (uključi **Forecast Calibration Warning** ako je pokrivenost <75%, i uporedi 3D/7D/14D P10–P90 raspon sa Swing Target 1/2 nivoima i njihovom ATR udaljenošću).
-4. **Preporuka, Rizik & Upravljanje pozicijom** — razdvoj **Short-Term Technical Outlook**, **Long-Term Fundamental Context** i **Statistical Forecast**, kao i **Tržišni/Trend rizik**, **Rizik volatilnosti (ATR%)** i **Rizik pozicije**; prikaži jasnu tabelu nominalne izloženosti za Spot (${cappedSpotSizePct.toFixed(1)}% · planirani rizik ${spotEffectiveRiskPct.toFixed(2)}%)${pbSizing && boSizing ? `, Strategiju A (${pbSizing.cappedPositionSizePct.toFixed(1)}% · planirani rizik ${pbSizing.effectiveRiskPct.toFixed(2)}%) i Strategiju B (${boSizing.cappedPositionSizePct.toFixed(1)}% · planirani rizik ${boSizing.effectiveRiskPct.toFixed(2)}%)` : ''} po formuli Final = MIN(Risk-Based, ${MAX_EXPOSURE_CAP_PCT}% Cap).
-5. **Konačni zaključak** (obavezno na kraju) — 3–4 rečenice koje povezuju sve sekcije i jasno navode nezavisne Stop-Loss nivoe za Strategiju A ($${pb ? fmt(pb.stop_loss) : fmt(quantSetup.stop_loss)}), Strategiju B ($${bo ? fmt(bo.stop_loss) : fmt(quantSetup.stop_loss)}) i Spot referencu ($${fmt(quantSetup.stop_loss)}) uz ${MAX_EXPOSURE_CAP_PCT}% limit koncentracije.
+2. **Fundamentalni kontekst, Likvidnost i Benchmark** — razdvoj **DATA & Činjenice** (SEC EDGAR TTM vs. poslednji kvartal za akcije; ETF profil/benchmark za ETF-ove; Contract Metadata za fjučerse; makro korelacije; vesti sa starošću i tipom događaja) od **INTERPRETATION**, i obavezno uključi kratak pododeljak **Ključni konflikti i tržišne nijanse**. Makro pominji isključivo kao korelaciju; analiziraj 5D/20D(30D)/60D RS, 1Y Betu, realizovanu volatilnost, Max Drawdown, 20D RVOL i OBV (10D, ±12%).
+3. **${assetClassProfile.key === 'INDEX' ? 'Teorijski Indeksni Scenario' : 'Swing Plan'}, Scenariji & Statistička prognoza (${quantSetup.horizon || assetClassProfile.swingHorizonLabel})** — prikaži **CALCULATED** nivoe, Target 1/2 (u % i ×ATR jedinicama), Horizont i Verovatnoću (**Nije procenjena**); odvoj **Strategiju A (Pullback)** i **Strategiju B (Breakout)** sa nezavisnim ulazima, nezavisnim Stop-Loss-om, SL distancom %, Target-ima, R:R i jednosmernom invalidacijom. Dodaj uslovne scenarije (potvrda vs. invalidacija) i poseban pododeljak **Statistička prognoza (Forecast Engine v2) vs. Swing Ciljevi** (uključi **Forecast Calibration Warning** ako je pokrivenost <75%, i uporedi 3D/7D/14D P10–P90 raspon sa Swing Target 1/2 nivoima i njihovom ATR udaljenošću).
+4. **Preporuka, Rizik & Upravljanje pozicijom** — razdvoj **Short-Term Technical Outlook**, **Long-Term Fundamental Context** i **Statistical Forecast**, kao i **Market Bias / Trade Action / Setup Status / Portfolio Action**; za pozicioniranje navedi **Final = MIN(Risk-Based, ${MAX_EXPOSURE_CAP_PCT}% Cap)** (za indekse **N/A** uz proxy instrumente), a za robne fjučerse obavezno uporedi **1-ugovor SL $ rizik** sa 1% budžetom na $10,000 kapitala!
+5. **Konačni zaključak** (obavezno na kraju) — 3–4 rečenice koje povezuju sve sekcije i jasno navode nezavisne Stop-Loss nivoe za Strategiju A ($${pb ? fmt(pb.stop_loss) : fmt(quantSetup.stop_loss)}) i Strategiju B ($${bo ? fmt(bo.stop_loss) : fmt(quantSetup.stop_loss)}), kao i Spot referencu ($${fmt(quantSetup.stop_loss)}) uz ${MAX_EXPOSURE_CAP_PCT}% limit koncentracije.
 
 Stil: piši kao iskusan analitičar koji objašnjava kolegi traderu — ne samo brojke, već šta one znače u praksi i kako se uklapaju u širu sliku.
 
 Navedi konkretne cene, procente i nivoe podrške/otpora.`;
 
-  return { systemMsg, userMsg };
+  return { systemMsg, userMsg: userMsgWithClass };
 }
 
 export function isCompleteReport(text: string): boolean {
