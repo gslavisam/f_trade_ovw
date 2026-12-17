@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
-import { BookOpen, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { BookOpen, Download, FileText, X } from 'lucide-react';
+import { APP_DOCS, resolveDocLinkTarget, type AppDocId } from '../utils/appDocs.ts';
 
-type GuideTabKey = 'workflow' | 'assets' | 'discipline';
+type GuideTabKey = 'workflow' | 'assets' | 'discipline' | 'docs';
 
 interface AppGuideModalProps {
   isOpen: boolean;
   onClose: () => void;
   onJumpToIndicatorGuide?: () => void;
+  initialTab?: GuideTabKey;
 }
 
 const WORKFLOW_STEPS = [
@@ -97,8 +101,22 @@ export function AppGuideModal({
   isOpen,
   onClose,
   onJumpToIndicatorGuide,
+  initialTab = 'workflow',
 }: AppGuideModalProps) {
-  const [activeTab, setActiveTab] = useState<GuideTabKey>('workflow');
+  const [activeTab, setActiveTab] = useState<GuideTabKey>(initialTab);
+  const [selectedDocId, setSelectedDocId] = useState<AppDocId>('readme');
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedDoc = useMemo(
+    () => APP_DOCS.find((d) => d.id === selectedDocId) || APP_DOCS[0],
+    [selectedDocId]
+  );
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -109,7 +127,29 @@ export function AppGuideModal({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
+  const selectDoc = (id: AppDocId) => {
+    setSelectedDocId(id);
+    requestAnimationFrame(() => {
+      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  };
+
+  const downloadSelectedDoc = () => {
+    const baseName = selectedDoc.fileName.split('/').pop() || `${selectedDoc.id}.md`;
+    const blob = new Blob([selectedDoc.content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = baseName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   if (!isOpen) return null;
+
+  const isDocsTab = activeTab === 'docs';
 
   return (
     <div
@@ -120,11 +160,11 @@ export function AppGuideModal({
       aria-labelledby="app-guide-title"
     >
       <div
-        className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-xl bg-[#11151d] border border-white/[0.1] shadow-2xl"
+        className={`w-full ${isDocsTab ? 'max-w-5xl' : 'max-w-3xl'} max-h-[88vh] flex flex-col rounded-xl bg-[#11151d] border border-white/[0.1] shadow-2xl overflow-hidden transition-[max-width] duration-200`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="sticky top-0 z-10 bg-[#11151d] border-b border-white/[0.08] px-5 py-4 flex items-start justify-between gap-4">
+        <div className="shrink-0 bg-[#11151d] border-b border-white/[0.08] px-5 py-4 flex items-start justify-between gap-4">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-blue-400 shrink-0" />
@@ -133,7 +173,7 @@ export function AppGuideModal({
               </h2>
             </div>
             <p className="text-xs text-slate-400">
-              Od kvantitativnog skenera do disciplinovane procene rizika, forecast kalibracije i praćenja pozicija
+              Od kvantitativnog skenera do disciplinovane procene rizika, forecast kalibracije i sistemske dokumentacije
             </p>
           </div>
           <button
@@ -147,13 +187,14 @@ export function AppGuideModal({
         </div>
 
         {/* Segmented Guide Tabs */}
-        <div className="px-5 pt-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0d1016] border border-white/[0.08]">
+        <div className="shrink-0 px-5 pt-4 pb-2 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-3 bg-[#11151d]">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0d1016] border border-white/[0.08]">
             {(
               [
                 { key: 'workflow', label: 'Tok rada (4 koraka)' },
                 { key: 'assets', label: 'Klase imovine' },
                 { key: 'discipline', label: 'Pravila & Česta pitanja' },
+                { key: 'docs', label: 'Dokumentacija' },
               ] as const
             ).map(({ key, label }) => {
               const active = activeTab === key;
@@ -188,8 +229,8 @@ export function AppGuideModal({
           )}
         </div>
 
-        {/* Modal Body */}
-        <div className="p-5 space-y-6">
+        {/* Scrollable Modal Body */}
+        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-5 space-y-6">
           {activeTab === 'workflow' && (
             <div className="divide-y divide-white/[0.07]">
               {WORKFLOW_STEPS.map((step, idx) => (
@@ -233,10 +274,104 @@ export function AppGuideModal({
               ))}
             </div>
           )}
+
+          {isDocsTab && (
+            <div className="space-y-4">
+              {/* Document Selector Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                {APP_DOCS.map((doc) => {
+                  const selected = doc.id === selectedDoc.id;
+                  return (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      onClick={() => selectDoc(doc.id)}
+                      className={`text-left px-3 py-2.5 rounded-lg border transition-colors ${
+                        selected
+                          ? 'bg-blue-500/15 border-blue-400/50 text-white'
+                          : 'bg-[#0d1016] border-white/[0.08] text-slate-300 hover:bg-white/[0.04] hover:border-white/[0.14]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <FileText
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            selected ? 'text-blue-400' : 'text-slate-400'
+                          }`}
+                        />
+                        <span className="text-xs font-semibold truncate">{doc.shortTitle}</span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 mt-1 truncate">
+                        {doc.fileName}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Document Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[#0d1016] border border-white/[0.08]">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-white">{selectedDoc.title}</h3>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {selectedDoc.fileName}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">{selectedDoc.subtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={downloadSelectedDoc}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/[0.1] hover:bg-white/[0.05] text-xs font-medium text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Preuzmi .md</span>
+                </button>
+              </div>
+
+              {/* Rendered Markdown Document */}
+              <div className="p-5 rounded-xl bg-[#0d1016] border border-white/[0.08] markdown-body overflow-x-auto">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    a: ({ href, children, ...props }) => {
+                      const targetDocId = href ? resolveDocLinkTarget(href) : null;
+                      if (targetDocId) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => selectDoc(targetDocId)}
+                            className="text-blue-400 hover:text-blue-300 underline underline-offset-2 font-medium text-left"
+                          >
+                            {children}
+                          </button>
+                        );
+                      }
+                      if (href && /^https?:\/\//i.test(href)) {
+                        return (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            {...props}
+                          >
+                            {children}
+                          </a>
+                        );
+                      }
+                      return <span className="text-blue-300">{children}</span>;
+                    },
+                  }}
+                >
+                  {selectedDoc.content}
+                </ReactMarkdown>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="border-t border-white/[0.08] px-5 py-3.5 flex items-center justify-between gap-3 bg-[#0e121a]">
+        <div className="shrink-0 border-t border-white/[0.08] px-5 py-3.5 flex items-center justify-between gap-3 bg-[#0e121a]">
           <span className="text-[11px] text-slate-400">
             Prečice na tastaturi: <span className="font-mono text-slate-300">/</span> pretraga ·{' '}
             <span className="font-mono text-slate-300">A</span> AI asistent ·{' '}
@@ -254,3 +389,4 @@ export function AppGuideModal({
     </div>
   );
 }
+

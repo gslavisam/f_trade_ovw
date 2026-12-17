@@ -6,22 +6,24 @@ Ovaj dokument opisuje internu arhitekturu aplikacije, modularnu organizaciju bac
 
 ## 1. Pregled arhitekture
 
-Aplikacija koristi jedinstveni **TypeScript / Node.js** kod za frontend i backend, sa zajedničkim Express ruterom (`server/apiApp.ts`) koji se montira na dva načina u zavisnosti od okruženja:
+Aplikacija koristi jedinstveni **TypeScript / Node.js** kod za frontend, deljena domenska pravila (`shared/`) i backend, sa zajedničkim Express ruterom (`server/apiApp.ts`) koji se montira na dva načina u zavisnosti od okruženja:
 
 ```text
 +------------------------------------------------------------------------+
-|                        React 19 SPA (Vite 8 + Tailwind v4)             |
+|                     React 19 SPA (Vite 8 + Tailwind v4 + PWA)          |
 |  App.tsx (Top Bar + Global Search + 3-Column Desktop / Mobile UI)      |
-|  ├── Left:   SidebarWatchlist (Klase, Watchlist + Tracker sažetak)     |
-|  ├── Center: DashboardTab | DetailsView (+ PriceChart) |               |
-|  │           TrackerTab | ReportsTab | InstrumentPickerModal           |
+|  ├── Left:   SidebarWatchlist (Swing Tracker + Watchlist po klasama)   |
+|  ├── Center: DashboardTab (+ Makro traka + Screener + AppGuideModal)   |
+|  │           DetailsView (4 pod-taba + PriceChart + IndicatorGuide)    |
+|  │           TrackerTab | ReportsTab (sa pretragom) | PickerModal      |
 |  └── Right:  ExplorePanel ("Istražite" kontekstualni AI kopilot)       |
-|  └── Sync:   src/utils/localPersistence.ts & src/utils/tradingView.ts  |
+|  └── Shared: shared/ (assetClassRules, screenerStats, types)           |
+|  └── Sync:   src/utils/localPersistence, indicatorGuide, tradingView   |
 +------------------------------------+-----------------------------------+
                                      | fetch('/api/...')
                                      v
 +------------------------------------------------------------------------+
-|                  Express 5 API sloj (server/apiApp.ts)                 |
+|          Express 5 API sloj (server/apiApp.ts + middleware.ts)         |
 |     Lokalno (server.ts, port 3000)   |   Vercel (/api/index.ts)        |
 +------------------+----------------------------------+------------------+
                    |                                  |
@@ -35,8 +37,8 @@ Aplikacija koristi jedinstveni **TypeScript / Node.js** kod za frontend i backen
 |   analysis_reports,                |  | │   tradingViewProvider.ts     |
 |   watchlist_instruments,           |  | ├── quant/                     |
 |   daily_price_bars,                |  | │   calculator.ts              |
-|   daily_history_meta               |  | │   forecastEngine.ts          |
-| - In-memory TTL keševi:            |  | │   reportBuilder.ts           |
+|   daily_history_meta               |  | │   forecastEngine.ts (v2)     |
+| - In-memory TTL keševi:            |  | │   reportBuilder.ts (v2.1)    |
 |   PriceHistory (12h)               |  | ├── ai/                        |
 |   NewsSentiment (6h)               |  | │   promptBuilder.ts           |
 |   AssetIndicators (4h)             |  | │   llmRouter.ts               |
@@ -50,28 +52,35 @@ Aplikacija koristi jedinstveni **TypeScript / Node.js** kod za frontend i backen
                                         SEC EDGAR (XBRL & Submissions)
                                         TradingView Scanner (Tech & Analitičari)
                                         Google News · CoinDesk · TheBlock · CT
-                                        Polymarket · Alternative.me
-                                        Anthropic / OpenRouter / Groq / Gemini
+                                        Polymarket (Gamma & CLOB) · Alt.me
+                                        Anthropic / OpenRouter / Groq / Nvidia / Gemini
 ```
 
 ---
 
-## 2. Modularna organizacija backend-a (`server/`)
+## 2. Modularna organizacija (`shared/` i `server/`)
 
-Backend je podeljen po jasnim domenskim celinama radi lakšeg održavanja i testiranja, dok `server/externalApis.ts` služi kao kompatibilni barrel re-export za `server/apiApp.ts`:
+Deljena poslovna logika (`shared/`) garantuje da frontend i backend primenjuju identična pravila po klasama imovine i metrike skenera:
 
-- **`server/types.ts`**: Zajednički TypeScript tipovi (`MarketAssetItem`, `MarketStructureInfo`, `DataQualityInfo`, `SecEdgarFundamentals`, `TradingViewConsensusInfo`, `ForecastEngineResult`, `SwingTradeSetup`, `TradeStrategyBranch`, `ReportNarrativeEnrichment`, `OrderBookZones`, `BinanceFuturesMetrics`, `RelativeStrengthInfo`, `RssHeadlineItem`) i pomoćne funkcije za formatiranje i XML/RSS parsiranje.
-- **`server/providers/marketDataProvider.ts`**: `CryptoDataProvider` i `MultiAssetDataProvider` — dohvatanje cena, do 750D OHLCV istorije, trajna SQLite sinhronizacija dnevnih svećica (`syncDailyHistoryWithMeta` sa 30D delta osvežavanjem i automatskim resetom pri splitu akcija), `evaluateDataQuality` (Data Quality Gate i detekcija tržišne sesije), makro kontekst (`DX-Y.NYB`, `^TNX`), globalne statistike, relativna snaga (`5D/30D/60D` + 1Y Beta/Vol/MaxDD), pretraga (`searchAssets`) i discovery (`trending`, `most_traded`, `movers`).
-- **`server/providers/newsAndSentiment.ts`**: `PolymarketProvider`, `PremiumNewsProvider`, `getOrderBookZones` (Binance L2), `getBinanceFuturesMetrics` (Funding Rate & Open Interest), `classifyNewsEventType` (12 tipova događaja uključujući `DIVIDEND`, `CORPORATE`, `SEC_FILING`, `REGULATORY`, `LITIGATION`), `isQuotePageHeadline` i `getNewsAndSentiment`.
-- **`server/providers/secEdgarProvider.ts`**: `SecEdgarProvider` — povlači `company_tickers.json`, XBRL `companyfacts` i `submissions` sa `data.sec.gov`; računa godišnje, TTM (4 uzastopna kvartala za prihod, EBIT, neto dobit, OCF, CapEx, FCF) i poslednji samostalni kvartal, valuacione odnose (`P/S`, `EV/EBIT`, `FCF Yield`), detekciju jednokratnih dobitaka (`one_time_gain_anomaly`) i determinističku proveru datuma prijava (`filing_date_check`).
+- **`shared/types.ts`**: Zajednički TypeScript ugovori za frontend i backend (`AssetClassKey`, `ForecastEngineResult`, `HorizonForecastResult`, `SwingTradeSetup`, `FuturesContractSpec`, `EtfProfileInfo`, `MacroContextInfo`, itd.).
+- **`shared/assetClassRules.ts`**: Pravila po klasama imovine (`resolveAssetClassProfile`, `isTokenizedRwaAsset`, `isEtfAsset`, `evaluateFuturesContractRisk`, `derivePortfolioActionNote`) — razdvajanje stablecoin/RWA, ETF profila, indeksa kao proxy-ja i ugovornih specifikacija fjučersa.
+- **`shared/screenerStats.ts`**: Računanje 4 zaglavlja kartica skenera (`computeScreenerHeaderCards`) sa prioritetom za potvrđene/verifikovane R:R prilike.
+
+Backend je podeljen po domenskim celinama radi lakšeg održavanja i testiranja, dok `server/externalApis.ts` služi kao kompatibilni barrel re-export za `server/apiApp.ts`:
+
+- **`server/types.ts`**: Re-export iz `shared/types.ts` plus serverski tipovi i pomoćne funkcije za formatiranje i XML/RSS parsiranje.
+- **`server/middleware.ts`**: Bezbednosni sloj (CORS allowlist preko `CORS_ALLOWED_ORIGINS`, validacija ulaznih parametara, `aiRateLimiter` po IP adresi za AI rute).
+- **`server/providers/marketDataProvider.ts`**: `CryptoDataProvider` i `MultiAssetDataProvider` — dohvatanje cena, do 750D OHLCV istorije, trajna SQLite sinhronizacija dnevnih svećica (`syncDailyHistoryWithMeta` sa 30D delta osvežavanjem i automatskim resetom pri splitu akcija), `evaluateDataQuality` (Data Quality Gate i detekcija tržišne sesije), živi makro kontekst (`^VIX`, `DX-Y.NYB`, `^TNX` + `deriveMacroRiskMood`), globalne statistike, relativna snaga (`5D/30D/60D` + 1Y Beta/Vol/MaxDD), pretraga (`searchAssets` sa srpskim/engleskim alijasima) i discovery (`trending`, `most_traded`, `movers`).
+- **`server/providers/newsAndSentiment.ts`**: `PolymarketProvider` (Gamma API + CLOB), `PremiumNewsProvider`, `getOrderBookZones` (Binance L2), `getBinanceFuturesMetrics` (Funding Rate & Open Interest), `classifyNewsEventType` (12 tipova događaja), `isQuotePageHeadline` i `getNewsAndSentiment`.
+- **`server/providers/secEdgarProvider.ts`**: `SecEdgarProvider` — povlači `company_tickers.json`, XBRL `companyfacts` i `submissions` sa `data.sec.gov`; računa godišnje, TTM (4 uzastopna kvartala za prihod, EBIT, neto dobit, OCF, CapEx, FCF, dug/gotovina/STI) i poslednji samostalni kvartal, valuacione odnose (`P/S`, `EV/EBIT`, `FCF Yield`), detekciju jednokratnih dobitaka (`one_time_gain_anomaly`) i determinističku proveru datuma prijava (`filing_date_check`).
 - **`server/providers/tradingViewProvider.ts`**: `TradingViewProvider` — upit ka `scanner.tradingview.com` (`crypto` i `america` tržišta) za tehnički skor (MA + Oscilatori), Wall Street ocenu analitičara (`1.0–5.0` skala), distribuciju preporuka i 1Y ciljne cene.
-- **`server/quant/calculator.ts`**: Čista kvantitativna logika (`calcIndicators`, `sliceTrailingOneYear`, `getUsRegularSessionProgress`, `computeFullIndicators`, `deriveMarketRegimeContext`, `computeMarketStructure`, `calcStrategyPositionSizing`, `calcSwingTradeSetup`, `reconcileForecastWithSetup`, `buildSignalExplanation`, `buildQuantitativeAnalysis`).
-- **`server/quant/forecastEngine.ts`**: `runForecastEngine` i `predictSingleModel` (`simple-statistics`) — statistička rolling out-of-sample evaluacija 3 modela (`RANDOM_WALK`, `EXPONENTIAL_SMOOTHING`, `REGULARIZED_TREND_REGRESSION`) na horizontima `3D`, `7D` i `14D` sa empirijskim 80% `P10–P90` intervalima i izmerenom pokrivenošću.
-- **`server/quant/reportBuilder.ts`**: `buildQuantitativeReport` — primarni deterministički generator Markdown izveštaja (`0–5` + Forecast Engine v1 tabela, plus poseban stablecoin peg format) sa podrškom za `ReportNarrativeEnrichment` i sanitizacijom teksta (`sanitizeNarrativeEnrichment`, `normalizeEkavicaText`).
+- **`server/quant/calculator.ts`**: Čista kvantitativna logika (`calcIndicators`, `sliceTrailingOneYear`, `getUsRegularSessionProgress`, `computeFullIndicators`, `deriveMarketRegimeContext`, `computeMarketStructure`, `calcStrategyPositionSizing` sa `25%` cap-om, `calcSwingTradeSetup`, `reconcileForecastWithSetup`, `buildSignalExplanation`, `buildQuantitativeAnalysis`).
+- **`server/quant/forecastEngine.ts`**: **Forecast Engine v2** (`runForecastEngine`, `computeEwmaVolatilitySeries`, `predictSingleModel`) — out-of-sample evaluacija 3 centralna modela (`RANDOM_WALK`, `EXPONENTIAL_SMOOTHING`, `REGULARIZED_TREND_REGRESSION`) i nezavisni izbor najboljeg intervalnog modela (`ADAPTIVE_EWMA_CONFORMAL` vs `STATIC_EMPIRICAL_CONFORMAL`) uz strogi `h`-dnevni embargo, Winkler Interval Score i nepreklapajuću blok pokrivenost na horizontima `3D`, `7D` i `14D`.
+- **`server/quant/reportBuilder.ts`**: `buildQuantitativeReport` — primarni deterministički generator Markdown izveštaja (`Quant Engine v2.1` + `Forecast Engine v2` + 5 analitičkih pitanja + konflikti + uslovni scenariji + `Self-Check 5/5` provera konzistentnosti) uz sanitizaciju teksta (`sanitizeNarrativeEnrichment`, `normalizeEkavicaText`).
 - **`server/ai/promptBuilder.ts`**: Dinamičke analitičke smernice po klasi imovine (`getAssetClassPromptGuidelines`), konstruktor za uski JSON sloj izveštaja (`buildReportNarrativeEnrichmentMessages`), Swing JSON prompt (`buildMarketAnalysisMessages`) i validator kompletnosti (`isCompleteReport`).
-- **`server/ai/llmRouter.ts`**: Učitavanje `.env` konfiguracije, izbor i fallback lanac provajdera (`getProviderCandidates`, `resolveProviderOrder`), direktni Anthropic `/v1/messages` klijent + OpenAI-kompatibilni adapteri (`callJsonCompletion`, `callChatCompletion`, `callReportWithContinuations`).
+- **`server/ai/llmRouter.ts`**: Učitavanje `.env` konfiguracije, izbor i fallback lanac provajdera (`getProviderCandidates`, `resolveProviderOrder` uključujući `anthropic`, `openrouter`, `groq`, `nvidia`, `gemini`, `openai`, `zai`, `lmstudio`).
 - **`server/services/analysisOrchestrator.ts`**: `AIServiceProvider` i `FinancialAgentService` — spajaju tržišne podatke, SEC EDGAR, TradingView, kvantitativne odluke i Opcija 1 narativno obogaćenje.
-- **`server/tests/quantAndPrompts.test.ts`**: Deterministički unit testovi (`npm test`) za swing matematiku, strukturni R:R, pravila odluke, SEC/TradingView/Forecast Engine, SQLite delta sync i Opciju 1.
+- **`server/tests/quantAndPrompts.test.ts`**: Deterministički unit testovi (`npm test`) za swing matematiku, strukturni R:R, pravila odluke, SEC/TradingView/Forecast Engine v2, Market Intelligence vodič, Asset-Class Rules v2.1, bezbednosni middleware, SQLite delta sync i Opciju 1.
 
 ---
 
@@ -90,15 +99,19 @@ Backend je podeljen po jasnim domenskim celinama radi lakšeg održavanja i test
 
 ## 4. UI Arhitektura (Frontend komponente)
 
-- **`src/App.tsx`**: Upravlja globalnim stanjem (`activeTab`, `selectedAssetType`, `selectedAsset`, `dashboardContext`, `trackerRefreshKey`, `watchlistRefreshKey`, `promptTrigger`), globalnom pretragom sa debounce-om (260 ms), sinhronizacijom sa `localStorage` pri startu ako backend nije perzistentan i responzivnim prelazom između trokolonskog desktop prikaza (`xl:flex`) i donje navigacije na mobilnim uređajima (`Tržište`, `Tracker`, `Istraži`, `Izveštaji`).
-- **`src/components/DashboardTab.tsx`**: Prikazuje 4 globalne KPI kartice prilagođene klasi imovine, Swing Screener kolone (`market_outlook`, `trade_action`, `setup_status`, `ADX(14)`, `R:R`), filtere i dugme za otvaranje `InstrumentPickerModal`.
-- **`src/components/InstrumentPickerModal.tsx`**: Modal za pretragu novih instrumenata, pregled tržišnih kategorija (`Trending`, `Najtrgovaniji`, `Najveći pokreti`) i dodavanje/uklanjanje instrumenata sa sopstvene watchlist-e.
-- **`src/components/DetailsView.tsx`**: Glavni swing radni prostor za izabrani instrument. Sadrži baner za dnevni pokret, Data Quality status, upozorenje za `Earnings prozor (<72h)`, režim trenda u zaglavlju, grafikon, 3 pod-taba (`Swing Pregled` sa Strategijama A/B i `SignalExplanation`, `Indikatori & L2` sa `Forecast Engine v1`, `SEC EDGAR` i `TradingView Konsenzusom`, `Vesti & Polymarket` sa impact tagovima i linkovima ka spoljnim alatima) i kalkulator veličine pozicije.
-- **`src/components/PriceChart.tsx`**: Prilagođeni SVG grafikon bez spoljnih biblioteka za crtanje. Automatski detektuje OHLC svećice, podržava liniju, `SMA(20)`, `Bollinger (2σ)`, histogram volumena, hover krstić sa tačnim vrednostima i isprekidane referentne linije za `Target 1` i `Stop-Loss`.
-- **`src/components/ExplorePanel.tsx`**: Kontekstualni AI chat panel koji pri promeni instrumenta automatski učitava vesti sa linkovima i starošću objave, a pri slanju pitanja šalje i aktivni `asset_context` i opcionalni Tracker portfolio.
-- **`src/components/TrackerTab.tsx`**: Povlači `/api/tracker/live`, prikazuje ukupni Win-Rate, prosečan usmereni prinos, status svake pozicije i mini 7D grafikone kretanja cene.
-- **`src/components/ReportsTab.tsx`**: Omogućava pokretanje `FinancialAgentService` analize (Opcija 1), čitanje sačuvanih izveštaja kroz `react-markdown` + `remark-gfm` i preuzimanje u `.md` ili `.json` formatu.
-- **`src/utils/localPersistence.ts` & `src/utils/tradingView.ts`**: Prvi fajl čuva lokalnu kopiju watchlist-e, Tracker snapshot-a i izveštaja u `localStorage` za serverless instance; drugi generiše direktne linkove (TradingView, RTH Analyzer, SEC/Finance) i mapira tagove uticaja vesti (`Podrška ceni`, `Pritisak na cenu`, `Rizik iznenađenja`, `Informativno`).
+- **`src/App.tsx`**: Upravlja globalnim stanjem (`activeTab`, `selectedAssetType`, `selectedAsset`, `dashboardContext`, `trackerRefreshKey`, `watchlistRefreshKey`, `promptTrigger`), prečicama na tastaturi (`/` pretraga, `A` AI drawer, `Esc` zatvori), globalnom pretragom sa debounce-om (260 ms) i responzivnim prelazom između trokolonskog desktop prikaza i donje mobilne navigacije (`Tržište`, `Tracker`, `Istraži`, `Izveštaji`).
+- **`src/components/SidebarWatchlist.tsx`**: Jasno razdvaja **Swing Tracker** (praćene pozicije sa distancom do `TP1%`) i **Watchlist** (brzi prelazak između 4 klase imovine i sačuvane liste instrumenata).
+- **`src/components/DashboardTab.tsx`**: Prikazuje 4 globalne KPI kartice prilagođene klasi imovine, kompaktnu **Makro traku** (`US 10Y`, `DXY`, `VIX`, `Risk Mood`), brze trijažne kartice, **Swing Screener** sa filterima po klasi/ETF-ovima/statusu potvrde, dugme za `InstrumentPickerModal` i pristup za `AppGuideModal` (*Vodič*).
+- **`src/components/InstrumentPickerModal.tsx`**: Modal za pretragu instrumenata (uključujući srpske/engleske alijase), pregled tržišnih kategorija (`Trending`, `Najtrgovaniji`, `Najveći pokreti`) i dodavanje/uklanjanje instrumenata sa Watchlist-a.
+- **`src/components/DetailsView.tsx`**: Glavni analitički radni prostor za izabrani instrument. Sadrži banere za dnevni pokret / `Earnings <72h` / `Data Quality`, grafikon, 4 pod-taba (**`Swing Pregled`** sa Strategijama A/B, 25%-capped kalkulatorom pozicije i `SignalExplanation`; **`Indikatori & L2 / Fundamenti / Makro`** sa `SEC EDGAR`, `TradingView Konsenzusom`, ETF/Futures specifikacijama i 3-nivoa *Market Intelligence* vodičem; **`Vesti & Polymarket`**; **`Forecast`** sa *Forecast Engine v2*) i prečice `5 pitanja & Scenariji` / `Vodič`.
+- **`src/components/IndicatorGuideSection.tsx` & `src/utils/indicatorGuide.ts`**: Interaktivni 3-nivoa **Market Intelligence Vodič** (Nivo 1: 5 analitičkih pitanja + konfliktni signali; Nivo 2: 3 uslovna scenarija + pravila kombinovanja; Nivo 3: Priručnik svih indikatora sa modalom za detalje).
+- **`src/components/AppGuideModal.tsx`**: Korisnički vodič kroz celu aplikaciju (tok rada u 4 koraka, pravila za kripto/akcije/indekse/robe i česta pitanja discipline).
+- **`src/components/PriceChart.tsx`**: Prilagođeni SVG grafikon bez spoljnih biblioteka za crtanje (OHLC svećice, linija, `SMA(20)`, `Bollinger (2σ)`, volumen, hover krstić i referentne linije za `Target 1` i `Stop-Loss`).
+- **`src/components/ExplorePanel.tsx`**: Kontekstualni AI chat panel (*Istražite*) koji pri promeni instrumenta automatski učitava vesti i šalje aktivni `asset_context` uz opcionalni Tracker portfolio.
+- **`src/components/TrackerTab.tsx`**: Povlači `/api/tracker/live`, prikazuje ukupni Win-Rate, prosečan P&L, praćene **Target 1 / Stop-Loss** swing pozicije (sa proteklim danima praćenja) i mini 7D grafikone kretanja cene.
+- **`src/components/ReportsTab.tsx`**: Omogućava pokretanje `FinancialAgentService` analize uz pametnu pretragu instrumenata u modalu za novi izveštaj, čitanje arhive kroz `react-markdown` + `remark-gfm`, osvežavanje i izvoz u `.md` ili `.json`.
+- **`src/components/PWAInstallButton.tsx` & `OfflineIndicator.tsx`**: Instalacija aplikacije na uređaj (`vite-plugin-pwa`) i detekcija offline stanja.
+- **`src/utils/localPersistence.ts` & `src/utils/tradingView.ts`**: Prvi fajl čuva lokalnu kopiju Watchlist-a, Tracker snapshot-a, parametara kalkulatora i izveštaja u `localStorage`; drugi generiše eksterne linkove (TradingView, RTH Analyzer, SEC/Finance) i mapira tagove uticaja vesti.
 
 ---
 

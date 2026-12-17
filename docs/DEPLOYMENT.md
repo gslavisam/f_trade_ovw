@@ -35,7 +35,7 @@ npm run dev
 | `npm run lint` | Pokreće TypeScript proveru (`tsc --noEmit`) |
 | `npm test` | Pokreće unit testove (`tsx --test server/tests/*.test.ts`) |
 | `npm run build` | Kompajlira frontend produkcioni bundle u `dist/` |
-| `npm start` | Pokreće produkcioni server (`node server.ts`; koristi se na Node >= 22 uz `NODE_ENV=production`) |
+| `npm start` | Pokreće produkcioni server (`tsx server.ts`; koristi se uz `NODE_ENV=production`) |
 
 > **Napomena za `npm start` u produkciji:** Pre pokretanja `npm start`, obavezno izvršite `npm run build` i postavite `NODE_ENV=production` kako bi Express servirao optimizovani `dist/` umesto Vite dev middleware-a.
 
@@ -46,7 +46,7 @@ npm run dev
 Aplikacija radi potpuno funkcionalno i **bez ijednog API ključa** zahvaljujući ugrađenom kvantitativnom enginu (`buildQuantitativeReport`). Za dodatni AI JSON sloj u izveštajima (sažetak pokretača vesti, komentar anomalija i sinteza signala), Swing pregled i Chat kopilot dodajte jedan ili više ključeva u `.env` (`server.ts` i `server/ai/llmRouter.ts` automatski učitavaju `.env` sa `override: true`):
 
 ```env
-# Redosled provajdera (zarezom odvojeno, npr. anthropic,openrouter,groq,gemini)
+# Redosled provajdera (zarezom odvojeno, npr. anthropic,nvidia,openrouter,groq,gemini)
 ACTIVE_AI_PROVIDER=anthropic,openrouter,groq
 
 # Anthropic (Claude) — direktan /v1/messages endpoint
@@ -57,6 +57,9 @@ ANTHROPIC_MODEL=claude-haiku-5-5,claude-sonnet-5-5
 OPENROUTER_API_KEY=
 OPENROUTER_MODEL=nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free,openrouter/free
 OPENROUTER_APPEND_FREE_FALLBACK=true
+
+NVIDIA_API_KEY=
+NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-lightning-30b-a3b,z-ai/glm-5.3-flash
 
 GROQ_API_KEY=
 GROQ_MODEL=openai/gpt-oss-120b,llama-3.3-70b-versatile
@@ -76,19 +79,23 @@ LMSTUDIO_BASE_URL=
 LMSTUDIO_MODEL=local-model
 
 # Opciono: eksplicitni redosled svih provajdera (ima prednost nad ACTIVE_AI_PROVIDER)
-# AI_PROVIDER_ORDER=anthropic,openrouter,groq,gemini,openai,zai,lmstudio
+# AI_PROVIDER_ORDER=anthropic,openrouter,groq,nvidia,gemini,openai,zai,lmstudio
 
 # Opciono: timeout za LLM pozive u milisekundama (min 3000; podrazumevano 45000 lokalno / 22000 na Vercelu)
 # AI_REQUEST_TIMEOUT_MS=45000
 
 # Opciona prilagođena putanja za SQLite bazu (podrazumevano data/market_pulse.db)
 # SQLITE_DB_PATH=/putanja/do/baze/market_pulse.db
+
+# Opciono: CORS allowlist (zarezom odvojeni domeni) i limit AI zahteva po minutu po IP-u
+# CORS_ALLOWED_ORIGINS=https://your-app.vercel.app
+# AI_RATE_LIMIT_PER_MIN=30
 ```
 
 ### Kako radi izbor AI provajdera i Opcija 1 za izveštaje
-1. `resolveProviderOrder()` slaže listu počevši od `AI_PROVIDER_ORDER` / `ACTIVE_AI_PROVIDER`, a zatim dodaje preostale provajdere podrazumevanim redosledom: `anthropic → openrouter → groq → gemini → openai → zai → lmstudio`.
+1. `resolveProviderOrder()` slaže listu počevši od `AI_PROVIDER_ORDER` / `ACTIVE_AI_PROVIDER`, a zatim dodaje preostale provajdere podrazumevanim redosledom: `anthropic → openrouter → groq → nvidia → gemini → openai → zai → lmstudio`.
 2. Za `anthropic` se koristi direktni Anthropic `/v1/messages` API; za `openrouter` se podrazumevano pokušavaju `nvidia/nemotron-3.5-super-vl:free` → `nvidia/nemotron-3.5-lightning:free` → `openrouter/free` (uz `reasoning: { enabled: false }` za JSON/chat pozive i `maxRetries: 0`; automatsko dodavanje `openrouter/free` može se isključiti sa `OPENROUTER_APPEND_FREE_FALLBACK=false`).
-3. Za generisanje finansijskih izveštaja koristi se **Opcija 1**: kompletan izveštaj (`0–5` i `Forecast Engine v1`) deterministički sastavlja `buildQuantitativeReport`, dok LLM (ako je dostupan) vraća samo strogo validiran JSON za narativno obogaćenje (`buildReportNarrativeEnrichmentMessages` → `sanitizeNarrativeEnrichment`). Ako nijedan model nije dostupan ili vrati nevalidan JSON, izveštaj i dalje izlazi kompletan (`ai_provider: "quantitative-engine"`).
+3. Za generisanje finansijskih izveštaja koristi se **Opcija 1**: kompletan izveštaj (**Financial Intelligence Report v2.1** sa `Forecast Engine v2` i `Self-Check 5/5`) deterministički sastavlja `buildQuantitativeReport`, dok LLM (ako je dostupan) vraća samo strogo validiran JSON za narativno obogaćenje (`buildReportNarrativeEnrichmentMessages` → `sanitizeNarrativeEnrichment`). Ako nijedan model nije dostupan ili vrati nevalidan JSON, izveštaj i dalje izlazi kompletan (`ai_provider: "quantitative-engine"`).
 
 ---
 

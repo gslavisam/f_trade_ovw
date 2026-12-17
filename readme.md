@@ -1,6 +1,6 @@
 # Market Pulse AI
 
-Multi-asset kvantitativna i AI analitička platforma za **kripto, akcije, indekse i robe** sa determinističkim swing setup engine-om, statističkim Forecast Engine-om (3D / 7D / 14D), integracijom SEC EDGAR i TradingView konsenzusa, praćenjem prognoza (Tracker) i arhivom Markdown izveštaja.
+Multi-asset kvantitativna i AI analitička platforma za **kripto, akcije/ETF-ove, indekse i robe/fjučerse** sa determinističkim swing setup engine-om (`Quant Engine v2.1`), statističkim **Forecast Engine-om v2** (`3D / 7D / 14D` sa EWMA volatilnošću i Adaptive Conformal kalibracijom), pravilima po klasama imovine (stablecoin, RWA, ETF profil, indeks proxy, fjučers ugovori), **Market Intelligence** vodičem (5 analitičkih pitanja, konflikti signala i 3 uslovna scenarija), integracijom **SEC EDGAR** i **TradingView** konsenzusa, praćenjem swing pozicija (**Swing Tracker**), arhivom izveštaja (`Self-Check 5/5`), ugrađenim **Vodičem za korišćenje** i **PWA** podrškom.
 
 ## Brzi start (lokalno)
 
@@ -20,7 +20,7 @@ Aplikacija radi potpuno funkcionalno i **bez podešenih AI API ključeva** zahva
 - `npm run lint` — TypeScript provera tipova (`tsc --noEmit`)
 - `npm test` — deterministički unit testovi (`tsx --test server/tests/*.test.ts`)
 - `npm run build` — produkcioni frontend build u `dist/`
-- `npm start` — pokretanje produkcionog servera (uz `NODE_ENV=production` nakon `npm run build`)
+- `npm start` — pokretanje produkcionog servera (`tsx server.ts` uz `NODE_ENV=production` nakon `npm run build`)
 
 ## Dokumentacija
 
