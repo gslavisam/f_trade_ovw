@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import {
   Activity,
   BarChart2,
@@ -541,6 +542,7 @@ export default function App() {
           );
         })}
       </nav>
+      <Analytics />
     </div>
   );
 }
