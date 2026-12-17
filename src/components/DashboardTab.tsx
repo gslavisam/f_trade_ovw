@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bitcoin,
+  BookOpen,
   Check,
   ExternalLink,
   Flame,
@@ -16,6 +17,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import { AppGuideModal } from './AppGuideModal.tsx';
 import {
   isEtfAsset,
   type AssetType,
@@ -128,6 +130,7 @@ export function DashboardTab({
   const [screenerSort, setScreenerSort] = useState<ScreenerSort>('DEFAULT');
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [trackingId, setTrackingId] = useState<string | null>(null);
+  const [appGuideOpen, setAppGuideOpen] = useState(false);
   const [trackedIds, setTrackedIds] = useState<Set<string>>(() => {
     return new Set(getLocalTracked().map((t) => t.asset_id.toLowerCase()));
   });
@@ -577,7 +580,7 @@ export function DashboardTab({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="inline-flex items-center bg-[#131720] border border-white/[0.08] rounded-lg p-0.5">
             {(
               [
@@ -591,7 +594,7 @@ export function DashboardTab({
                 key={key}
                 type="button"
                 onClick={() => onChangeAssetType(key)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                   selectedAssetType === key
                     ? 'bg-blue-500/20 text-blue-300'
                     : 'text-slate-400 hover:text-slate-200'
@@ -601,6 +604,15 @@ export function DashboardTab({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setAppGuideOpen(true)}
+            title="Kako koristiti Market Pulse aplikaciju"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#131720] border border-white/[0.08] hover:border-white/[0.18] hover:text-white text-xs font-medium text-slate-300 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-blue-400" />
+            <span>Vodič</span>
+          </button>
         </div>
       </div>
 
@@ -1487,6 +1499,8 @@ export function DashboardTab({
           </table>
         </div>
       </div>
+
+      <AppGuideModal isOpen={appGuideOpen} onClose={() => setAppGuideOpen(false)} />
     </div>
   );
 }

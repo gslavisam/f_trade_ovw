@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  BookOpen,
   Calculator,
   ChevronDown,
   ChevronRight,
@@ -21,6 +22,7 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
+import { AppGuideModal } from './AppGuideModal.tsx';
 import { PriceChart } from './PriceChart.tsx';
 import { IndicatorDetailModal, IndicatorGuideSection } from './IndicatorGuideSection.tsx';
 import type { GuideLiveContext, IndicatorGuideId } from '../utils/indicatorGuide.ts';
@@ -136,8 +138,17 @@ export function DetailsView({
   const [refreshing, setRefreshing] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
   const [activeGuideIndicator, setActiveGuideIndicator] = useState<IndicatorGuideId | null>(null);
+  const [appGuideOpen, setAppGuideOpen] = useState(false);
   const [extMenuOpen, setExtMenuOpen] = useState(false);
   const extMenuRef = useRef<HTMLDivElement | null>(null);
+  const indicatorGuideRef = useRef<HTMLDivElement | null>(null);
+
+  function jumpToMarketGuide() {
+    setActiveSubTab('indicators');
+    setTimeout(() => {
+      indicatorGuideRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }
 
   // Position size calculator state (persisted in localStorage)
   const [capitalInput, setCapitalInput] = useState<string>(() => getSavedPositionCalc().capital);
@@ -1062,39 +1073,62 @@ export function DetailsView({
       />
 
       {/* Sub-navigation Tabs */}
-      <div className="border-b border-white/[0.08] flex items-center gap-6 overflow-x-auto">
-        {(
-          [
-            { key: 'overview', label: 'Swing Pregled' },
-            {
-              key: 'indicators',
-              label:
-                assetType === 'crypto'
-                  ? 'Indikatori & L2'
-                  : assetType === 'stock'
-                    ? 'Indikatori & Fundamenti'
-                    : 'Indikatori & Makro',
-            },
-            { key: 'news', label: 'Vesti & Polymarket' },
-            { key: 'forecast', label: 'Forecast' },
-          ] as const
-        ).map(({ key, label }) => {
-          const active = activeSubTab === key;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setActiveSubTab(key)}
-              className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
-                active
-                  ? 'border-blue-400 text-blue-300'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {label}
-            </button>
-          );
-        })}
+      <div className="border-b border-white/[0.08] flex items-center justify-between gap-4 overflow-x-auto">
+        <div className="flex items-center gap-6 shrink-0">
+          {(
+            [
+              { key: 'overview', label: 'Swing Pregled' },
+              {
+                key: 'indicators',
+                label:
+                  assetType === 'crypto'
+                    ? 'Indikatori & L2'
+                    : assetType === 'stock'
+                      ? 'Indikatori & Fundamenti'
+                      : 'Indikatori & Makro',
+              },
+              { key: 'news', label: 'Vesti & Polymarket' },
+              { key: 'forecast', label: 'Forecast' },
+            ] as const
+          ).map(({ key, label }) => {
+            const active = activeSubTab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveSubTab(key)}
+                className={`pb-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'border-blue-400 text-blue-300'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-3 pb-2 shrink-0">
+          <button
+            type="button"
+            onClick={jumpToMarketGuide}
+            className="text-[11px] font-medium text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0 transition-colors"
+            title="Skoči na 3-nivoa Market Intelligence vodič i 5 pitanja"
+          >
+            5 pitanja &amp; Scenariji
+          </button>
+          <span className="text-slate-700" aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => setAppGuideOpen(true)}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-white whitespace-nowrap shrink-0 transition-colors"
+            title="Vodič za korišćenje Market Pulse aplikacije"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Vodič</span>
+          </button>
+        </div>
       </div>
 
       {/* Sub-Tab 1: Swing Pregled */}
@@ -2650,11 +2684,13 @@ export function DetailsView({
           )}
 
           {/* 3-Level Market Intelligence Guide */}
-          <IndicatorGuideSection
-            context={guideContext}
-            onSelectIndicator={setActiveGuideIndicator}
-            onAskExplore={onAskExplore}
-          />
+          <div ref={indicatorGuideRef} id="market-intelligence-guide">
+            <IndicatorGuideSection
+              context={guideContext}
+              onSelectIndicator={setActiveGuideIndicator}
+              onAskExplore={onAskExplore}
+            />
+          </div>
         </div>
       )}
 
@@ -3074,6 +3110,12 @@ export function DetailsView({
         onClose={() => setActiveGuideIndicator(null)}
         onSelectIndicator={setActiveGuideIndicator}
         onAskExplore={onAskExplore}
+      />
+
+      <AppGuideModal
+        isOpen={appGuideOpen}
+        onClose={() => setAppGuideOpen(false)}
+        onJumpToIndicatorGuide={jumpToMarketGuide}
       />
     </div>
   );

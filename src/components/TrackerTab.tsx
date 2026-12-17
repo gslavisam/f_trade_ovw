@@ -125,7 +125,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
             <h1 className="text-xl font-bold text-white">Swing Tracker &amp; Tačnost</h1>
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
-            Poređenje sačuvanih AI swing setup-a sa trenutnim tržišnim cenama
+            Praćenje sačuvanih swing postavki (Target 1 i Stop-Loss) prema trenutnim tržišnim cenama
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -163,7 +163,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
               {summary.win_rate_pct}%
             </div>
             <div className="text-[11px] text-slate-500">
-              {summary.on_track_count} / {summary.total} u smeru prognoze
+              {summary.on_track_count} / {summary.total} u smeru cilja
             </div>
           </div>
           <div className="p-3.5 rounded-xl bg-[#131720] border border-white/[0.08]">
@@ -219,12 +219,15 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
           const liveDelta = item.actual_change_pct;
           const isLivePos = liveDelta >= 0;
 
-          let daysRemaining = 7;
+          let elapsedLabel = 'Danas';
           if (item.tracked_at) {
             const parsed = new Date(item.tracked_at.replace(' ', 'T') + 'Z');
             if (!Number.isNaN(parsed.getTime())) {
-              const elapsedDays = Math.floor((Date.now() - parsed.getTime()) / (1000 * 60 * 60 * 24));
-              daysRemaining = Math.max(0, 7 - elapsedDays);
+              const elapsedDays = Math.max(
+                0,
+                Math.floor((Date.now() - parsed.getTime()) / (1000 * 60 * 60 * 24))
+              );
+              elapsedLabel = elapsedDays === 0 ? 'Danas' : `Pre ${elapsedDays}d`;
             }
           }
 
@@ -265,7 +268,7 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
                       <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${statusMeta.cls}`}>
                         {statusMeta.label}
                       </span>
-                      <span className="text-slate-500">{daysRemaining}d</span>
+                      <span className="text-slate-500">{elapsedLabel}</span>
                     </div>
                   </div>
                 </button>

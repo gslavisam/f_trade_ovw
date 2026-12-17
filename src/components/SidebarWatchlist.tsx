@@ -86,26 +86,26 @@ export function SidebarWatchlist({
 
   return (
     <aside className="hidden lg:flex lg:flex-col w-[264px] shrink-0 border-r border-white/[0.08] bg-[#10141c] h-[calc(100vh-56px)] sticky top-14 overflow-y-auto">
-      {/* Tracked Watchlist Section */}
+      {/* Swing Tracker Section */}
       <div className="p-3.5 border-b border-white/[0.07] space-y-2.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
             <Eye className="w-3.5 h-3.5 text-blue-400" />
-            <span>Praćena lista</span>
+            <span>Swing Tracker</span>
           </div>
           <button
             type="button"
             onClick={onOpenTracker}
             className="text-[11px] font-medium text-blue-400 hover:text-blue-300 transition-colors"
           >
-            Tracker ({tracked.length})
+            Sve ({tracked.length})
           </button>
         </div>
 
         {tracked.length === 0 ? (
           <div className="p-3 rounded-lg bg-white/[0.02] border border-white/[0.06] space-y-1.5">
             <p className="text-xs text-slate-400 leading-relaxed">
-              Dodajte instrumente sa detaljne stranice da pratite 7D AI prognoze.
+              Zaprati swing postavku sa skenera ili detalja instrumenta da pratiš Target 1 i Stop-Loss u realnom vremenu.
             </p>
             <button
               type="button"
@@ -119,9 +119,10 @@ export function SidebarWatchlist({
         ) : (
           <div className="space-y-1">
             {tracked.slice(0, 6).map((item) => {
+              const targetPx = item.target_price || item.expected_price_7d || 0;
               const delta =
-                item.current_price > 0
-                  ? ((item.expected_price_7d - item.current_price) / item.current_price) * 100
+                item.current_price > 0 && targetPx > 0
+                  ? ((targetPx - item.current_price) / item.current_price) * 100
                   : 0;
               const isPos = delta >= 0;
               return (
@@ -153,7 +154,7 @@ export function SidebarWatchlist({
                       ${item.current_price.toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </div>
                     <div className={`text-[10px] font-semibold ${isPos ? 'text-green-400' : 'text-red-400'}`}>
-                      7D {isPos ? '+' : ''}
+                      TP1 {isPos ? '+' : ''}
                       {delta.toFixed(1)}%
                     </div>
                   </div>
@@ -164,18 +165,18 @@ export function SidebarWatchlist({
         )}
       </div>
 
-      {/* Market Quick Switcher */}
+      {/* Watchlist / Market Quick Switcher */}
       <div className="p-3.5 space-y-3 flex-1">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
             <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Tržišta</span>
+            <span>Watchlist</span>
           </div>
           <button
             type="button"
             onClick={onOpenPicker}
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-400 hover:text-blue-300 transition-colors"
-            title="Dodaj instrumente ili istraži trendove"
+            title="Dodaj instrumente na listu ili istraži tržišta"
           >
             <Plus className="w-3 h-3" />
             <span>Dodaj</span>
