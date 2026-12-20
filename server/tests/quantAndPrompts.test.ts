@@ -4203,6 +4203,73 @@ describe('Asset-Class Rules v2.1 (RWA, Screener Cards, Index Proxy, Futures Cont
 
     assert.equal(buildCompanyProfileFromSubmissions({}), null);
   });
+
+  it('persists, updates, and closes paper-trading strategy fields in ForecastTrackerService', () => {
+    const origTracker = ForecastTrackerService.getTrackedAssets();
+    try {
+      ForecastTrackerService.replaceSnapshots([]);
+      const added = ForecastTrackerService.addTrackedAsset({
+        asset_id: 'MSFT',
+        asset_name: 'Microsoft',
+        ticker: 'MSFT',
+        asset_type: 'stock',
+        current_price: 400,
+        expected_price_7d: 424,
+        bull_case: 440,
+        bear_case: 388,
+        stop_loss: 388,
+        target_price: 424,
+        target_price_2: 440,
+        risk_reward: 2,
+        stance: 'LONG',
+        model_confidence: 65,
+        strategy_label: 'PULLBACK',
+        position_size_pct: 12.5,
+        position_size_usd: 1250,
+        notes: 'Retest 20D EMA uz RVOL potvrdu',
+      });
+      assert.equal(added.success, true);
+      assert.ok(added.item);
+      assert.equal(added.item.strategy_label, 'PULLBACK');
+      assert.equal(added.item.target_price_2, 440);
+      assert.equal(added.item.position_size_usd, 1250);
+      assert.equal(added.item.position_status, 'OPEN');
+
+      const updated = ForecastTrackerService.updateTrackedAsset(
+        added.item.id,
+        {
+          stop_loss: 392,
+          target_price: 428,
+          risk_reward: 3.5,
+          stance: 'SHORT',
+          strategy_label: 'CUSTOM',
+          notes: 'Zatvoreno posle breakout neuspeha',
+          position_status: 'CLOSED',
+          exit_price: 384,
+        },
+        'MSFT'
+      );
+      assert.equal(updated.success, true);
+      assert.ok(updated.item);
+      assert.equal(updated.item.stop_loss, 392);
+      assert.equal(updated.item.stance, 'SHORT');
+      assert.equal(updated.item.strategy_label, 'CUSTOM');
+      assert.equal(updated.item.position_status, 'CLOSED');
+      assert.equal(updated.item.exit_price, 384);
+      assert.ok(updated.item.closed_at && updated.item.closed_at.length > 0);
+
+      const replaced = ForecastTrackerService.replaceSnapshots([updated.item]);
+      assert.equal(replaced.length, 1);
+      assert.equal(replaced[0].strategy_label, 'CUSTOM');
+      assert.equal(replaced[0].target_price_2, 440);
+      assert.equal(replaced[0].position_size_pct, 12.5);
+      assert.equal(replaced[0].position_size_usd, 1250);
+      assert.equal(replaced[0].position_status, 'CLOSED');
+      assert.equal(replaced[0].exit_price, 384);
+    } finally {
+      ForecastTrackerService.replaceSnapshots(origTracker);
+    }
+  });
 });
 
 

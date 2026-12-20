@@ -521,13 +521,21 @@ async function buildTrackerLiveResponse(snapshots: TrackedSnapshot[], forceRefre
       const entry = (snap.current_price || 0) > 0 ? snap.current_price : livePrice;
       const target = (snap.target_price || 0) > 0 ? snap.target_price : (snap.expected_price_7d || 0);
       const stop = (snap.stop_loss || 0) > 0 ? snap.stop_loss : (snap.bear_case || 0);
-      const actualPct = entry > 0 ? ((livePrice - entry) / entry) * 100 : 0;
+      const isClosed = snap.position_status === 'CLOSED';
+      const evalPrice =
+        isClosed && Number(snap.exit_price || 0) > 0 ? Number(snap.exit_price) : livePrice;
+      const actualPct = entry > 0 ? ((evalPrice - entry) / entry) * 100 : 0;
       const expectedPct = entry > 0 ? ((target - entry) / entry) * 100 : 0;
       const stanceUpper = String(snap.stance || 'NEUTRAL').toUpperCase();
-      const isShort = stanceUpper === 'SHORT' || stanceUpper === 'BEARISH' || (entry > 0 && target > 0 && target < entry);
+      const isShort =
+        stanceUpper === 'SHORT' ||
+        stanceUpper === 'BEARISH' ||
+        (entry > 0 && target > 0 && target < entry);
 
-      let status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK' = 'ON_TRACK';
-      if (isShort) {
+      let status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK' | 'CLOSED' = 'ON_TRACK';
+      if (isClosed) {
+        status = 'CLOSED';
+      } else if (isShort) {
         if (livePrice <= target && target > 0) status = 'TARGET_HIT';
         else if (livePrice >= stop && stop > 0) status = 'STOP_HIT';
         else if (livePrice <= entry) status = 'ON_TRACK';
@@ -540,20 +548,28 @@ async function buildTrackerLiveResponse(snapshots: TrackedSnapshot[], forceRefre
       }
 
       const directedReturnPct = isShort ? -actualPct : actualPct;
+      const sizeUsd = Number(snap.position_size_usd || 0);
+      const pnlUsd = sizeUsd > 0 ? Number(((sizeUsd * directedReturnPct) / 100).toFixed(2)) : undefined;
+
       return {
         ...snap,
         live_price: livePrice,
         actual_change_pct: Number(actualPct.toFixed(2)),
         directed_return_pct: Number(directedReturnPct.toFixed(2)),
         expected_change_pct: Number(expectedPct.toFixed(2)),
+        pnl_usd: pnlUsd,
         status,
       };
     })
   );
 
   const total = enriched.length;
-  const onTrackCount = enriched.filter(
-    (i) => i.status === 'TARGET_HIT' || i.status === 'ON_TRACK'
+  const openCount = enriched.filter((i) => i.status !== 'CLOSED').length;
+  const closedCount = enriched.filter((i) => i.status === 'CLOSED').length;
+  const onTrackCount = enriched.filter((i) =>
+    i.status === 'CLOSED'
+      ? i.directed_return_pct > 0
+      : i.status === 'TARGET_HIT' || i.status === 'ON_TRACK'
   ).length;
   const targetHits = enriched.filter((i) => i.status === 'TARGET_HIT').length;
   const winRatePct = total > 0 ? Math.round((onTrackCount / total) * 100) : 0;
@@ -561,15 +577,21 @@ async function buildTrackerLiveResponse(snapshots: TrackedSnapshot[], forceRefre
     total > 0
       ? Number((enriched.reduce((s, i) => s + i.directed_return_pct, 0) / total).toFixed(2))
       : 0;
+  const totalPnlUsd = Number(
+    enriched.reduce((s, i) => s + (typeof i.pnl_usd === 'number' ? i.pnl_usd : 0), 0).toFixed(2)
+  );
 
   return {
     items: enriched,
     summary: {
       total,
+      open_count: openCount,
+      closed_count: closedCount,
       on_track_count: onTrackCount,
       target_hits: targetHits,
       win_rate_pct: winRatePct,
       avg_return_pct: avgReturnPct,
+      total_pnl_usd: totalPnlUsd,
     },
     storage: getStorageInfo(),
   };
@@ -625,19 +647,28 @@ apiRouter.post('/tracker', (req, res) => {
     bear_case,
     stop_loss,
     target_price,
+    target_price_2,
     risk_reward,
     stance,
     model_confidence,
+    strategy_label,
+    position_size_pct,
+    position_size_usd,
+    notes,
+    position_status,
+    exit_price,
   } = req.body || {};
 
   const numPrice = Number(current_price || 0);
   const numStop = stop_loss !== undefined ? Number(stop_loss) : undefined;
   const numTarget = target_price !== undefined ? Number(target_price) : undefined;
+  const numTarget2 = target_price_2 !== undefined ? Number(target_price_2) : undefined;
+  const numExit = exit_price !== undefined ? Number(exit_price) : undefined;
   if (numPrice > 0) {
     const offScale = (v?: number) => typeof v === 'number' && v > 0 && (v < numPrice * 0.1 || v > numPrice * 10);
-    if (offScale(numStop) || offScale(numTarget)) {
+    if (offScale(numStop) || offScale(numTarget) || offScale(numTarget2) || offScale(numExit)) {
       return res.status(400).json({
-        detail: 'Target ili Stop-Loss nivoi nisu usklađeni sa trenutnom cenom instrumenta. Osvežite podatke pre čuvanja.',
+        detail: 'Target, Stop-Loss ili Exit nivoi nisu usklađeni sa ulaznom cenom instrumenta.',
       });
     }
   }
@@ -653,13 +684,78 @@ apiRouter.post('/tracker', (req, res) => {
     bear_case: Number(bear_case || 0),
     stop_loss: numStop,
     target_price: numTarget,
+    target_price_2: numTarget2,
     risk_reward: risk_reward !== undefined ? Number(risk_reward) : undefined,
     stance: stance ? String(stance) : undefined,
     model_confidence: Number(model_confidence || 0),
+    strategy_label: strategy_label ? String(strategy_label) : undefined,
+    position_size_pct: position_size_pct !== undefined ? Number(position_size_pct) : undefined,
+    position_size_usd: position_size_usd !== undefined ? Number(position_size_usd) : undefined,
+    notes: notes !== undefined ? String(notes) : undefined,
+    position_status: position_status === 'CLOSED' ? 'CLOSED' : 'OPEN',
+    exit_price: numExit,
   });
 
   if ('error' in result && result.error) {
     return res.status(400).json({ detail: result.error });
+  }
+  return res.json(result);
+});
+
+apiRouter.patch('/tracker/:snapshotId', (req, res) => {
+  const id = parsePositiveId(req.params.snapshotId);
+  const body = req.body || {};
+  const assetId = body.asset_id ? String(body.asset_id).trim() : undefined;
+  if (id === null && !assetId) {
+    return res.status(400).json({ detail: 'Neispravan ID zapisa.' });
+  }
+
+  const numPrice = body.current_price !== undefined ? Number(body.current_price) : undefined;
+  const numStop = body.stop_loss !== undefined ? Number(body.stop_loss) : undefined;
+  const numTarget = body.target_price !== undefined ? Number(body.target_price) : undefined;
+  const numTarget2 = body.target_price_2 !== undefined ? Number(body.target_price_2) : undefined;
+  const numExit = body.exit_price !== undefined ? Number(body.exit_price) : undefined;
+
+  if (numPrice !== undefined && (!Number.isFinite(numPrice) || numPrice <= 0)) {
+    return res.status(400).json({ detail: 'Ulazna cena mora biti pozitivan broj.' });
+  }
+
+  const refPrice = numPrice && numPrice > 0 ? numPrice : 0;
+  if (refPrice > 0) {
+    const offScale = (v?: number) => typeof v === 'number' && v > 0 && (v < refPrice * 0.1 || v > refPrice * 10);
+    if (offScale(numStop) || offScale(numTarget) || offScale(numTarget2) || offScale(numExit)) {
+      return res.status(400).json({
+        detail: 'Target, Stop-Loss ili Exit nivoi nisu usklađeni sa ulaznom cenom instrumenta.',
+      });
+    }
+  }
+
+  const result = ForecastTrackerService.updateTrackedAsset(
+    id ?? -1,
+    {
+      current_price: numPrice,
+      stop_loss: numStop,
+      target_price: numTarget,
+      target_price_2: numTarget2,
+      risk_reward: body.risk_reward !== undefined ? Number(body.risk_reward) : undefined,
+      stance: body.stance !== undefined ? String(body.stance) : undefined,
+      strategy_label: body.strategy_label !== undefined ? String(body.strategy_label) : undefined,
+      position_size_pct: body.position_size_pct !== undefined ? Number(body.position_size_pct) : undefined,
+      position_size_usd: body.position_size_usd !== undefined ? Number(body.position_size_usd) : undefined,
+      notes: body.notes !== undefined ? String(body.notes) : undefined,
+      position_status:
+        body.position_status === 'CLOSED'
+          ? 'CLOSED'
+          : body.position_status === 'OPEN'
+            ? 'OPEN'
+            : undefined,
+      exit_price: numExit,
+    },
+    assetId
+  );
+
+  if ('error' in result && result.error) {
+    return res.status(404).json({ detail: result.error });
   }
   return res.json(result);
 });

@@ -26,6 +26,7 @@ import {
 import { AppGuideModal } from './AppGuideModal.tsx';
 import { PriceChart } from './PriceChart.tsx';
 import { IndicatorDetailModal, IndicatorGuideSection } from './IndicatorGuideSection.tsx';
+import { TradePlanModal, type TradePlanPayload } from './TradePlanModal.tsx';
 import type { GuideLiveContext, IndicatorGuideId } from '../utils/indicatorGuide.ts';
 import {
   derivePortfolioActionNote,
@@ -140,6 +141,7 @@ export function DetailsView({
   const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
   const [activeGuideIndicator, setActiveGuideIndicator] = useState<IndicatorGuideId | null>(null);
   const [appGuideOpen, setAppGuideOpen] = useState(false);
+  const [tradePlanOpen, setTradePlanOpen] = useState(false);
   const [companyProfileOpen, setCompanyProfileOpen] = useState(false);
   const [extMenuOpen, setExtMenuOpen] = useState(false);
   const extMenuRef = useRef<HTMLDivElement | null>(null);
@@ -475,7 +477,7 @@ export function DetailsView({
   const bearPrice = saneForecast(forecast.bear, Number((currentPrice * 0.92).toFixed(2)));
   const tradeSetup = analysis?.trade_setup || telemetry?.trade_setup || null;
 
-  async function handleTrack() {
+  function handleTrack() {
     if (isNonSwing) {
       onShowToast(
         isStablecoin
@@ -485,30 +487,33 @@ export function DetailsView({
       );
       return;
     }
+    setTradePlanOpen(true);
+  }
+
+  async function handleSaveTradePlan(plan: TradePlanPayload) {
     setTracking(true);
     try {
-      const isSaneLevel = (v: unknown) => {
-        const n = Number(v || 0);
-        if (n <= 0) return false;
-        if (currentPrice <= 0) return true;
-        return n >= currentPrice * 0.25 && n <= currentPrice * 4.0;
-      };
-      const safeStop = isSaneLevel(tradeSetup?.stop_loss) ? Number(tradeSetup?.stop_loss) : bearPrice;
-      const safeTarget = isSaneLevel(tradeSetup?.target_1) ? Number(tradeSetup?.target_1) : expPrice;
       const payload = {
         asset_id: assetId,
         asset_name: asset.name || 'Nepoznato',
         ticker,
         asset_type: assetType,
-        current_price: currentPrice,
-        expected_price_7d: expPrice,
-        bull_case: bullPrice,
-        bear_case: bearPrice,
-        stop_loss: safeStop,
-        target_price: safeTarget,
-        risk_reward: tradeSetup?.risk_reward ?? 0,
-        stance: tradeSetup?.direction || analysis?.stance || 'NEUTRAL',
+        current_price: plan.current_price,
+        expected_price_7d: plan.target_price || expPrice,
+        bull_case: plan.target_price_2 > 0 ? plan.target_price_2 : bullPrice,
+        bear_case: plan.stop_loss || bearPrice,
+        stop_loss: plan.stop_loss,
+        target_price: plan.target_price,
+        target_price_2: plan.target_price_2,
+        risk_reward: plan.risk_reward,
+        stance: plan.stance,
         model_confidence: Number(forecast.confidence || 65),
+        strategy_label: plan.strategy_label,
+        position_size_pct: plan.position_size_pct,
+        position_size_usd: plan.position_size_usd,
+        notes: plan.notes,
+        position_status: 'OPEN' as const,
+        exit_price: 0,
       };
       const res = await fetch('/api/tracker', {
         method: 'POST',
@@ -529,14 +534,14 @@ export function DetailsView({
             tracked_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
           });
         }
-        onShowToast(`${asset.name} i Swing Setup su sačuvani u Tracker!`);
+        onShowToast(`${asset.name} i paper trade plan su sačuvani u Tracker!`);
         onTrackedChange();
       } else {
         const err = await res.json().catch(() => ({}));
-        onShowToast(err.detail || 'Instrument je već u Trackeru.', true);
+        const msg = err.detail || 'Instrument je već u Trackeru.';
+        onShowToast(msg, true);
+        throw new Error(msg);
       }
-    } catch (err) {
-      onShowToast(`Mrežna greška: ${err instanceof Error ? err.message : String(err)}`, true);
     } finally {
       setTracking(false);
     }
@@ -1202,9 +1207,20 @@ export function DetailsView({
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-cyan-400/5 border border-cyan-400/20 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-cyan-300">Rano upozorenje</span>
+                      <span className="font-mono font-bold text-white">&lt;$0.9950 / &gt;$1.0050</span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-red-400">Depeg rizik prag</span>
+                      <span className="font-mono font-bold text-white">&lt;$0.9900</span>
+                    </div>
+                  </div>
+
                   <p className="text-xs text-slate-300 leading-relaxed">
                     {stableMetrics?.issuer_risk_note ||
-                      'Stablecoin vezan za $1.00 — directional swing BUY/SELL signali i R:R odnosi nisu primenljivi. Pratiti odstupanje ispod $0.9950 kao rani depeg signal.'}
+                      'Stablecoin vezan za $1.00 — directional swing BUY/SELL signali, procene verovatnoće i R:R odnosi nisu primenljivi.'}
                   </p>
                 </div>
               ) : isTokenizedRwa ? (
@@ -1324,6 +1340,113 @@ export function DetailsView({
                       </div>
                     </div>
 
+                    {(() => {
+                      const levelVals = [
+                        tradeSetup.stop_loss,
+                        tradeSetup.entry_low,
+                        tradeSetup.entry_high,
+                        tradeSetup.target_1,
+                        tradeSetup.target_2,
+                      ].filter((v) => Number.isFinite(v) && v > 0);
+                      if (currentPrice > 0) levelVals.push(currentPrice);
+                      if (levelVals.length < 2) return null;
+                      const minL = Math.min(...levelVals);
+                      const maxL = Math.max(...levelVals);
+                      const spanL = Math.max(maxL - minL, Math.abs(maxL) * 0.005, 1e-6);
+                      const toX = (v: number) => 4 + Math.max(0, Math.min(1, (v - minL) / spanL)) * 92;
+                      const slX = toX(tradeSetup.stop_loss);
+                      const eLowX = toX(Math.min(tradeSetup.entry_low, tradeSetup.entry_high));
+                      const eHighX = toX(Math.max(tradeSetup.entry_low, tradeSetup.entry_high));
+                      const eMidX = (eLowX + eHighX) / 2;
+                      const t1X = toX(tradeSetup.target_1);
+                      const t2X = toX(tradeSetup.target_2);
+                      const curX = currentPrice > 0 ? toX(currentPrice) : null;
+                      return (
+                        <div className="px-3 py-2 rounded-lg bg-[#0d1016] border border-white/[0.06] space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                              <span className="inline-flex items-center gap-1">
+                                <span className="inline-block w-1.5 h-2.5 rounded-xs bg-red-400" />
+                                SL
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <span className="inline-block w-3 h-1.5 rounded-sm bg-blue-400/50 border border-blue-400/80" />
+                                Zona ulaza
+                              </span>
+                              {curX !== null && (
+                                <span className="inline-flex items-center gap-1">
+                                  <span className="inline-block w-2 h-2 rounded-full bg-white" />
+                                  Trenutna ({fmtPrice(currentPrice)})
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-1">
+                                <span className="inline-block w-1.5 h-2.5 rounded-xs bg-green-400" />
+                                T1
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <span className="inline-block w-1.5 h-2.5 rounded-xs bg-emerald-300" />
+                                T2
+                              </span>
+                            </div>
+                            <span className="text-slate-500">
+                              {isIndexAsset
+                                ? 'Teorijski nivoi (izvršenje preko proxy ETF/fjučersa)'
+                                : 'Deterministički iz ATR(14) i strukture · Verovatnoća nije procenjena'}
+                            </span>
+                          </div>
+                          <svg
+                            viewBox="0 0 100 12"
+                            className="w-full h-3 overflow-visible"
+                            aria-label="Vizuelna skala Stop-Loss, referentne zone, trenutne cene, Target 1 i Target 2"
+                          >
+                            <line x1={4} y1={6} x2={96} y2={6} stroke="rgba(255,255,255,0.12)" strokeWidth={1.8} strokeLinecap="round" />
+                            <line x1={slX} y1={6} x2={eMidX} y2={6} stroke="rgba(248,113,113,0.45)" strokeWidth={3.4} strokeLinecap="round" />
+                            <line x1={eMidX} y1={6} x2={t2X} y2={6} stroke="rgba(74,222,128,0.35)" strokeWidth={3.4} strokeLinecap="round" />
+                            <rect
+                              x={eLowX}
+                              y={3.2}
+                              width={Math.max(eHighX - eLowX, 1.4)}
+                              height={5.6}
+                              rx={2}
+                              fill="rgba(96,165,250,0.45)"
+                              stroke="rgba(96,165,250,0.9)"
+                              strokeWidth={0.6}
+                            />
+                            <line x1={slX} y1={1.5} x2={slX} y2={10.5} stroke="#f87171" strokeWidth={1.4} strokeLinecap="round" />
+                            <line x1={t1X} y1={2} x2={t1X} y2={10} stroke="#4ade80" strokeWidth={1.3} strokeLinecap="round" />
+                            <line x1={t2X} y1={1.5} x2={t2X} y2={10.5} stroke="#6ee7b7" strokeWidth={1.4} strokeLinecap="round" />
+                            {curX !== null && (
+                              <circle cx={curX} cy={6} r={2.2} fill="#ffffff" stroke="#0d1016" strokeWidth={0.7} />
+                            )}
+                          </svg>
+                        </div>
+                      );
+                    })()}
+
+                    {tradeSetup.entry_caution && (
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-400/5 border border-amber-400/25 text-[11px] text-amber-300">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          <strong>ENTRY_CAUTION:</strong>{' '}
+                          {tradeSetup.entry_caution_reason ||
+                            'Cena je preblizu nepotvrđenom strukturnom nivou (< 0.5×ATR). Preporučuje se WAIT.'}
+                        </span>
+                      </div>
+                    )}
+
+                    {tradeSetup.structural_blocker && (
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-400/5 border border-amber-400/20 text-[11px] text-amber-300 tabular-nums">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Strukturna prepreka pre Target 1:{' '}
+                          <strong className="font-mono">{tradeSetup.structural_blocker_label || '52W nivo'} ({fmtPrice(tradeSetup.structural_blocker)})</strong>
+                          {typeof tradeSetup.structural_rr === 'number' && (
+                            <> · R:R do prvog zida je <strong className="font-mono">1:{tradeSetup.structural_rr}</strong></>
+                          )}
+                        </span>
+                      </div>
+                    )}
+
                     {/* Separated Pullback vs Breakout Strategies (P0.3 & P0.4) */}
                     {(tradeSetup.pullback_strategy || tradeSetup.breakout_strategy) && (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1389,30 +1512,6 @@ export function DetailsView({
                       </div>
                     )}
 
-                    {tradeSetup.entry_caution && (
-                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-400/5 border border-amber-400/25 text-[11px] text-amber-300">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          <strong>ENTRY_CAUTION:</strong>{' '}
-                          {tradeSetup.entry_caution_reason ||
-                            'Cena je preblizu nepotvrđenom strukturnom nivou (< 0.5×ATR). Preporučuje se WAIT.'}
-                        </span>
-                      </div>
-                    )}
-
-                    {tradeSetup.structural_blocker && (
-                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-400/5 border border-amber-400/20 text-[11px] text-amber-300 tabular-nums">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          Strukturna prepreka pre Target 1:{' '}
-                          <strong className="font-mono">{tradeSetup.structural_blocker_label || '52W nivo'} ({fmtPrice(tradeSetup.structural_blocker)})</strong>
-                          {typeof tradeSetup.structural_rr === 'number' && (
-                            <> · R:R do prvog zida je <strong className="font-mono">1:{tradeSetup.structural_rr}</strong></>
-                          )}
-                        </span>
-                      </div>
-                    )}
-
                     {/* Interactive Position Size Calculator OR Index Proxy Execution Card */}
                     {isIndexAsset ? (
                       <div className="pt-2 border-t border-white/[0.06] space-y-1.5 text-xs">
@@ -1430,6 +1529,12 @@ export function DetailsView({
                       </div>
                     ) : (
                       <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span className="font-semibold text-slate-300">
+                            Kalkulator veličine pozicije — bazni Swing Trade Plan
+                          </span>
+                          <span>Pullback i Breakout grane iznad imaju sopstveni Stop-Loss i % pozicije.</span>
+                        </div>
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
@@ -1551,7 +1656,7 @@ export function DetailsView({
               )}
 
               {/* Stance & Summary */}
-              <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
+              <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-400 font-medium">
                     {isIndexAsset ? 'Market Bias (Indeks)' : 'Market Bias (Outlook)'}
@@ -1629,90 +1734,6 @@ export function DetailsView({
                   </div>
                 </div>
               </div>
-
-              {/* Swing Targets & Horizon (replaces uncalibrated 7D Price Projection / Confidence %) */}
-              {isStablecoin ? (
-                <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                      <TrendingUp className="w-4 h-4 text-cyan-400" />
-                      <span>Pragovi Depeg Zaštite</span>
-                    </div>
-                    <span className="text-[11px] text-slate-400">Paritet $1.00</span>
-                  </div>
-                  <div className="h-px bg-white/[0.07]" />
-                  <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums">
-                    <div className="p-2.5 rounded-lg bg-cyan-400/5 border border-cyan-400/20">
-                      <div className="text-[11px] font-semibold text-cyan-300">Rano upozorenje</div>
-                      <div className="text-sm font-bold text-white font-mono mt-0.5">&lt;$0.9950 / &gt;$1.0050</div>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
-                      <div className="text-[11px] font-semibold text-red-400">Depeg rizik prag</div>
-                      <div className="text-sm font-bold text-white font-mono mt-0.5">&lt;$0.9900</div>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Stablecoin služi za likvidnost; ne generišu se directional swing ciljevi ni procene verovatnoće.
-                  </p>
-                </div>
-              ) : isTokenizedRwa ? (
-                <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                      <TrendingUp className="w-4 h-4 text-indigo-400" />
-                      <span>Operativni Okvir (RWA / Kredit)</span>
-                    </div>
-                    <span className="text-[11px] text-slate-400">Bez swing ciljeva</span>
-                  </div>
-                  <div className="h-px bg-white/[0.07]" />
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    Tokenizovani RWA / kreditni instrumenti nemaju standardnu tržišnu swing volatilnost — Target 1/2 nivoi i statistička prognoza cene se ne prikazuju.
-                  </p>
-                </div>
-              ) : (
-                <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                      <TrendingUp className="w-4 h-4 text-blue-400" />
-                      <span>{isIndexAsset ? 'Teorijski Nivoi & Horizont' : 'Swing Ciljevi & Horizont'}</span>
-                    </div>
-                    <span className="text-[11px] text-slate-400 tabular-nums">
-                      Verovatnoća: Nije procenjena
-                    </span>
-                  </div>
-                  <div className="h-px bg-white/[0.07]" />
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-xs text-slate-400">
-                      Horizont: {tradeSetup?.horizon || analysis?.horizon_label || assetProfile.swingHorizonLabel}
-                    </span>
-                    <span
-                      title="Indikativni R:R meri odnos Target 1 / Stop-Loss sa trenutne cene."
-                      className="text-sm font-bold text-white font-mono tabular-nums"
-                    >
-                      Ind. {isIndexAsset ? 'Teor.' : 'Spot'} R:R 1:{tradeSetup?.risk_reward ?? 'N/A'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="p-2.5 rounded-lg bg-green-400/5 border border-green-400/20">
-                      <div className="text-[11px] font-semibold text-green-400">Target 1 / Target 2</div>
-                      <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
-                        {fmtPrice(tradeSetup?.target_1 ?? expPrice)} / {fmtPrice(tradeSetup?.target_2 ?? bullPrice)}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-lg bg-red-400/5 border border-red-400/20">
-                      <div className="text-[11px] font-semibold text-red-400">Stop-Loss (Invalidacija)</div>
-                      <div className="text-sm font-bold text-white font-mono tabular-nums mt-0.5">
-                        {fmtPrice(tradeSetup?.stop_loss ?? bearPrice)}
-                      </div>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    {isIndexAsset
-                      ? 'Teorijski nivoi služe za procenu smera indeksa; izvršenje se sprovodi preko proxy ETF-a ili fjučersa.'
-                      : 'Bez nekalibrisane 7D prognoze cene — nivoi su izvedeni deterministički iz ATR(14) i tržišne strukture.'}
-                  </p>
-                </div>
-              )}
 
               {/* Catalysts */}
               <div className="lg:col-span-2 p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-2.5">
@@ -3366,6 +3387,22 @@ export function DetailsView({
         isOpen={appGuideOpen}
         onClose={() => setAppGuideOpen(false)}
         onJumpToIndicatorGuide={jumpToMarketGuide}
+      />
+
+      <TradePlanModal
+        isOpen={tradePlanOpen}
+        mode="create"
+        asset={{
+          id: assetId,
+          name: asset.name || 'Nepoznato',
+          ticker,
+          asset_type: assetType,
+          current_price: currentPrice,
+        }}
+        tradeSetup={tradeSetup}
+        defaultCapitalUsd={Number(capitalInput) > 0 ? Number(capitalInput) : 10000}
+        onClose={() => setTradePlanOpen(false)}
+        onSave={handleSaveTradePlan}
       />
     </div>
   );

@@ -276,6 +276,14 @@ export function saveLocalTrackedList(items: TrackedSnapshot[]): void {
       stance: it.stance,
       model_confidence: it.model_confidence,
       tracked_at: it.tracked_at,
+      strategy_label: it.strategy_label,
+      target_price_2: it.target_price_2,
+      position_size_pct: it.position_size_pct,
+      position_size_usd: it.position_size_usd,
+      notes: it.notes,
+      position_status: it.position_status,
+      exit_price: it.exit_price,
+      closed_at: it.closed_at,
     }));
     window.localStorage.setItem(TRACKER_KEY, JSON.stringify(clean));
   } catch {

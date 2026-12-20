@@ -281,6 +281,14 @@ export interface TrackedSnapshot {
   stance?: string;
   model_confidence: number;
   tracked_at: string;
+  strategy_label?: string;
+  target_price_2?: number;
+  position_size_pct?: number;
+  position_size_usd?: number;
+  notes?: string;
+  position_status?: 'OPEN' | 'CLOSED';
+  exit_price?: number;
+  closed_at?: string;
 }
 
 export interface LiveTrackedItem extends TrackedSnapshot {
@@ -288,17 +296,21 @@ export interface LiveTrackedItem extends TrackedSnapshot {
   actual_change_pct: number;
   directed_return_pct: number;
   expected_change_pct: number;
-  status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK';
+  pnl_usd?: number;
+  status: 'TARGET_HIT' | 'STOP_HIT' | 'ON_TRACK' | 'OFF_TRACK' | 'CLOSED';
 }
 
 export interface TrackerLiveResponse {
   items: LiveTrackedItem[];
   summary: {
     total: number;
+    open_count?: number;
+    closed_count?: number;
     on_track_count: number;
     target_hits: number;
     win_rate_pct: number;
     avg_return_pct: number;
+    total_pnl_usd?: number;
   };
   storage?: {
     engine: string;

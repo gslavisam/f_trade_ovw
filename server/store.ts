@@ -18,6 +18,14 @@ export interface TrackedSnapshot {
   stance: string;
   model_confidence: number;
   tracked_at: string;
+  strategy_label?: string;
+  target_price_2?: number;
+  position_size_pct?: number;
+  position_size_usd?: number;
+  notes?: string;
+  position_status?: 'OPEN' | 'CLOSED';
+  exit_price?: number;
+  closed_at?: string;
 }
 
 export interface StoredAnalysisReport {
@@ -84,7 +92,15 @@ function initDatabase(): { db: DatabaseSync | null; dbPath: string; persistent: 
         risk_reward REAL NOT NULL DEFAULT 0,
         stance TEXT NOT NULL DEFAULT 'NEUTRAL',
         model_confidence REAL NOT NULL DEFAULT 0,
-        tracked_at TEXT NOT NULL
+        tracked_at TEXT NOT NULL,
+        strategy_label TEXT NOT NULL DEFAULT 'BAZNI',
+        target_price_2 REAL NOT NULL DEFAULT 0,
+        position_size_pct REAL NOT NULL DEFAULT 0,
+        position_size_usd REAL NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        position_status TEXT NOT NULL DEFAULT 'OPEN',
+        exit_price REAL NOT NULL DEFAULT 0,
+        closed_at TEXT NOT NULL DEFAULT ''
       );
 
       CREATE TABLE IF NOT EXISTS analysis_reports (
@@ -157,6 +173,30 @@ function initDatabase(): { db: DatabaseSync | null; dbPath: string; persistent: 
     }
     if (!existingNames.has('stance')) {
       db.exec("ALTER TABLE forecast_snapshots ADD COLUMN stance TEXT NOT NULL DEFAULT 'NEUTRAL';");
+    }
+    if (!existingNames.has('strategy_label')) {
+      db.exec("ALTER TABLE forecast_snapshots ADD COLUMN strategy_label TEXT NOT NULL DEFAULT 'BAZNI';");
+    }
+    if (!existingNames.has('target_price_2')) {
+      db.exec('ALTER TABLE forecast_snapshots ADD COLUMN target_price_2 REAL NOT NULL DEFAULT 0;');
+    }
+    if (!existingNames.has('position_size_pct')) {
+      db.exec('ALTER TABLE forecast_snapshots ADD COLUMN position_size_pct REAL NOT NULL DEFAULT 0;');
+    }
+    if (!existingNames.has('position_size_usd')) {
+      db.exec('ALTER TABLE forecast_snapshots ADD COLUMN position_size_usd REAL NOT NULL DEFAULT 0;');
+    }
+    if (!existingNames.has('notes')) {
+      db.exec("ALTER TABLE forecast_snapshots ADD COLUMN notes TEXT NOT NULL DEFAULT '';");
+    }
+    if (!existingNames.has('position_status')) {
+      db.exec("ALTER TABLE forecast_snapshots ADD COLUMN position_status TEXT NOT NULL DEFAULT 'OPEN';");
+    }
+    if (!existingNames.has('exit_price')) {
+      db.exec('ALTER TABLE forecast_snapshots ADD COLUMN exit_price REAL NOT NULL DEFAULT 0;');
+    }
+    if (!existingNames.has('closed_at')) {
+      db.exec("ALTER TABLE forecast_snapshots ADD COLUMN closed_at TEXT NOT NULL DEFAULT '';");
     }
 
     return { db, dbPath, persistent: !process.env.VERCEL };
@@ -572,6 +612,14 @@ export const ForecastTrackerService = {
     stance?: string;
     model_confidence: number;
     tracked_at?: string;
+    strategy_label?: string;
+    target_price_2?: number;
+    position_size_pct?: number;
+    position_size_usd?: number;
+    notes?: string;
+    position_status?: 'OPEN' | 'CLOSED';
+    exit_price?: number;
+    closed_at?: string;
   }): { success?: boolean; snapshot_id?: number; item?: TrackedSnapshot; error?: string } {
     const db = sqliteState.db;
     const trackedAt = params.tracked_at || formatTimestamp(new Date());
@@ -580,6 +628,23 @@ export const ForecastTrackerService = {
     const targetPrice = params.target_price ?? params.expected_price_7d;
     const riskReward = params.risk_reward ?? 0;
     const stance = params.stance || 'NEUTRAL';
+    const strategyLabel = String(params.strategy_label || 'BAZNI').trim().slice(0, 32) || 'BAZNI';
+    const targetPrice2 = Number.isFinite(Number(params.target_price_2)) && Number(params.target_price_2) > 0
+      ? Number(params.target_price_2)
+      : 0;
+    const posSizePct = Number.isFinite(Number(params.position_size_pct))
+      ? Math.max(0, Math.min(100, Number(params.position_size_pct)))
+      : 0;
+    const posSizeUsd = Number.isFinite(Number(params.position_size_usd)) && Number(params.position_size_usd) > 0
+      ? Number(params.position_size_usd)
+      : 0;
+    const notes = String(params.notes || '').trim().slice(0, 500);
+    const positionStatus: 'OPEN' | 'CLOSED' = params.position_status === 'CLOSED' ? 'CLOSED' : 'OPEN';
+    const exitPrice =
+      positionStatus === 'CLOSED' && Number.isFinite(Number(params.exit_price)) && Number(params.exit_price) > 0
+        ? Number(params.exit_price)
+        : 0;
+    const closedAt = positionStatus === 'CLOSED' ? String(params.closed_at || formatTimestamp(new Date())) : '';
 
     if (db) {
       const existing = db
@@ -594,8 +659,10 @@ export const ForecastTrackerService = {
             asset_id, asset_name, ticker, asset_type,
             current_price, expected_price_7d, bull_case, bear_case,
             stop_loss, target_price, risk_reward, stance,
-            model_confidence, tracked_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            model_confidence, tracked_at,
+            strategy_label, target_price_2, position_size_pct, position_size_usd,
+            notes, position_status, exit_price, closed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           params.asset_id,
@@ -611,7 +678,15 @@ export const ForecastTrackerService = {
           riskReward,
           stance,
           params.model_confidence,
-          trackedAt
+          trackedAt,
+          strategyLabel,
+          targetPrice2,
+          posSizePct,
+          posSizeUsd,
+          notes,
+          positionStatus,
+          exitPrice,
+          closedAt
         );
       const id = Number(info.lastInsertRowid);
       return {
@@ -633,6 +708,14 @@ export const ForecastTrackerService = {
           stance,
           model_confidence: params.model_confidence,
           tracked_at: trackedAt,
+          strategy_label: strategyLabel,
+          target_price_2: targetPrice2,
+          position_size_pct: posSizePct,
+          position_size_usd: posSizeUsd,
+          notes,
+          position_status: positionStatus,
+          exit_price: exitPrice,
+          closed_at: closedAt,
         },
       };
     }
@@ -660,9 +743,163 @@ export const ForecastTrackerService = {
       stance,
       model_confidence: params.model_confidence,
       tracked_at: trackedAt,
+      strategy_label: strategyLabel,
+      target_price_2: targetPrice2,
+      position_size_pct: posSizePct,
+      position_size_usd: posSizeUsd,
+      notes,
+      position_status: positionStatus,
+      exit_price: exitPrice,
+      closed_at: closedAt,
     };
     memorySnapshots.unshift(item);
     return { success: true, snapshot_id: id, item };
+  },
+
+  updateTrackedAsset(
+    snapshotId: number,
+    updates: {
+      current_price?: number;
+      stop_loss?: number;
+      target_price?: number;
+      target_price_2?: number;
+      risk_reward?: number;
+      stance?: string;
+      strategy_label?: string;
+      position_size_pct?: number;
+      position_size_usd?: number;
+      notes?: string;
+      position_status?: 'OPEN' | 'CLOSED';
+      exit_price?: number;
+      closed_at?: string;
+    },
+    assetId?: string
+  ): { success?: boolean; item?: TrackedSnapshot; error?: string } {
+    const db = sqliteState.db;
+    const normalizeUpdate = (existing: TrackedSnapshot): TrackedSnapshot => {
+      const nextStatus: 'OPEN' | 'CLOSED' =
+        updates.position_status === 'CLOSED'
+          ? 'CLOSED'
+          : updates.position_status === 'OPEN'
+            ? 'OPEN'
+            : existing.position_status === 'CLOSED'
+              ? 'CLOSED'
+              : 'OPEN';
+      const nextExitPrice =
+        nextStatus === 'CLOSED'
+          ? updates.exit_price !== undefined
+            ? Math.max(0, Number(updates.exit_price) || 0)
+            : Number(existing.exit_price || 0)
+          : 0;
+      const nextClosedAt =
+        nextStatus === 'CLOSED'
+          ? updates.closed_at || existing.closed_at || formatTimestamp(new Date())
+          : '';
+      return {
+        ...existing,
+        current_price:
+          updates.current_price !== undefined && Number(updates.current_price) > 0
+            ? Number(updates.current_price)
+            : existing.current_price,
+        stop_loss:
+          updates.stop_loss !== undefined ? Math.max(0, Number(updates.stop_loss) || 0) : existing.stop_loss,
+        target_price:
+          updates.target_price !== undefined
+            ? Math.max(0, Number(updates.target_price) || 0)
+            : existing.target_price,
+        target_price_2:
+          updates.target_price_2 !== undefined
+            ? Math.max(0, Number(updates.target_price_2) || 0)
+            : Number(existing.target_price_2 || 0),
+        risk_reward:
+          updates.risk_reward !== undefined
+            ? Math.max(0, Number(updates.risk_reward) || 0)
+            : existing.risk_reward,
+        stance: updates.stance !== undefined ? String(updates.stance).trim().slice(0, 20) || 'NEUTRAL' : existing.stance,
+        strategy_label:
+          updates.strategy_label !== undefined
+            ? String(updates.strategy_label).trim().slice(0, 32) || 'CUSTOM'
+            : existing.strategy_label || 'BAZNI',
+        position_size_pct:
+          updates.position_size_pct !== undefined
+            ? Math.max(0, Math.min(100, Number(updates.position_size_pct) || 0))
+            : Number(existing.position_size_pct || 0),
+        position_size_usd:
+          updates.position_size_usd !== undefined
+            ? Math.max(0, Number(updates.position_size_usd) || 0)
+            : Number(existing.position_size_usd || 0),
+        notes:
+          updates.notes !== undefined
+            ? String(updates.notes).trim().slice(0, 500)
+            : existing.notes || '',
+        position_status: nextStatus,
+        exit_price: nextExitPrice,
+        closed_at: nextClosedAt,
+      };
+    };
+
+    if (db) {
+      let existing: TrackedSnapshot | undefined;
+      if (Number.isFinite(snapshotId) && snapshotId > 0) {
+        existing = db
+          .prepare('SELECT * FROM forecast_snapshots WHERE id = ? LIMIT 1')
+          .get(snapshotId) as unknown as TrackedSnapshot | undefined;
+      }
+      if (!existing && assetId) {
+        existing = db
+          .prepare('SELECT * FROM forecast_snapshots WHERE LOWER(asset_id) = LOWER(?) LIMIT 1')
+          .get(assetId) as unknown as TrackedSnapshot | undefined;
+      }
+      if (!existing) {
+        return { error: 'Zapis nije pronađen u bazi.' };
+      }
+      const next = normalizeUpdate(existing);
+      db.prepare(
+        `UPDATE forecast_snapshots SET
+          current_price = ?,
+          stop_loss = ?,
+          target_price = ?,
+          target_price_2 = ?,
+          risk_reward = ?,
+          stance = ?,
+          strategy_label = ?,
+          position_size_pct = ?,
+          position_size_usd = ?,
+          notes = ?,
+          position_status = ?,
+          exit_price = ?,
+          closed_at = ?
+        WHERE id = ?`
+      ).run(
+        next.current_price,
+        next.stop_loss,
+        next.target_price,
+        next.target_price_2 ?? 0,
+        next.risk_reward,
+        next.stance,
+        next.strategy_label ?? 'BAZNI',
+        next.position_size_pct ?? 0,
+        next.position_size_usd ?? 0,
+        next.notes ?? '',
+        next.position_status ?? 'OPEN',
+        next.exit_price ?? 0,
+        next.closed_at ?? '',
+        existing.id
+      );
+      return { success: true, item: next };
+    }
+
+    const idx = memorySnapshots.findIndex((s) => {
+      if (Number.isFinite(snapshotId) && snapshotId > 0 && s.id === snapshotId) return true;
+      if (assetId && s.asset_id.toLowerCase() === assetId.toLowerCase()) return true;
+      return false;
+    });
+    if (idx === -1) {
+      return { error: 'Zapis nije pronađen u bazi.' };
+    }
+    const next = normalizeUpdate(memorySnapshots[idx]);
+    memorySnapshots[idx] = next;
+    return { success: true, item: next };
   },
 
   restoreSnapshots(snapshots: Array<Partial<TrackedSnapshot>>): void {
@@ -683,6 +920,14 @@ export const ForecastTrackerService = {
         stance: s.stance ? String(s.stance) : undefined,
         model_confidence: Number(s.model_confidence || 0),
         tracked_at: s.tracked_at ? String(s.tracked_at) : undefined,
+        strategy_label: s.strategy_label ? String(s.strategy_label) : undefined,
+        target_price_2: s.target_price_2 !== undefined ? Number(s.target_price_2) : undefined,
+        position_size_pct: s.position_size_pct !== undefined ? Number(s.position_size_pct) : undefined,
+        position_size_usd: s.position_size_usd !== undefined ? Number(s.position_size_usd) : undefined,
+        notes: s.notes !== undefined ? String(s.notes) : undefined,
+        position_status: s.position_status === 'CLOSED' ? 'CLOSED' : 'OPEN',
+        exit_price: s.exit_price !== undefined ? Number(s.exit_price) : undefined,
+        closed_at: s.closed_at ? String(s.closed_at) : undefined,
       });
     }
   },
@@ -714,6 +959,7 @@ export const ForecastTrackerService = {
 
       const expected7d = Number(raw.expected_price_7d || 0);
       const bearCase = Number(raw.bear_case || 0);
+      const positionStatus: 'OPEN' | 'CLOSED' = raw.position_status === 'CLOSED' ? 'CLOSED' : 'OPEN';
       clean.push({
         id,
         asset_id: assetId,
@@ -730,6 +976,14 @@ export const ForecastTrackerService = {
         stance: raw.stance ? String(raw.stance) : 'NEUTRAL',
         model_confidence: Number(raw.model_confidence || 0),
         tracked_at: raw.tracked_at ? String(raw.tracked_at) : formatTimestamp(new Date()),
+        strategy_label: raw.strategy_label ? String(raw.strategy_label).trim().slice(0, 32) : 'BAZNI',
+        target_price_2: raw.target_price_2 !== undefined && Number(raw.target_price_2) > 0 ? Number(raw.target_price_2) : 0,
+        position_size_pct: raw.position_size_pct !== undefined ? Math.max(0, Math.min(100, Number(raw.position_size_pct) || 0)) : 0,
+        position_size_usd: raw.position_size_usd !== undefined && Number(raw.position_size_usd) > 0 ? Number(raw.position_size_usd) : 0,
+        notes: raw.notes ? String(raw.notes).trim().slice(0, 500) : '',
+        position_status: positionStatus,
+        exit_price: positionStatus === 'CLOSED' && Number(raw.exit_price) > 0 ? Number(raw.exit_price) : 0,
+        closed_at: positionStatus === 'CLOSED' ? String(raw.closed_at || '') : '',
       });
     }
 
@@ -743,8 +997,10 @@ export const ForecastTrackerService = {
             id, asset_id, asset_name, ticker, asset_type,
             current_price, expected_price_7d, bull_case, bear_case,
             stop_loss, target_price, risk_reward, stance,
-            model_confidence, tracked_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            model_confidence, tracked_at,
+            strategy_label, target_price_2, position_size_pct, position_size_usd,
+            notes, position_status, exit_price, closed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const s of clean) {
           stmt.run(
@@ -762,7 +1018,15 @@ export const ForecastTrackerService = {
             s.risk_reward,
             s.stance,
             s.model_confidence,
-            s.tracked_at
+            s.tracked_at,
+            s.strategy_label ?? 'BAZNI',
+            s.target_price_2 ?? 0,
+            s.position_size_pct ?? 0,
+            s.position_size_usd ?? 0,
+            s.notes ?? '',
+            s.position_status ?? 'OPEN',
+            s.exit_price ?? 0,
+            s.closed_at ?? ''
           );
         }
         db.exec('COMMIT');
