@@ -18,7 +18,7 @@ Aplikacija koristi jedinstveni **TypeScript / Node.js** kod za frontend, deljena
 |  │           TrackerTab | ReportsTab (sa pretragom) | PickerModal      |
 |  └── Right:  ExplorePanel ("Istražite" kontekstualni AI kopilot)       |
 |  └── Shared: shared/ (assetClassRules, screenerStats, types)           |
-|  └── Sync:   src/utils/localPersistence, indicatorGuide, tradingView   |
+|  └── Sync:   src/utils/localPersistence, indicatorGuide, appDocs, tv    |
 +------------------------------------+-----------------------------------+
                                      | fetch('/api/...')
                                      v
@@ -37,13 +37,13 @@ Aplikacija koristi jedinstveni **TypeScript / Node.js** kod za frontend, deljena
 |   analysis_reports,                |  | │   tradingViewProvider.ts     |
 |   watchlist_instruments,           |  | ├── quant/                     |
 |   daily_price_bars,                |  | │   calculator.ts              |
-|   daily_history_meta               |  | │   forecastEngine.ts (v2)     |
-| - In-memory TTL keševi:            |  | │   reportBuilder.ts (v2.1)    |
-|   PriceHistory (12h)               |  | ├── ai/                        |
-|   NewsSentiment (6h)               |  | │   promptBuilder.ts           |
-|   AssetIndicators (4h)             |  | │   llmRouter.ts               |
-+------------------------------------+  | └── services/                  |
-                                        |     analysisOrchestrator.ts    |
+|   daily_history_meta,              |  | │   forecastEngine.ts (v2)     |
+|   screener_snapshots               |  | │   reportBuilder.ts (v2.1)    |
+| - In-memory TTL keševi:            |  | ├── ai/                        |
+|   PriceHistory (12h)               |  | │   promptBuilder.ts           |
+|   NewsSentiment (6h)               |  | │   llmRouter.ts               |
+|   AssetIndicators (4h)             |  | └── services/                  |
++------------------------------------+  |     analysisOrchestrator.ts    |
                                         +----------------+---------------+
                                                          |
                                                          v
@@ -100,15 +100,15 @@ Backend je podeljen po domenskim celinama radi lakšeg održavanja i testiranja,
 ## 4. UI Arhitektura (Frontend komponente)
 
 - **`src/App.tsx`**: Upravlja globalnim stanjem (`activeTab`, `selectedAssetType`, `selectedAsset`, `dashboardContext`, `trackerRefreshKey`, `watchlistRefreshKey`, `promptTrigger`), prečicama na tastaturi (`/` pretraga, `A` AI drawer, `Esc` zatvori), globalnom pretragom sa debounce-om (260 ms) i responzivnim prelazom između trokolonskog desktop prikaza i donje mobilne navigacije (`Tržište`, `Tracker`, `Istraži`, `Izveštaji`).
-- **`src/components/SidebarWatchlist.tsx`**: Jasno razdvaja **Swing Tracker** (praćene pozicije sa distancom do `TP1%`) i **Watchlist** (brzi prelazak između 4 klase imovine i sačuvane liste instrumenata).
-- **`src/components/DashboardTab.tsx`**: Prikazuje 4 globalne KPI kartice prilagođene klasi imovine, kompaktnu **Makro traku** (`US 10Y`, `DXY`, `VIX`, `Risk Mood`), brze trijažne kartice, **Swing Screener** sa filterima po klasi/ETF-ovima/statusu potvrde, dugme za `InstrumentPickerModal` i pristup za `AppGuideModal` (*Vodič*).
-- **`src/components/InstrumentPickerModal.tsx`**: Modal za pretragu instrumenata (uključujući srpske/engleske alijase), pregled tržišnih kategorija (`Trending`, `Najtrgovaniji`, `Najveći pokreti`) i dodavanje/uklanjanje instrumenata sa Watchlist-a.
+- **`src/components/SidebarWatchlist.tsx`**: Jasno razdvaja **Swing Tracker** (praćene pozicije sa distancom do `TP1%`) i **Watchlist** (brzi prelazak između 4 klase imovine i sačuvane liste instrumenata). Odmah prikazuje lokalnu listu, otkazuje zastarele odgovore i poštuje `X-Storage-Persistent` zaglavlje da ne vraća obrisane stavke sa ephemeralnih servera.
+- **`src/components/DashboardTab.tsx`**: Prikazuje 4 globalne KPI kartice prilagođene klasi imovine, kompaktnu **Makro traku** (`US 10Y`, `DXY`, `VIX`, `Risk Mood`), brze trijažne kartice, **Swing Screener** sa filterima po klasi/ETF-ovima/statusu potvrde, dugme za `InstrumentPickerModal` i pristup za `AppGuideModal` (*Vodič*). Kod ne-perzistentnog skladišta (`X-Storage-Persistent: false`) ne spaja zastarele serverske Tracker ID-eve preko lokalne liste.
+- **`src/components/InstrumentPickerModal.tsx`**: Modal za pretragu instrumenata (uključujući srpske/engleske alijase), pregled tržišnih kategorija (`Trending`, `Najtrgovaniji`, `Najveći pokreti`) i dodavanje/uklanjanje instrumenata sa Watchlist-a uz atomski `/api/watchlist/sync` i poštovanje `X-Storage-Persistent`.
 - **`src/components/DetailsView.tsx`**: Glavni analitički radni prostor za izabrani instrument. Sadrži banere za dnevni pokret / `Earnings <72h` / `Data Quality`, grafikon, 4 pod-taba (**`Swing Pregled`** sa Strategijama A/B, 25%-capped kalkulatorom pozicije i `SignalExplanation`; **`Indikatori & L2 / Fundamenti / Makro`** sa `SEC EDGAR`, `TradingView Konsenzusom`, ETF/Futures specifikacijama i 3-nivoa *Market Intelligence* vodičem; **`Vesti & Polymarket`**; **`Forecast`** sa *Forecast Engine v2*) i prečice `5 pitanja & Scenariji` / `Vodič`.
 - **`src/components/IndicatorGuideSection.tsx` & `src/utils/indicatorGuide.ts`**: Interaktivni 3-nivoa **Market Intelligence Vodič** (Nivo 1: 5 analitičkih pitanja + konfliktni signali; Nivo 2: 3 uslovna scenarija + pravila kombinovanja; Nivo 3: Priručnik svih indikatora sa modalom za detalje).
-- **`src/components/AppGuideModal.tsx`**: Korisnički vodič kroz celu aplikaciju (tok rada u 4 koraka, pravila za kripto/akcije/indekse/robe i česta pitanja discipline).
+- **`src/components/AppGuideModal.tsx` & `src/utils/appDocs.ts`**: Korisnički vodič kroz celu aplikaciju u 4 taba: tok rada u 4 koraka, pravila za kripto/akcije/indekse/robe, česta pitanja discipline i **Dokumentacija** (ugrađeni Markdown pregledač za `readme.md` i `docs/*.md` putem Vite `?raw` importa, sa internom navigacijom preko linkova i `.md` preuzimanjem).
 - **`src/components/PriceChart.tsx`**: Prilagođeni SVG grafikon bez spoljnih biblioteka za crtanje (OHLC svećice, linija, `SMA(20)`, `Bollinger (2σ)`, volumen, hover krstić i referentne linije za `Target 1` i `Stop-Loss`).
 - **`src/components/ExplorePanel.tsx`**: Kontekstualni AI chat panel (*Istražite*) koji pri promeni instrumenta automatski učitava vesti i šalje aktivni `asset_context` uz opcionalni Tracker portfolio.
-- **`src/components/TrackerTab.tsx`**: Povlači `/api/tracker/live`, prikazuje ukupni Win-Rate, prosečan P&L, praćene **Target 1 / Stop-Loss** swing pozicije (sa proteklim danima praćenja) i mini 7D grafikone kretanja cene.
+- **`src/components/TrackerTab.tsx`**: Povlači `/api/tracker/live`, prikazuje ukupni Win-Rate, prosečan P&L, praćene **Target 1 / Stop-Loss** swing pozicije (sa proteklim danima praćenja) i mini 7D grafikone kretanja cene. Koristi optimističko brisanje sa trenutnim preračunom sažetka i redni brojač zahteva (`loadSeqRef`) kako zastareli odgovori ne bi vratili obrisanu stavku.
 - **`src/components/ReportsTab.tsx`**: Omogućava pokretanje `FinancialAgentService` analize uz pametnu pretragu instrumenata u modalu za novi izveštaj, čitanje arhive kroz `react-markdown` + `remark-gfm`, osvežavanje i izvoz u `.md` ili `.json`.
 - **`src/components/PWAInstallButton.tsx` & `OfflineIndicator.tsx`**: Instalacija aplikacije na uređaj (`vite-plugin-pwa`) i detekcija offline stanja.
 - **`src/utils/localPersistence.ts` & `src/utils/tradingView.ts`**: Prvi fajl čuva lokalnu kopiju Watchlist-a, Tracker snapshot-a, parametara kalkulatora i izveštaja u `localStorage`; drugi generiše eksterne linkove (TradingView, RTH Analyzer, SEC/Finance) i mapira tagove uticaja vesti.
@@ -132,6 +132,7 @@ Za čuvanje podataka koristi se ugrađeni **`node:sqlite`** (`DatabaseSync`) bez
 3. **`watchlist_instruments`**: Čuva korisnički dodate instrumente po klasi imovine (`asset_id`, `asset_name`, `ticker`, `asset_type`, `icon`, `added_at`, jedinstveno po `(asset_id, asset_type)`).
 4. **`daily_price_bars`**: Trajni dnevni OHLCV repozitorijum indeksiran po `(asset_id, asset_type, bar_day)` radi izbegavanja nepotrebnog povlačenja celokupne istorije i dupliranja intraday svećice.
 5. **`daily_history_meta`**: Metapodaci sinhronizacije istorije (`covered_days`, `last_synced_at`, `as_of_ts`, `session`, `currency`, `source`, `adjustment`), uz automatski potpuni reset ako delta svećice detektuju stock split.
+6. **`screener_snapshots`**: Trajni snapshot poslednjih rezultata Swing Screener-a (`cache_key`, `asset_type`, `items_json`, `updated_at`) radi trenutnog učitavanja i SWR osvežavanja.
 
 ---
 
@@ -150,7 +151,7 @@ Podaci se keširaju kroz `SmartCache` (`server/cacheManager.ts`), SQLite `daily_
 | `search_{filter}_{query}` | 120s | Rezultati globalne ili filtrirane pretrage |
 | `telemetry_{type}_{id}` | 300s (5m) | Kompletni telemetrijski objekat za instrument |
 | `ai_{md5(name+roundedPrice)}` | 420s (7m) | AI swing analiza (cena zaokružena na 2 značajne cifre radi stabilnosti keša) |
-| `macro_ctx_v1` | 600s (10m) | Živi DXY i US 10Y prinos |
+| `macro_ctx_v1` | 600s (10m) | Živi DXY, US 10Y prinos, `^VIX` i izvedeni `Risk Mood` (`RISK_ON` / `NEUTRAL` / `RISK_OFF`) |
 | `tv_consensus_v1_{symbol}` | 900s (15m) | TradingView Scanner tehnički i analitičarski konsenzus |
 | `run_{TICKER}_{type}` | 900s (15m) | Generisani izveštaj Financial Agent-a |
 | `bench_ret_btc_30d` / `bench_ret_sp500_30d` | 1h | Prinos benchmarka za Relativnu snagu |

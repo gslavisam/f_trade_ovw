@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BarChart3,
   BookOpen,
+  Building2,
   Calculator,
   ChevronDown,
   ChevronRight,
@@ -139,12 +140,15 @@ export function DetailsView({
   const [activeSubTab, setActiveSubTab] = useState<DetailTab>('overview');
   const [activeGuideIndicator, setActiveGuideIndicator] = useState<IndicatorGuideId | null>(null);
   const [appGuideOpen, setAppGuideOpen] = useState(false);
+  const [companyProfileOpen, setCompanyProfileOpen] = useState(false);
   const [extMenuOpen, setExtMenuOpen] = useState(false);
   const extMenuRef = useRef<HTMLDivElement | null>(null);
+  const [guideExpandSignal, setGuideExpandSignal] = useState(0);
   const indicatorGuideRef = useRef<HTMLDivElement | null>(null);
 
   function jumpToMarketGuide() {
     setActiveSubTab('indicators');
+    setGuideExpandSignal((n) => n + 1);
     setTimeout(() => {
       indicatorGuideRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
@@ -241,6 +245,7 @@ export function DetailsView({
       setError(null);
       setActiveSubTab('overview');
       setActiveGuideIndicator(null);
+      setCompanyProfileOpen(false);
       if (cached?.telemetry) {
         setTelemetry(cached.telemetry);
       } else {
@@ -1935,6 +1940,16 @@ export function DetailsView({
             <span className="text-slate-400">Klikni na indikator za detaljnu formulu, pragove i ograničenja</span>
           </div>
 
+          {/* 3-Level Market Intelligence Guide */}
+          <div ref={indicatorGuideRef} id="market-intelligence-guide">
+            <IndicatorGuideSection
+              context={guideContext}
+              onSelectIndicator={setActiveGuideIndicator}
+              onAskExplore={onAskExplore}
+              expandSignal={guideExpandSignal}
+            />
+          </div>
+
           {(
             [
               {
@@ -2535,6 +2550,135 @@ export function DetailsView({
             </div>
           )}
 
+          {/* Compact Collapsible Company Profile (from existing SEC EDGAR submissions) */}
+          {secFundamentals?.company_profile && (() => {
+            const cp = secFundamentals.company_profile;
+            const summaryParts = [
+              cp.sic_description,
+              cp.exchanges && cp.exchanges.length > 0 ? cp.exchanges.join(' / ') : undefined,
+              cp.headquarters,
+            ].filter(Boolean);
+            const cikClean = String(secFundamentals.cik || '').replace(/^0+/, '') || secFundamentals.cik;
+            return (
+              <div className="rounded-xl bg-[#131720] border border-white/[0.08] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setCompanyProfileOpen((v) => !v)}
+                  aria-expanded={companyProfileOpen}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Building2 className="w-4 h-4 text-slate-300 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white">
+                        Profil kompanije ({secFundamentals.ticker})
+                      </div>
+                      {summaryParts.length > 0 && (
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                          {summaryParts.join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 shrink-0">
+                    <span>{companyProfileOpen ? 'Sakrij' : 'Detalji'}</span>
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform duration-150 ${
+                        companyProfileOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </div>
+                </button>
+
+                {companyProfileOpen && (
+                  <div className="px-4 pb-4 pt-1 border-t border-white/[0.06] space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs pt-2">
+                      {(cp.sic_description || cp.sic) && (
+                        <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                          <div className="text-[11px] text-slate-400">Delatnost / Sektor (SIC)</div>
+                          <div className="text-slate-100 font-medium mt-0.5">
+                            {cp.sic_description || 'N/A'}
+                            {cp.sic ? (
+                              <span className="text-[10px] font-mono text-slate-500 ml-1.5">
+                                {cp.sic}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                      )}
+                      {cp.exchanges && cp.exchanges.length > 0 && (
+                        <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                          <div className="text-[11px] text-slate-400">Berza</div>
+                          <div className="text-slate-100 font-medium mt-0.5">
+                            {cp.exchanges.join(', ')}
+                          </div>
+                        </div>
+                      )}
+                      {cp.headquarters && (
+                        <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                          <div className="text-[11px] text-slate-400">Sedište</div>
+                          <div className="text-slate-100 font-medium mt-0.5">{cp.headquarters}</div>
+                        </div>
+                      )}
+                      {cp.fiscal_year_end && (
+                        <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                          <div className="text-[11px] text-slate-400">Kraj fiskalne godine</div>
+                          <div className="text-slate-100 font-medium mt-0.5">{cp.fiscal_year_end}</div>
+                        </div>
+                      )}
+                      {cp.category && (
+                        <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                          <div className="text-[11px] text-slate-400">Kategorija emitenta (SEC)</div>
+                          <div className="text-slate-100 font-medium mt-0.5">{cp.category}</div>
+                        </div>
+                      )}
+                      {cp.former_name && (
+                        <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                          <div className="text-[11px] text-slate-400">Prethodni naziv</div>
+                          <div className="text-slate-100 font-medium mt-0.5">{cp.former_name}</div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                      {cp.website && (
+                        <a
+                          href={cp.website}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 font-medium"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Zvanični sajt</span>
+                        </a>
+                      )}
+                      {cp.investor_website && (
+                        <a
+                          href={cp.investor_website}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300 font-medium"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Investor Relations</span>
+                        </a>
+                      )}
+                      <a
+                        href={`https://www.sec.gov/edgar/browse/?CIK=${encodeURIComponent(cikClean)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-slate-300 hover:text-white font-medium"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>SEC EDGAR stranica</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* SEC EDGAR Fundamentals & Filings (US Equities) */}
           {secFundamentals && (
             <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
@@ -2682,15 +2826,6 @@ export function DetailsView({
               )}
             </div>
           )}
-
-          {/* 3-Level Market Intelligence Guide */}
-          <div ref={indicatorGuideRef} id="market-intelligence-guide">
-            <IndicatorGuideSection
-              context={guideContext}
-              onSelectIndicator={setActiveGuideIndicator}
-              onAskExplore={onAskExplore}
-            />
-          </div>
         </div>
       )}
 
@@ -2775,14 +2910,14 @@ export function DetailsView({
       {/* Sub-Tab 4: Forecast */}
       {activeSubTab === 'forecast' && (
         <div className="space-y-3">
-          {!forecastEngine && loading && (
+          {!forecastEngine && (loading || deepLoading || refreshing) && (
             <div className="flex flex-col items-center justify-center py-10 space-y-2.5 rounded-xl bg-[#131720] border border-white/[0.08]">
               <div className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
               <p className="text-xs text-slate-400">Statistička rolling evaluacija (500–750D) u toku...</p>
             </div>
           )}
 
-          {!forecastEngine && !loading && (
+          {!forecastEngine && !loading && !deepLoading && !refreshing && (
             <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] text-xs text-slate-400">
               Statistički forecast podaci trenutno nisu učitani. Kliknite „Osveži podatke“ da izračunate projekciju.
             </div>
@@ -2814,7 +2949,21 @@ export function DetailsView({
           )}
 
           {forecastEngine &&
-            (forecastEngine.status === 'FULL' || forecastEngine.status === 'EXPERIMENTAL') && (
+            (forecastEngine.status === 'FULL' || forecastEngine.status === 'EXPERIMENTAL') && (() => {
+              const allRangeValues = forecastEngine.horizons.flatMap((h) => [
+                h.interval_low,
+                h.interval_high,
+                h.expected_price,
+              ]);
+              if (currentPrice > 0) allRangeValues.push(currentPrice);
+              const rawMin = Math.min(...allRangeValues);
+              const rawMax = Math.max(...allRangeValues);
+              const rangeSpan = Math.max(rawMax - rawMin, Math.abs(rawMax) * 0.01, 1e-6);
+              const toBarX = (val: number) =>
+                4 + Math.max(0, Math.min(1, (val - rawMin) / rangeSpan)) * 92;
+              const spotX = currentPrice > 0 ? toBarX(currentPrice) : null;
+
+              return (
               <>
                 <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2870,6 +3019,29 @@ export function DetailsView({
                     </div>
                   )}
 
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                    <span>Zajednička skala P10–P90 kroz sva 3 horizonta (radi poređenja širine rizika)</span>
+                    <div className="flex items-center gap-3">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="inline-flex items-center gap-0.5">
+                          <span className="inline-block w-1.5 h-1.5 rounded-full bg-green-400" />
+                          <span className="inline-block w-1.5 h-1.5 rounded-full bg-red-400" />
+                        </span>
+                        Centralna
+                      </span>
+                      {spotX !== null && (
+                        <span className="inline-flex items-center gap-1">
+                          <span className="inline-block w-0.5 h-2.5 bg-slate-300" />
+                          Trenutna cena
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1">
+                        <span className="inline-block w-3 h-1.5 rounded-sm bg-blue-400/50 border border-blue-400/70" />
+                        80% opseg
+                      </span>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                     {forecastEngine.horizons.map((h) => {
                       const up = h.expected_change_pct >= 0;
@@ -2898,6 +3070,16 @@ export function DetailsView({
                           : h.empirical_coverage_pct !== null
                             ? Number((h.empirical_coverage_pct - 80).toFixed(1))
                             : null;
+                      const barStart = toBarX(h.interval_low);
+                      const barEnd = toBarX(h.interval_high);
+                      const barWidth = Math.max(barEnd - barStart, 1.2);
+                      const expX = toBarX(h.expected_price);
+                      const showStaticDelta =
+                        forecastEngine.interval_model === 'ADAPTIVE_EWMA_CONFORMAL' &&
+                        typeof h.interval_score === 'number' &&
+                        typeof h.static_interval_score === 'number';
+                      const staticDeltaBetter =
+                        showStaticDelta && (h.interval_score as number) <= (h.static_interval_score as number);
 
                       return (
                         <div
@@ -2933,7 +3115,7 @@ export function DetailsView({
                             </div>
                           </div>
 
-                          <div className="p-2 rounded-lg bg-[#131720] border border-white/[0.06] space-y-1">
+                          <div className="p-2 rounded-lg bg-[#131720] border border-white/[0.06] space-y-1.5">
                             <div className="flex items-center justify-between text-[11px] text-slate-400">
                               <span>80% opseg (P10–P90)</span>
                               {typeof h.interval_width_pct === 'number' && (
@@ -2945,6 +3127,50 @@ export function DetailsView({
                             <div className="text-xs font-mono font-semibold text-blue-300 tabular-nums">
                               {fmtPrice(h.interval_low)} – {fmtPrice(h.interval_high)}
                             </div>
+                            <svg
+                              viewBox="0 0 100 12"
+                              className="w-full h-3 overflow-visible"
+                              aria-label={`P10–P90 raspon ${fmtPrice(h.interval_low)} do ${fmtPrice(h.interval_high)}`}
+                            >
+                              <line
+                                x1={4}
+                                y1={6}
+                                x2={96}
+                                y2={6}
+                                stroke="rgba(255,255,255,0.12)"
+                                strokeWidth={2}
+                                strokeLinecap="round"
+                              />
+                              <rect
+                                x={barStart}
+                                y={3.5}
+                                width={barWidth}
+                                height={5}
+                                rx={2.5}
+                                fill="rgba(96,165,250,0.35)"
+                                stroke="rgba(96,165,250,0.8)"
+                                strokeWidth={0.7}
+                              />
+                              {spotX !== null && (
+                                <line
+                                  x1={spotX}
+                                  y1={1.5}
+                                  x2={spotX}
+                                  y2={10.5}
+                                  stroke="rgba(226,232,240,0.85)"
+                                  strokeWidth={1.1}
+                                  strokeLinecap="round"
+                                />
+                              )}
+                              <circle
+                                cx={expX}
+                                cy={6}
+                                r={2.2}
+                                fill={up ? '#4ade80' : '#f87171'}
+                                stroke="#0d1016"
+                                strokeWidth={0.7}
+                              />
+                            </svg>
                             <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 tabular-nums">
                               <span>
                                 {h.interval_pct_low >= 0 ? '+' : ''}
@@ -2952,19 +3178,21 @@ export function DetailsView({
                                 {h.interval_pct_high.toFixed(1)}%
                               </span>
                               {typeof h.ewma_horizon_vol_pct === 'number' && (
-                                <span>σ_h {h.ewma_horizon_vol_pct.toFixed(1)}%</span>
+                                <span title="EWMA volatilnost skalirana na trajanje ovog horizonta">
+                                  σ_h {h.ewma_horizon_vol_pct.toFixed(1)}%
+                                </span>
                               )}
                             </div>
                           </div>
 
                           <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/[0.06] text-[11px] tabular-nums">
-                            <div>
+                            <div title={`Prosečna istorijska greška centralnog modela isključivo na horizontu od ${h.horizon_days} ${h.calendar_unit}`}>
                               <div className="text-slate-500">Istorijska greška</div>
                               <div className="text-slate-200 font-mono">
                                 {h.historical_mape_pct}% ({fmtPrice(h.historical_mae)})
                               </div>
                             </div>
-                            <div>
+                            <div title="Koliko često je stvarna cena završila unutar P10–P90 opsega (nominalno 80%; u zagradi odstupanje u procentnim poenima)">
                               <div className="text-slate-500">80% pokrivenost</div>
                               <div className="text-slate-200 font-mono">
                                 {h.empirical_coverage_pct !== null
@@ -2978,13 +3206,25 @@ export function DetailsView({
                                 )}
                               </div>
                             </div>
-                            <div>
-                              <div className="text-slate-500">Winkler Score</div>
-                              <div className="text-slate-200 font-mono">
-                                {typeof h.interval_score === 'number' ? h.interval_score.toFixed(2) : 'N/A'}
+                            <div title="Winkler Interval Score u procentnim poenima (niže = bolje). Kažnjava i preširoke opsege i promašaje van P10–P90.">
+                              <div className="text-slate-500">Winkler (niže=bolje)</div>
+                              <div className="text-slate-200 font-mono flex flex-wrap items-baseline gap-x-1">
+                                <span>
+                                  {typeof h.interval_score === 'number' ? h.interval_score.toFixed(2) : 'N/A'}
+                                </span>
+                                {showStaticDelta && (
+                                  <span
+                                    className={`text-[10px] ${
+                                      staticDeltaBetter ? 'text-green-400/90' : 'text-amber-300/90'
+                                    }`}
+                                    title="Poređenje sa statičkim Conformal baseline modelom (niži rezultat je bolji)"
+                                  >
+                                    (baza {(h.static_interval_score as number).toFixed(2)})
+                                  </span>
+                                )}
                               </div>
                             </div>
-                            <div>
+                            <div title="Stroži test na nezavisnim, nepreklapajućim prozorima bez autokorelacije uzoraka">
                               <div className="text-slate-500">Nepreklapajuće</div>
                               <div className="text-slate-200 font-mono">
                                 {typeof h.non_overlapping_coverage_pct === 'number'
@@ -2998,13 +3238,22 @@ export function DetailsView({
                     })}
                   </div>
 
-                  <p className="text-[11px] text-slate-400 leading-relaxed">{forecastEngine.note}</p>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {forecastEngine.status === 'FULL'
+                      ? `Puna out-of-sample evaluacija na ${forecastEngine.observations_count} opažanja (${forecastEngine.calendar_label}) uz h-dnevni embargo${typeof forecastEngine.ewma_lambda === 'number' ? ` i EWMA λ=${forecastEngine.ewma_lambda}` : ''}.`
+                      : `Eksperimentalni režim na ${forecastEngine.observations_count} opažanja (preporučeno ${forecastEngine.min_recommended_observations}–750) uz h-dnevni embargo${typeof forecastEngine.ewma_lambda === 'number' ? ` i EWMA λ=${forecastEngine.ewma_lambda}` : ''}.`}
+                  </p>
                 </div>
 
                 {(forecastEngine.model_scores.length > 0 || (forecastEngine.interval_scores?.length ?? 0) > 0) && (
                   <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
-                    <div className="text-xs font-semibold text-white">
-                      Model Validation (Out-of-Sample Rolling Evaluacija · h-dnevni embargo)
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-semibold text-white">
+                        Model Validation (Out-of-Sample Rolling Evaluacija · h-dnevni embargo)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Prosečne metrike preko sva 3 horizonta (3D, 7D, 14D). Za rezultate po pojedinačnom horizontu pogledaj kartice iznad.
+                      </div>
                     </div>
 
                     {forecastEngine.model_scores.length > 0 && (
@@ -3100,7 +3349,8 @@ export function DetailsView({
                   </div>
                 )}
               </>
-            )}
+              );
+            })()}
         </div>
       )}
 

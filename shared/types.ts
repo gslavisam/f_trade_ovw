@@ -210,10 +210,23 @@ export interface SecQuarterMetrics {
   free_cash_flow?: number | null;
 }
 
+export interface SecCompanyProfile {
+  sic?: string;
+  sic_description?: string;
+  exchanges?: string[];
+  category?: string;
+  headquarters?: string;
+  fiscal_year_end?: string;
+  website?: string;
+  investor_website?: string;
+  former_name?: string;
+}
+
 export interface SecEdgarFundamentals {
   ticker: string;
   cik: string;
   entity_name: string;
+  company_profile?: SecCompanyProfile | null;
   fiscal_period_end?: string;
   latest_form?: string;
   valuation_basis?: 'TTM' | 'ANNUAL_FILING';

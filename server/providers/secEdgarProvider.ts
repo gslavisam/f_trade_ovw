@@ -1,6 +1,7 @@
 import { marketCache } from '../cacheManager.ts';
 import {
   formatCompactUsd,
+  type SecCompanyProfile,
   type SecEdgarFundamentals,
   type SecFilingItem,
   type SecQuarterMetrics,
@@ -42,8 +43,26 @@ interface SecCompanyFacts {
   };
 }
 
+interface SecAddress {
+  city?: string;
+  stateOrCountry?: string;
+  stateOrCountryDescription?: string;
+}
+
 interface SecSubmissions {
   name?: string;
+  sic?: string;
+  sicDescription?: string;
+  category?: string;
+  exchanges?: string[];
+  website?: string;
+  investorWebsite?: string;
+  fiscalYearEnd?: string;
+  addresses?: {
+    business?: SecAddress;
+    mailing?: SecAddress;
+  };
+  formerNames?: Array<{ name?: string; from?: string; to?: string }>;
   filings?: {
     recent?: {
       accessionNumber?: string[];
@@ -52,6 +71,90 @@ interface SecSubmissions {
       primaryDocument?: string[];
       primaryDocDescription?: string[];
     };
+  };
+}
+
+function sanitizeHttpUrl(raw?: string): string | undefined {
+  const s = String(raw || '').trim();
+  if (!s) return undefined;
+  const candidate = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return undefined;
+    if (!u.hostname || !u.hostname.includes('.')) return undefined;
+    return u.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+const FY_MONTHS_SR: Record<string, string> = {
+  '01': 'jan',
+  '02': 'feb',
+  '03': 'mar',
+  '04': 'apr',
+  '05': 'maj',
+  '06': 'jun',
+  '07': 'jul',
+  '08': 'avg',
+  '09': 'sep',
+  '10': 'okt',
+  '11': 'nov',
+  '12': 'dec',
+};
+
+function formatFiscalYearEnd(raw?: string): string | undefined {
+  const s = String(raw || '').trim();
+  if (!/^\d{4}$/.test(s)) return undefined;
+  const mm = s.slice(0, 2);
+  const dd = Number.parseInt(s.slice(2, 4), 10);
+  const mLabel = FY_MONTHS_SR[mm];
+  if (!mLabel || !Number.isFinite(dd) || dd < 1 || dd > 31) return undefined;
+  return `${dd}. ${mLabel}`;
+}
+
+export function buildCompanyProfileFromSubmissions(subs?: SecSubmissions | null): SecCompanyProfile | null {
+  if (!subs) return null;
+  const sic = String(subs.sic || '').trim() || undefined;
+  const sicDesc = String(subs.sicDescription || '').trim() || undefined;
+  const category = String(subs.category || '').trim() || undefined;
+  const exchanges = Array.isArray(subs.exchanges)
+    ? Array.from(new Set(subs.exchanges.map((e) => String(e || '').trim()).filter(Boolean)))
+    : [];
+  const addr = subs.addresses?.business || subs.addresses?.mailing;
+  const city = String(addr?.city || '').trim();
+  const region = String(addr?.stateOrCountryDescription || addr?.stateOrCountry || '').trim();
+  const headquarters = [city, region].filter(Boolean).join(', ') || undefined;
+  const fiscalYearEnd = formatFiscalYearEnd(subs.fiscalYearEnd);
+  const website = sanitizeHttpUrl(subs.website);
+  const investorWebsite = sanitizeHttpUrl(subs.investorWebsite);
+  const formerName = Array.isArray(subs.formerNames) && subs.formerNames[0]?.name
+    ? String(subs.formerNames[0].name).trim() || undefined
+    : undefined;
+
+  if (
+    !sic &&
+    !sicDesc &&
+    exchanges.length === 0 &&
+    !category &&
+    !headquarters &&
+    !fiscalYearEnd &&
+    !website &&
+    !investorWebsite
+  ) {
+    return null;
+  }
+
+  return {
+    sic,
+    sic_description: sicDesc,
+    exchanges: exchanges.length > 0 ? exchanges : undefined,
+    category,
+    headquarters,
+    fiscal_year_end: fiscalYearEnd,
+    website,
+    investor_website: investorWebsite && investorWebsite !== website ? investorWebsite : undefined,
+    former_name: formerName,
   };
 }
 
@@ -291,7 +394,7 @@ export const SecEdgarProvider = {
       return null;
     }
 
-    const cacheKey = `sec_fund_v1_${cleanTicker}`;
+    const cacheKey = `sec_fund_v2_${cleanTicker}`;
     const cached = force ? null : marketCache.get<SecEdgarFundamentals>(cacheKey);
     if (cached) {
       return SecEdgarProvider._enrichWithPrice(cached, currentPrice);
@@ -551,10 +654,13 @@ export const SecEdgarProvider = {
       };
     }
 
+    const companyProfile = buildCompanyProfileFromSubmissions(subs);
+
     const base: SecEdgarFundamentals = {
       ticker: cleanTicker,
       cik: mapped.cik,
       entity_name: facts?.entityName || subs?.name || mapped.title,
+      company_profile: companyProfile,
       fiscal_period_end: revAnnual?.end || cash?.end,
       latest_form: revAnnual?.form || recentFilings[0]?.form,
       valuation_basis: valuationBasis,

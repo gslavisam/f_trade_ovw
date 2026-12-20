@@ -1,6 +1,6 @@
 # Market Pulse AI
 
-Multi-asset kvantitativna i AI analitička platforma za **kripto, akcije/ETF-ove, indekse i robe/fjučerse** sa determinističkim swing setup engine-om (`Quant Engine v2.1`), statističkim **Forecast Engine-om v2** (`3D / 7D / 14D` sa EWMA volatilnošću i Adaptive Conformal kalibracijom), pravilima po klasama imovine (stablecoin, RWA, ETF profil, indeks proxy, fjučers ugovori), **Market Intelligence** vodičem (5 analitičkih pitanja, konflikti signala i 3 uslovna scenarija), integracijom **SEC EDGAR** i **TradingView** konsenzusa, praćenjem swing pozicija (**Swing Tracker**), arhivom izveštaja (`Self-Check 5/5`), ugrađenim **Vodičem za korišćenje** i **PWA** podrškom.
+Multi-asset kvantitativna i AI analitička platforma za **kripto, akcije/ETF-ove, indekse i robe/fjučerse** sa determinističkim swing setup engine-om (`Quant Engine v2.1`), statističkim **Forecast Engine-om v2** (`3D / 7D / 14D` sa EWMA volatilnošću i Adaptive Conformal kalibracijom), pravilima po klasama imovine (stablecoin, RWA, ETF profil, indeks proxy, fjučers ugovori), **Market Intelligence** vodičem (5 analitičkih pitanja, konflikti signala i 3 uslovna scenarija), integracijom **SEC EDGAR** i **TradingView** konsenzusa, praćenjem swing pozicija (**Swing Tracker**), arhivom izveštaja (`Self-Check 5/5`), ugrađenim **Vodičem za korišćenje** (uključujući tab **Dokumentacija** sa pregledom i preuzimanjem ovih `.md` fajlova) i **PWA** podrškom.
 
 ## Brzi start (lokalno)
 

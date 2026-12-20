@@ -48,7 +48,7 @@ Vraća korisnički dodate instrumente (opciono filtrirane po `asset_type`).
 Dodaje prilagođeni instrument u `watchlist_instruments` tabelu (`asset_id`, `asset_name`, `ticker`, `asset_type`, `icon`).
 
 ### `POST /api/watchlist/sync`
-Sinhronizuje listu instrumenata iz klijentskog `localStorage` kada server radi u ephemeralnom serverless režimu (`!storage.persistent`).
+Atomski sinhronizuje listu instrumenata iz klijentskog `localStorage` kada server radi u ephemeralnom serverless režimu (`!storage.persistent`): poziva `WatchlistService.replaceItems(...)` (zamenjuje celu listu uključujući brisanja i praznu listu `[]`, uz promenu `watchlistRevision` samo ako se skup zaista promenio). Vraća zaglavlje `X-Storage-Persistent: true|false`.
 
 ### `DELETE /api/watchlist?asset_id=AMD&asset_type=stock`
 Uklanja instrument sa korisničke liste praćenja (parametre prima kroz query string ili request body).
@@ -173,13 +173,13 @@ Kontekstualni AI kopilot za panel **Istražite** (automatski obogaćen telemetri
 ## 4. Swing Tracker (`forecast_snapshots` u SQLite)
 
 ### `GET /api/tracker`
-Vraća listu sirovih sačuvanih snapshot-a iz SQLite baze.
+Vraća listu sirovih sačuvanih snapshot-a iz SQLite baze uz zaglavlje `X-Storage-Persistent: true|false`.
 
 ### `POST /api/tracker/sync`
-Vraća i po potrebi obnavlja snapshot-e iz klijentskog `localStorage` kada backend nije perzistentan.
+Kada backend nije perzistentan (`!storage.persistent`), atomski zamenjuje snapshot-e tačnom listom iz klijentskog `localStorage` (`ForecastTrackerService.replaceSnapshots`, uključujući brisanja i praznu listu `[]`) kako druga serverless instanca ne bi vratila stare stavke. Vraća zaglavlje `X-Storage-Persistent: true|false`.
 
 ### `GET /api/tracker/live` i `POST /api/tracker/live`
-Paralelno dohvata žive cene za sve praćene pozicije, računa `% P&L`, usmereni prinos, status (`TARGET_HIT`, `STOP_HIT`, `ON_TRACK`, `OFF_TRACK`), zbirni `win_rate_pct`, `avg_return_pct` i `storage` info. `POST` varijanta podržava opciono obnavljanje snapshot-a iz tela zahteva i `force: true` za zaobilaženje 60s keša žive cene.
+Paralelno dohvata žive cene za sve praćene pozicije, računa `% P&L`, usmereni prinos, status (`TARGET_HIT`, `STOP_HIT`, `ON_TRACK`, `OFF_TRACK`), zbirni `win_rate_pct`, `avg_return_pct` i `storage` info. `POST` varijanta na ne-perzistentnom skladištu atomski zamenjuje snapshot-e prosleđenim nizom (`snapshots`), postavlja `X-Storage-Persistent: true|false` i podržava `force: true` za zaobilaženje 60s keša žive cene.
 
 ### `POST /api/tracker`
 Dodaje novu swing poziciju u SQLite bazu (odbija duplikate za isti `asset_id` sa statusom `400`).

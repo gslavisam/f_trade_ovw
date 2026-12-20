@@ -214,6 +214,7 @@ interface IndicatorGuideSectionProps {
   context: GuideLiveContext;
   onSelectIndicator: (id: IndicatorGuideId) => void;
   onAskExplore: (prompt: string) => void;
+  expandSignal?: number;
 }
 
 type GuideTab = 'five_questions' | 'scenarios' | 'handbook';
@@ -222,9 +223,17 @@ export function IndicatorGuideSection({
   context,
   onSelectIndicator,
   onAskExplore,
+  expandSignal = 0,
 }: IndicatorGuideSectionProps) {
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<GuideTab>('five_questions');
+
+  useEffect(() => {
+    if (expandSignal > 0) {
+      setExpanded(true);
+      setActiveTab('five_questions');
+    }
+  }, [expandSignal]);
 
   const synthesis = useMemo(() => buildMarketIntelligenceSynthesis(context), [context]);
 
@@ -277,7 +286,7 @@ export function IndicatorGuideSection({
 
       {!expanded && (
         <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>Klikni bilo koju karticu iznad za Nivo 2 detalje (formulu i pragove)</span>
+          <span>Klikni bilo koju karticu ispod za Nivo 2 detalje (formulu i pragove)</span>
           <span aria-hidden="true">·</span>
           <button
             type="button"

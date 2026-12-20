@@ -49,6 +49,7 @@ export type {
   RelativeStrengthInfo,
   RiskBreakdownInfo,
   RssHeadlineItem,
+  SecCompanyProfile,
   SecEdgarFundamentals,
   SecFilingItem,
   SecQuarterMetrics,

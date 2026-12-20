@@ -33,7 +33,10 @@ import {
   PolymarketProvider,
   shouldEmitEarningsAlert,
 } from '../providers/newsAndSentiment.ts';
-import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
+import {
+  buildCompanyProfileFromSubmissions,
+  SecEdgarProvider,
+} from '../providers/secEdgarProvider.ts';
 import {
   classifyAnalystMark,
   classifyTradingViewScore,
@@ -4172,6 +4175,33 @@ describe('Asset-Class Rules v2.1 (RWA, Screener Cards, Index Proxy, Futures Cont
       ForecastTrackerService.replaceSnapshots(origTracker);
       WatchlistService.replaceItems(origWatchlist);
     }
+  });
+
+  it('extracts compact SEC EDGAR company profile with safe URLs and formatted fiscal year end', () => {
+    const profile = buildCompanyProfileFromSubmissions({
+      sic: '7372',
+      sicDescription: 'Services-Prepackaged Software',
+      category: 'Large accelerated filer',
+      exchanges: ['Nasdaq', 'Nasdaq'],
+      website: 'www.microsoft.com',
+      investorWebsite: 'javascript:alert(1)',
+      fiscalYearEnd: '0630',
+      addresses: {
+        business: { city: 'Redmond', stateOrCountry: 'WA' },
+      },
+      formerNames: [{ name: 'MICROSOFT CORP OLD' }],
+    });
+    assert.ok(profile);
+    assert.equal(profile.sic, '7372');
+    assert.equal(profile.sic_description, 'Services-Prepackaged Software');
+    assert.deepEqual(profile.exchanges, ['Nasdaq']);
+    assert.equal(profile.headquarters, 'Redmond, WA');
+    assert.equal(profile.fiscal_year_end, '30. jun');
+    assert.equal(profile.website, 'https://www.microsoft.com/');
+    assert.equal(profile.investor_website, undefined);
+    assert.equal(profile.former_name, 'MICROSOFT CORP OLD');
+
+    assert.equal(buildCompanyProfileFromSubmissions({}), null);
   });
 });
 
