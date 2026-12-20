@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Database,
@@ -40,13 +40,36 @@ function fmtPrice(v: number): string {
   })}`;
 }
 
+function computeTrackerSummary(items: LiveTrackedItem[]): TrackerLiveResponse['summary'] {
+  const total = items.length;
+  const onTrackCount = items.filter(
+    (i) => i.status === 'TARGET_HIT' || i.status === 'ON_TRACK'
+  ).length;
+  const targetHits = items.filter((i) => i.status === 'TARGET_HIT').length;
+  const winRatePct = total > 0 ? Math.round((onTrackCount / total) * 100) : 0;
+  const avgReturnPct =
+    total > 0
+      ? Number((items.reduce((s, i) => s + (i.directed_return_pct || 0), 0) / total).toFixed(2))
+      : 0;
+  return {
+    total,
+    on_track_count: onTrackCount,
+    target_hits: targetHits,
+    win_rate_pct: winRatePct,
+    avg_return_pct: avgReturnPct,
+  };
+}
+
 export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: TrackerTabProps) {
   const [data, setData] = useState<TrackerLiveResponse | null>(null);
   const [histories, setHistories] = useState<Record<number, PricePoint[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   async function loadTracker(force = false) {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -56,16 +79,35 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ snapshots: localSnapshots, force }),
       });
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok) {
         setError('Greška pri učitavanju praćenih pozicija.');
         return;
       }
       const payload = (await res.json()) as TrackerLiveResponse;
-      setData(payload);
-      saveLocalTrackedList(payload.items || []);
+      if (seq !== loadSeqRef.current) return;
+
+      const isPersistent = payload.storage?.persistent !== false;
+      let nextItems = payload.items || [];
+      if (!isPersistent) {
+        // On ephemeral serverless storage (e.g. Vercel), localStorage is the source of truth:
+        // never resurrect items that were deleted locally while this request was in flight.
+        const currentLocalKeys = new Set(
+          getLocalTracked().map((s) => s.asset_id.toLowerCase())
+        );
+        nextItems = nextItems.filter((it) => currentLocalKeys.has(it.asset_id.toLowerCase()));
+      } else {
+        saveLocalTrackedList(nextItems);
+      }
+
+      setData({
+        ...payload,
+        items: nextItems,
+        summary: computeTrackerSummary(nextItems),
+      });
 
       const histEntries = await Promise.all(
-        (payload.items || []).map(async (it) => {
+        nextItems.map(async (it) => {
           try {
             const hr = await fetch(
               `/api/asset/${encodeURIComponent(it.asset_id)}/history?days=7&asset_type=${encodeURIComponent(
@@ -82,11 +124,15 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
           return [it.id, [] as PricePoint[]] as const;
         })
       );
+      if (seq !== loadSeqRef.current) return;
       setHistories(Object.fromEntries(histEntries));
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Dogodila se greška');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
@@ -95,7 +141,35 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
   }, []);
 
   async function handleDelete(id: number, assetId: string) {
+    const itemKey = `${id}::${assetId.toLowerCase()}`;
+    setDeletingKey(itemKey);
+    // Invalidate any in-flight live fetch so stale data cannot bounce back
+    loadSeqRef.current += 1;
+    setLoading(false);
+
+    const prevData = data;
+    const prevLocal = getLocalTracked();
     removeLocalTracked(id, assetId);
+
+    setData((curr) => {
+      if (!curr) return curr;
+      const filtered = curr.items.filter(
+        (it) => it.id !== id && it.asset_id.toLowerCase() !== assetId.toLowerCase()
+      );
+      return {
+        ...curr,
+        items: filtered,
+        summary: computeTrackerSummary(filtered),
+      };
+    });
+    setHistories((curr) => {
+      if (!(id in curr)) return curr;
+      const next = { ...curr };
+      delete next[id];
+      return next;
+    });
+    onTrackedChange();
+
     try {
       const res = await fetch(
         `/api/tracker/${id}?asset_id=${encodeURIComponent(assetId)}`,
@@ -103,11 +177,29 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
       );
       if (res.ok || res.status === 404) {
         onShowToast('Pozicija uklonjena iz Trackera.');
+        // Ensure persistent servers stay in sync if another tab changed something
+        if (prevData?.storage?.persistent === true) {
+          void loadTracker();
+        }
+      } else if (prevData?.storage?.persistent === true) {
+        saveLocalTrackedList(prevLocal);
+        setData(prevData);
         onTrackedChange();
-        await loadTracker();
+        onShowToast('Greška pri brisanju pozicije.', true);
+      } else {
+        onShowToast('Pozicija uklonjena iz Trackera.');
       }
     } catch {
-      onShowToast('Greška pri brisanju.', true);
+      if (prevData?.storage?.persistent === true) {
+        saveLocalTrackedList(prevLocal);
+        setData(prevData);
+        onTrackedChange();
+        onShowToast('Greška pri brisanju.', true);
+      } else {
+        onShowToast('Pozicija uklonjena iz Trackera.');
+      }
+    } finally {
+      setDeletingKey((curr) => (curr === itemKey ? null : curr));
     }
   }
 
@@ -274,9 +366,10 @@ export function TrackerTab({ onShowToast, onSelectAsset, onTrackedChange }: Trac
                 </button>
                 <button
                   type="button"
+                  disabled={deletingKey === `${item.id}::${item.asset_id.toLowerCase()}`}
                   onClick={() => void handleDelete(item.id, item.asset_id)}
                   title="Ukloni iz Trackera"
-                  className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-white/[0.05] transition-colors shrink-0"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-white/[0.05] disabled:opacity-40 transition-colors shrink-0"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>

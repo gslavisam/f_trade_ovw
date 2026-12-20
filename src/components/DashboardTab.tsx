@@ -146,7 +146,12 @@ export function DashboardTab({
     const localSet = new Set(getLocalTracked().map((t) => t.asset_id.toLowerCase()));
     setTrackedIds(localSet);
     fetch('/api/tracker')
-      .then((r) => (r.ok ? r.json() : []))
+      .then(async (r) => {
+        if (!r.ok) return null;
+        const isPersistent = r.headers.get('X-Storage-Persistent') === 'true';
+        if (!isPersistent) return null;
+        return r.json();
+      })
       .then((rows) => {
         if (cancelled || !Array.isArray(rows)) return;
         const merged = new Set(localSet);
@@ -221,13 +226,11 @@ export function DashboardTab({
       setError(null);
       try {
         const localWatch = getLocalWatchlist();
-        if (localWatch.length > 0) {
-          await fetch('/api/watchlist/sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ items: localWatch }),
-          }).catch(() => null);
-        }
+        await fetch('/api/watchlist/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: localWatch }),
+        }).catch(() => null);
         if (selectedAssetType !== 'crypto') {
           setCryptoGlobal(null);
         }

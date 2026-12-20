@@ -70,7 +70,13 @@ import {
   normalizeAssetType,
   parsePositiveId,
 } from '../middleware.ts';
-import { DailyHistoryService, ScreenerSnapshotService, type PriceHistoryPoint } from '../store.ts';
+import {
+  DailyHistoryService,
+  ForecastTrackerService,
+  ScreenerSnapshotService,
+  WatchlistService,
+  type PriceHistoryPoint,
+} from '../store.ts';
 import {
   buildExternalResearchLinks,
   buildTradingViewUrl,
@@ -4085,6 +4091,87 @@ describe('Asset-Class Rules v2.1 (RWA, Screener Cards, Index Proxy, Futures Cont
     assert.match(report, /Obveznički ETF \(Long Duration Treasury\)/);
     assert.match(report, /duration/i);
     assert.match(report, /\*\*Self-Check:\*\* PASS \(5\/5\)/);
+  });
+
+  it('replaces tracker snapshots and watchlist items atomically so deletions are not resurrected during ephemeral sync', () => {
+    const origTracker = ForecastTrackerService.getTrackedAssets();
+    const origWatchlist = WatchlistService.getAll();
+    try {
+      const initial = ForecastTrackerService.replaceSnapshots([
+        {
+          id: 101,
+          asset_id: 'bitcoin',
+          asset_name: 'Bitcoin',
+          ticker: 'BTC',
+          asset_type: 'crypto',
+          current_price: 90000,
+          expected_price_7d: 94000,
+          bull_case: 98000,
+          bear_case: 86000,
+          stop_loss: 86000,
+          target_price: 94000,
+          risk_reward: 1.0,
+          stance: 'LONG',
+          model_confidence: 65,
+        },
+        {
+          id: 102,
+          asset_id: 'MSFT',
+          asset_name: 'Microsoft',
+          ticker: 'MSFT',
+          asset_type: 'stock',
+          current_price: 420,
+          expected_price_7d: 440,
+          bull_case: 455,
+          bear_case: 405,
+          stop_loss: 405,
+          target_price: 440,
+          risk_reward: 1.33,
+          stance: 'LONG',
+          model_confidence: 70,
+        },
+      ]);
+      assert.equal(initial.length, 2);
+
+      // Simulate deleting BTC on client and syncing [MSFT] to another warm serverless container
+      const afterDeleteOne = ForecastTrackerService.replaceSnapshots([
+        initial.find((r) => r.asset_id === 'MSFT')!,
+        // Duplicate asset_id should be deduplicated
+        { ...initial.find((r) => r.asset_id === 'MSFT')!, id: 999 },
+      ]);
+      assert.equal(afterDeleteOne.length, 1);
+      assert.equal(afterDeleteOne[0].asset_id, 'MSFT');
+
+      // Simulate deleting last item -> empty array must clear stale rows
+      const afterClear = ForecastTrackerService.replaceSnapshots([]);
+      assert.equal(afterClear.length, 0);
+      assert.equal(ForecastTrackerService.getTrackedAssets().length, 0);
+
+      // Watchlist replaceItems must also remove deleted entries and preserve revision when unchanged
+      const wl1 = WatchlistService.replaceItems([
+        { asset_id: 'NVDA', asset_name: 'NVIDIA', ticker: 'NVDA', asset_type: 'stock' },
+        { asset_id: 'AAPL', asset_name: 'Apple', ticker: 'AAPL', asset_type: 'stock' },
+      ]);
+      assert.equal(wl1.length, 2);
+      const revBeforeNoop = WatchlistService.getRevision();
+      WatchlistService.replaceItems([
+        { asset_id: 'AAPL', asset_name: 'Apple', ticker: 'AAPL', asset_type: 'stock' },
+        { asset_id: 'NVDA', asset_name: 'NVIDIA', ticker: 'NVDA', asset_type: 'stock' },
+      ]);
+      assert.equal(WatchlistService.getRevision(), revBeforeNoop);
+
+      const wlAfterDelete = WatchlistService.replaceItems([
+        { asset_id: 'NVDA', asset_name: 'NVIDIA', ticker: 'NVDA', asset_type: 'stock' },
+      ]);
+      assert.equal(wlAfterDelete.length, 1);
+      assert.equal(wlAfterDelete[0].asset_id, 'NVDA');
+      assert.ok(WatchlistService.getRevision() > revBeforeNoop);
+
+      assert.equal(WatchlistService.replaceItems([]).length, 0);
+    } finally {
+      ForecastTrackerService.replaceSnapshots(origTracker);
+      WatchlistService.replaceItems(origWatchlist);
+    }
   });
 });
 

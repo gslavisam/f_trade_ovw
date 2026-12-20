@@ -284,8 +284,9 @@ apiRouter.post('/watchlist', (req, res) => {
 
 apiRouter.post('/watchlist/sync', (req, res) => {
   const storage = getStorageInfo();
+  res.setHeader('X-Storage-Persistent', storage.persistent ? 'true' : 'false');
   if (!storage.persistent && Array.isArray(req.body?.items)) {
-    WatchlistService.restoreItems(req.body.items);
+    return res.json(WatchlistService.replaceItems(req.body.items));
   }
   return res.json(WatchlistService.getAll());
 });
@@ -575,13 +576,16 @@ async function buildTrackerLiveResponse(snapshots: TrackedSnapshot[], forceRefre
 }
 
 apiRouter.get('/tracker', (_req, res) => {
+  const storage = getStorageInfo();
+  res.setHeader('X-Storage-Persistent', storage.persistent ? 'true' : 'false');
   res.json(ForecastTrackerService.getTrackedAssets());
 });
 
 apiRouter.post('/tracker/sync', (req, res) => {
   const storage = getStorageInfo();
+  res.setHeader('X-Storage-Persistent', storage.persistent ? 'true' : 'false');
   if (!storage.persistent && Array.isArray(req.body?.snapshots)) {
-    ForecastTrackerService.restoreSnapshots(req.body.snapshots);
+    return res.json(ForecastTrackerService.replaceSnapshots(req.body.snapshots));
   }
   return res.json(ForecastTrackerService.getTrackedAssets());
 });
@@ -598,10 +602,11 @@ apiRouter.get('/tracker/live', async (_req, res) => {
 apiRouter.post('/tracker/live', async (req, res) => {
   try {
     const storage = getStorageInfo();
-    if (!storage.persistent && Array.isArray(req.body?.snapshots)) {
-      ForecastTrackerService.restoreSnapshots(req.body.snapshots);
-    }
-    const snapshots = ForecastTrackerService.getTrackedAssets();
+    res.setHeader('X-Storage-Persistent', storage.persistent ? 'true' : 'false');
+    const snapshots =
+      !storage.persistent && Array.isArray(req.body?.snapshots)
+        ? ForecastTrackerService.replaceSnapshots(req.body.snapshots)
+        : ForecastTrackerService.getTrackedAssets();
     return res.json(await buildTrackerLiveResponse(snapshots, Boolean(req.body?.force)));
   } catch (err) {
     return res.status(500).json({ detail: err instanceof Error ? err.message : 'Greška u Trackeru' });

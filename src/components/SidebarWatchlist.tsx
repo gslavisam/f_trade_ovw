@@ -40,34 +40,46 @@ export function SidebarWatchlist({
   const [loadingQuick, setLoadingQuick] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     const localSnapshots = getLocalTracked();
+    setTracked(localSnapshots);
     fetch('/api/tracker/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ snapshots: localSnapshots }),
     })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((data) => {
-        if (Array.isArray(data)) {
-          setTracked(data);
-          saveLocalTrackedList(data as TrackedSnapshot[]);
+      .then(async (r) => {
+        if (!r.ok) return null;
+        const isPersistent = r.headers.get('X-Storage-Persistent') !== 'false';
+        const data = await r.json();
+        return { isPersistent, data };
+      })
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.data)) return;
+        const rows = res.data as TrackedSnapshot[];
+        if (res.isPersistent) {
+          setTracked(rows);
+          saveLocalTrackedList(rows);
+        } else {
+          const currentLocal = getLocalTracked();
+          setTracked(currentLocal);
         }
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [trackerRefreshKey]);
 
   useEffect(() => {
     let cancelled = false;
     setLoadingQuick(true);
     const localWatch = getLocalWatchlist();
-    const syncPromise =
-      localWatch.length > 0
-        ? fetch('/api/watchlist/sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ items: localWatch }),
-          }).catch(() => null)
-        : Promise.resolve(null);
+    const syncPromise = fetch('/api/watchlist/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: localWatch }),
+    }).catch(() => null);
 
     syncPromise
       .then(() => fetch(`/api/market/top?limit=8&asset_type=${selectedAssetType}`))

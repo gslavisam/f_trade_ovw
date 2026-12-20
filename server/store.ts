@@ -687,6 +687,100 @@ export const ForecastTrackerService = {
     }
   },
 
+  replaceSnapshots(snapshots: Array<Partial<TrackedSnapshot>>): TrackedSnapshot[] {
+    const seenAssets = new Set<string>();
+    const seenIds = new Set<number>();
+    const clean: TrackedSnapshot[] = [];
+    let fallbackId = 1;
+
+    for (const raw of snapshots) {
+      if (!raw || !raw.asset_id || !raw.ticker) continue;
+      const assetId = String(raw.asset_id).trim();
+      if (!assetId) continue;
+      const assetKey = assetId.toLowerCase();
+      if (seenAssets.has(assetKey)) continue;
+      seenAssets.add(assetKey);
+
+      const rawId = Number(raw.id);
+      let id: number;
+      if (Number.isSafeInteger(rawId) && rawId > 0 && !seenIds.has(rawId)) {
+        id = rawId;
+        if (id >= fallbackId) fallbackId = id + 1;
+      } else {
+        while (seenIds.has(fallbackId)) fallbackId++;
+        id = fallbackId++;
+      }
+      seenIds.add(id);
+
+      const expected7d = Number(raw.expected_price_7d || 0);
+      const bearCase = Number(raw.bear_case || 0);
+      clean.push({
+        id,
+        asset_id: assetId,
+        asset_name: String(raw.asset_name || raw.ticker),
+        ticker: String(raw.ticker),
+        asset_type: String(raw.asset_type || 'crypto'),
+        current_price: Number(raw.current_price || 0),
+        expected_price_7d: expected7d,
+        bull_case: Number(raw.bull_case || 0),
+        bear_case: bearCase,
+        stop_loss: raw.stop_loss !== undefined ? Number(raw.stop_loss) : bearCase,
+        target_price: raw.target_price !== undefined ? Number(raw.target_price) : expected7d,
+        risk_reward: raw.risk_reward !== undefined ? Number(raw.risk_reward) : 0,
+        stance: raw.stance ? String(raw.stance) : 'NEUTRAL',
+        model_confidence: Number(raw.model_confidence || 0),
+        tracked_at: raw.tracked_at ? String(raw.tracked_at) : formatTimestamp(new Date()),
+      });
+    }
+
+    const db = sqliteState.db;
+    if (db) {
+      db.exec('BEGIN');
+      try {
+        db.exec('DELETE FROM forecast_snapshots');
+        const stmt = db.prepare(
+          `INSERT INTO forecast_snapshots (
+            id, asset_id, asset_name, ticker, asset_type,
+            current_price, expected_price_7d, bull_case, bear_case,
+            stop_loss, target_price, risk_reward, stance,
+            model_confidence, tracked_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const s of clean) {
+          stmt.run(
+            s.id,
+            s.asset_id,
+            s.asset_name,
+            s.ticker,
+            s.asset_type,
+            s.current_price,
+            s.expected_price_7d,
+            s.bull_case,
+            s.bear_case,
+            s.stop_loss,
+            s.target_price,
+            s.risk_reward,
+            s.stance,
+            s.model_confidence,
+            s.tracked_at
+          );
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return db
+        .prepare('SELECT * FROM forecast_snapshots ORDER BY id DESC')
+        .all() as unknown as TrackedSnapshot[];
+    }
+
+    memorySnapshots.length = 0;
+    memorySnapshots.push(...clean);
+    nextSnapshotId = fallbackId;
+    return [...memorySnapshots];
+  },
+
   getTrackedAssets(): TrackedSnapshot[] {
     const db = sqliteState.db;
     if (db) {
@@ -1041,6 +1135,86 @@ export const WatchlistService = {
         icon: it.icon || '',
       });
     }
+  },
+
+  replaceItems(
+    items: Array<{
+      asset_id: string;
+      asset_name: string;
+      ticker: string;
+      asset_type: string;
+      icon?: string;
+      added_at?: string;
+    }>
+  ): WatchlistItem[] {
+    const seen = new Set<string>();
+    const clean: Array<{
+      asset_id: string;
+      asset_name: string;
+      ticker: string;
+      asset_type: string;
+      icon: string;
+      added_at: string;
+    }> = [];
+    for (const it of items) {
+      if (!it || !it.asset_id || !it.asset_type) continue;
+      const assetId = String(it.asset_id).trim();
+      const assetType = String(it.asset_type).trim().toLowerCase();
+      if (!assetId || !assetType) continue;
+      const key = `${assetId.toLowerCase()}::${assetType}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push({
+        asset_id: assetId,
+        asset_name: String(it.asset_name || it.ticker || assetId).trim(),
+        ticker: String(it.ticker || assetId).trim().toUpperCase(),
+        asset_type: assetType,
+        icon: String(it.icon || '').trim(),
+        added_at: it.added_at ? String(it.added_at) : formatTimestamp(new Date()),
+      });
+    }
+
+    const current = WatchlistService.getAll();
+    const currentKeys = new Set(
+      current.map((w) => `${w.asset_id.toLowerCase()}::${w.asset_type.toLowerCase()}`)
+    );
+    const changed =
+      currentKeys.size !== seen.size || Array.from(seen).some((k) => !currentKeys.has(k));
+    if (!changed) {
+      return current;
+    }
+
+    const db = sqliteState.db;
+    if (db) {
+      db.exec('BEGIN');
+      try {
+        db.exec('DELETE FROM watchlist_instruments');
+        const stmt = db.prepare(
+          'INSERT INTO watchlist_instruments (asset_id, asset_name, ticker, asset_type, icon, added_at) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        for (const it of clean) {
+          stmt.run(it.asset_id, it.asset_name, it.ticker, it.asset_type, it.icon, it.added_at);
+        }
+        db.exec('COMMIT');
+        watchlistRevision += 1;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return db
+        .prepare('SELECT * FROM watchlist_instruments ORDER BY id DESC')
+        .all() as unknown as WatchlistItem[];
+    }
+
+    memoryWatchlist.length = 0;
+    for (const it of clean) {
+      memoryWatchlist.push({
+        id: nextWatchlistId++,
+        ...it,
+      });
+    }
+    watchlistRevision += 1;
+    return [...memoryWatchlist];
   },
 
   remove(assetId: string, assetType: string): boolean {

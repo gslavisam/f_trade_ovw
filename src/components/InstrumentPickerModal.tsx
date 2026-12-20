@@ -122,19 +122,30 @@ export function InstrumentPickerModal({
   async function refreshCustomWatchlist() {
     try {
       const localWatch = getLocalWatchlist();
-      const res =
-        localWatch.length > 0
-          ? await fetch('/api/watchlist/sync', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ items: localWatch }),
-            })
-          : await fetch('/api/watchlist');
+      const res = await fetch('/api/watchlist/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: localWatch }),
+      });
       if (res.ok) {
+        const isPersistent = res.headers.get('X-Storage-Persistent') !== 'false';
         const list = (await res.json()) as WatchlistEntry[];
         if (Array.isArray(list)) {
-          setCustomWatchlist(list);
-          saveLocalWatchlist(list);
+          if (isPersistent) {
+            setCustomWatchlist(list);
+            saveLocalWatchlist(list);
+          } else {
+            const currentLocalKeys = new Set(
+              getLocalWatchlist().map(
+                (w) => `${w.asset_id.toLowerCase()}::${w.asset_type.toLowerCase()}`
+              )
+            );
+            setCustomWatchlist(
+              list.filter((w) =>
+                currentLocalKeys.has(`${w.asset_id.toLowerCase()}::${w.asset_type.toLowerCase()}`)
+              )
+            );
+          }
         }
       }
     } catch {
