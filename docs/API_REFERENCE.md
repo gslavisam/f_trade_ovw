@@ -66,7 +66,7 @@ Vraća niz OHLCV tačaka (`date`, `ts`, `price`, `open`, `high`, `low`, `volume`
 Lagani deterministički brzi pregled instrumenta (živa cena + sažeti indikatori i vesti) za kontekstualni chat i brza osvežavanja.
 
 ### `GET /api/asset/:assetId/telemetry?asset_type=crypto&name=Solana&ticker=SOL&force=1`
-Centralna telemetrijska ruta za `DetailsView` i `ExplorePanel`. Paralelno prikuplja do 750D istoriju, indikatore (`ADX`, nagibi `SMA-50/200`, intraday RVOL, 25D divergencija), `data_quality`, `market_structure`, `trade_setup` (uključujući `pullback_strategy` / `breakout_strategy` i 25%-capped position sizing), klasifikaciju po klasi imovine (`asset_class_key`, `etf_profile`, `futures_contract`, `is_tokenized_rwa`), `sec_fundamentals` (za akcije: TTM, poslednji kvartal, `one_time_gain_anomaly`, `filing_date_check`), `tradingview_consensus`, **`forecast_engine` v2** (`3D/7D/14D` sa `point_model`, `interval_model`, `ewma_daily_vol_pct`, `interval_scores`, `interval_width_pct`, `interval_score` Winkler, `non_overlapping_coverage_pct`, `interval_quality`), `signal_explanation`, `l2_zones`, `futures`, `relative_strength`, `macro_context` (`VIX`, `DXY` & `US 10Y`), klasifikovane vesti sa `age_label` i `event_type`, `earnings_alert` i Polymarket opklade. Keširano 300s (`force=1` osvežava sve žive izvore).
+Centralna telemetrijska ruta za `DetailsView` i `ExplorePanel`. Paralelno prikuplja do 750D istoriju, indikatore (`ADX`, nagibi `SMA-50/200`, intraday RVOL, 25D divergencija), `data_quality`, `market_structure`, `trade_setup` (uključujući `pullback_strategy` / `breakout_strategy` i 25%-capped position sizing), klasifikaciju po klasi imovine (`asset_class_key`, `etf_profile`, `futures_contract`, `is_tokenized_rwa`), `sec_fundamentals` (za akcije: TTM, poslednji kvartal, `company_profile`, `one_time_gain_anomaly`, `filing_date_check`), `tradingview_consensus`, **`forecast_engine` v2** (`3D/7D/14D` sa `point_model`, `interval_model`, `ewma_daily_vol_pct`, `interval_scores`, `interval_width_pct`, `interval_score` Winkler, `non_overlapping_coverage_pct`, `interval_quality`), `signal_explanation`, `l2_zones`, `futures`, `relative_strength`, `macro_context` (`VIX`, `DXY` & `US 10Y`), klasifikovane vesti sa `age_label` i `event_type`, `earnings_alert` i Polymarket opklade. Keširano 300s (`force=1` osvežava sve žive izvore).
 
 ---
 
@@ -170,19 +170,19 @@ Kontekstualni AI kopilot za panel **Istražite** (automatski obogaćen telemetri
 
 ---
 
-## 4. Swing Tracker (`forecast_snapshots` u SQLite)
+## 4. Swing Tracker & Paper Trading (`forecast_snapshots` u SQLite)
 
 ### `GET /api/tracker`
 Vraća listu sirovih sačuvanih snapshot-a iz SQLite baze uz zaglavlje `X-Storage-Persistent: true|false`.
 
 ### `POST /api/tracker/sync`
-Kada backend nije perzistentan (`!storage.persistent`), atomski zamenjuje snapshot-e tačnom listom iz klijentskog `localStorage` (`ForecastTrackerService.replaceSnapshots`, uključujući brisanja i praznu listu `[]`) kako druga serverless instanca ne bi vratila stare stavke. Vraća zaglavlje `X-Storage-Persistent: true|false`.
+Kada backend nije perzistentan (`!storage.persistent`), atomski zamenjuje snapshot-e tačnom listom iz klijentskog `localStorage` (`ForecastTrackerService.replaceSnapshots`, uključujući brisanja, paper-trading polja i praznu listu `[]`) kako druga serverless instanca ne bi vratila stare stavke. Vraća zaglavlje `X-Storage-Persistent: true|false`.
 
 ### `GET /api/tracker/live` i `POST /api/tracker/live`
-Paralelno dohvata žive cene za sve praćene pozicije, računa `% P&L`, usmereni prinos, status (`TARGET_HIT`, `STOP_HIT`, `ON_TRACK`, `OFF_TRACK`), zbirni `win_rate_pct`, `avg_return_pct` i `storage` info. `POST` varijanta na ne-perzistentnom skladištu atomski zamenjuje snapshot-e prosleđenim nizom (`snapshots`), postavlja `X-Storage-Persistent: true|false` i podržava `force: true` za zaobilaženje 60s keša žive cene.
+Paralelno dohvata žive cene za sve praćene pozicije, računa `% P&L`, usmereni prinos (`directed_return_pct` za `LONG`/`SHORT`; za `CLOSED` pozicije koristi `exit_price`), `pnl_usd` (kada je unet `position_size_usd`), status (`TARGET_HIT`, `STOP_HIT`, `ON_TRACK`, `OFF_TRACK`, `CLOSED`), zbirni `summary` (`total`, `open_count`, `closed_count`, `on_track_count`, `target_hits`, `win_rate_pct`, `avg_return_pct`, `total_pnl_usd`) i `storage` info. `POST` varijanta na ne-perzistentnom skladištu atomski zamenjuje snapshot-e prosleđenim nizom (`snapshots`), postavlja `X-Storage-Persistent: true|false` i podržava `force: true` za zaobilaženje 60s keša žive cene.
 
 ### `POST /api/tracker`
-Dodaje novu swing poziciju u SQLite bazu (odbija duplikate za isti `asset_id` sa statusom `400`).
+Dodaje novu swing / paper-trading poziciju u SQLite bazu (odbija duplikate za isti `asset_id` sa statusom `400` i validira da su `stop_loss`, `target_price`, `target_price_2` i `exit_price` u razumnom opsegu `0.1× – 10×` u odnosu na ulaznu cenu).
 
 **Request Body:**
 ```json
@@ -197,11 +197,21 @@ Dodaje novu swing poziciju u SQLite bazu (odbija duplikate za isti `asset_id` sa
   "bear_case": 74.55,
   "stop_loss": 74.55,
   "target_price": 94.95,
+  "target_price_2": 102.00,
   "risk_reward": 1.6,
   "stance": "LONG",
-  "model_confidence": 72
+  "model_confidence": 72,
+  "strategy_label": "PULLBACK",
+  "position_size_pct": 10,
+  "position_size_usd": 1000,
+  "notes": "Retest podrške uz RVOL potvrdu",
+  "position_status": "OPEN",
+  "exit_price": 0
 }
 ```
+
+### `PATCH /api/tracker/:snapshotId`
+Ažurira postojeću paper-trading poziciju (po numeričkom `snapshotId` ili `asset_id` fallback-u iz tela zahteva). Dozvoljava izmenu `current_price`, `stop_loss`, `target_price`, `target_price_2`, `risk_reward`, `stance` (`LONG`/`SHORT`), `strategy_label`, `position_size_pct` (`0–100`), `position_size_usd`, `notes` (maks. 500 karaktera), kao i zatvaranje/ponovno otvaranje pozicije (`position_status: "OPEN" | "CLOSED"`, `exit_price`). Primenjuje istu `0.1× – 10×` proveru razmere nivoa kada je prosleđena `current_price`.
 
 ### `DELETE /api/tracker/:snapshotId?asset_id=...`
 Briše praćenu poziciju iz SQLite baze.
