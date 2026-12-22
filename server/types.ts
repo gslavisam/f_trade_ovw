@@ -45,6 +45,7 @@ export type {
   MarketOutlook,
   MarketStructureInfo,
   NewsEventType,
+  OptionsContextInfo,
   OrderBookZones,
   RelativeStrengthInfo,
   RiskBreakdownInfo,

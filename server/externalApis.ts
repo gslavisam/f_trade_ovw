@@ -6,6 +6,7 @@ export {
   MultiAssetDataProvider,
 } from './providers/marketDataProvider.ts';
 export { SecEdgarProvider } from './providers/secEdgarProvider.ts';
+export { getOptionsContext } from './providers/optionsProvider.ts';
 export {
   classifyNewsEventType,
   getBinanceFuturesMetrics,
@@ -51,6 +52,7 @@ export type {
   MarketAssetItem,
   MarketOutlook,
   MarketStructureInfo,
+  OptionsContextInfo,
   OrderBookZones,
   RelativeStrengthInfo,
   RssHeadlineItem,

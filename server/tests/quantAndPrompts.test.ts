@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildFinancialReportPrompts,
+  buildMarketAnalysisMessages,
   buildReportNarrativeEnrichmentMessages,
   getAssetClassPromptGuidelines,
   isCompleteReport,
@@ -43,6 +44,12 @@ import {
   parseTradingViewScannerRow,
   pickBestTradingViewStockSymbol,
 } from '../providers/tradingViewProvider.ts';
+import {
+  computeMaxPain,
+  parseBinanceEapiOptions,
+  parseDeribitOptionsSummary,
+  parseNasdaqOptionsChain,
+} from '../providers/optionsProvider.ts';
 import {
   buildQuantitativeReport,
   deriveHorizonOutlooks,
@@ -4271,6 +4278,236 @@ describe('Asset-Class Rules v2.1 (RWA, Screener Cards, Index Proxy, Futures Cont
     }
   });
 });
+
+describe('Options Context Provider & AI/Report Integration', () => {
+  const fixedNowMs = Date.parse('2026-12-22T12:00:00Z');
+
+  it('computes Max Pain accurately from Call/Put open interest across strikes', () => {
+    const mp = computeMaxPain([
+      { strike: 90, type: 'C', oi: 10 },
+      { strike: 90, type: 'P', oi: 500 },
+      { strike: 100, type: 'C', oi: 200 },
+      { strike: 100, type: 'P', oi: 200 },
+      { strike: 110, type: 'C', oi: 500 },
+      { strike: 110, type: 'P', oi: 10 },
+    ]);
+    assert.equal(mp, 100);
+    assert.equal(computeMaxPain([]), null);
+  });
+
+  it('parses Deribit direct BTC and USDC-quoted SOL option summaries', () => {
+    const btc = parseDeribitOptionsSummary({
+      baseTicker: 'BTC',
+      isUsdcQuoted: false,
+      spotPrice: 95000,
+      nowMs: fixedNowMs,
+      rows: [
+        { instrument_name: 'BTC-24DEC26-95000-C', open_interest: 50, volume: 10, mark_iv: 50, mark_price: 0.01, underlying_price: 95000 },
+        { instrument_name: 'BTC-02JAN27-90000-P', open_interest: 400, volume: 50, mark_iv: 58, mark_price: 0.012, underlying_price: 95000 },
+        { instrument_name: 'BTC-02JAN27-95000-C', open_interest: 180, volume: 30, mark_iv: 52, mark_price: 0.025, underlying_price: 95000 },
+        { instrument_name: 'BTC-02JAN27-95000-P', open_interest: 120, volume: 20, mark_iv: 54, mark_price: 0.022, underlying_price: 95000 },
+        { instrument_name: 'BTC-02JAN27-105000-C', open_interest: 600, volume: 80, mark_iv: 56, mark_price: 0.008, underlying_price: 95000 },
+      ],
+    });
+    assert.ok(btc);
+    assert.equal(btc.source, 'Deribit');
+    assert.equal(btc.nearest_expiry, '2027-01-02'); // prefers >= 7 DTE over 2-day expiry
+    assert.equal(btc.atm_iv_pct, 53);
+    assert.equal(btc.call_wall, 105000);
+    assert.equal(btc.put_wall, 90000);
+    assert.ok(btc.expected_move_pct !== null && btc.expected_move_pct > 4 && btc.expected_move_pct < 6);
+    assert.equal(btc.put_call_oi_ratio, Number((520 / 780).toFixed(2)));
+    assert.match(btc.hedging_note, /hedging/i);
+
+    const sol = parseDeribitOptionsSummary({
+      baseTicker: 'SOL',
+      isUsdcQuoted: true,
+      spotPrice: 200,
+      nowMs: fixedNowMs,
+      rows: [
+        { instrument_name: 'BTC_USDC-02JAN27-95000-C', open_interest: 999, volume: 100, mark_iv: 50, mark_price: 2500 },
+        { instrument_name: 'SOL_USDC-02JAN27-200-C', open_interest: 300, volume: 40, mark_iv: 72, mark_price: 9 },
+        { instrument_name: 'SOL_USDC-02JAN27-200-P', open_interest: 150, volume: 20, mark_iv: 74, mark_price: 8 },
+        { instrument_name: 'SOL_USDC-02JAN27-220-C', open_interest: 500, volume: 60, mark_iv: 78, mark_price: 3 },
+      ],
+    });
+    assert.ok(sol);
+    assert.equal(sol.symbol, 'SOL');
+    assert.equal(sol.call_wall, 220);
+    assert.equal(sol.atm_iv_pct, 73);
+    assert.equal(sol.expected_move_pct, 8.5);
+  });
+
+  it('parses Binance eapi options with mark IV and open interest', () => {
+    const parsed = parseBinanceEapiOptions({
+      baseTicker: 'ETH',
+      spotPrice: 3000,
+      nowMs: fixedNowMs,
+      tickers: [
+        { symbol: 'ETH-270108-3000-C', volume: '120', bidPrice: '90', askPrice: '100' },
+        { symbol: 'ETH-270108-3000-P', volume: '80', bidPrice: '85', askPrice: '95' },
+        { symbol: 'ETH-270108-3400-C', volume: '250', bidPrice: '20', askPrice: '25' },
+      ],
+      marks: [
+        { symbol: 'ETH-270108-3000-C', markPrice: '95', markIV: '0.62' },
+        { symbol: 'ETH-270108-3000-P', markPrice: '90', markIV: '0.64' },
+        { symbol: 'ETH-270108-3400-C', markPrice: '22', markIV: '0.68' },
+      ],
+      openInterestRows: [
+        { symbol: 'ETH-270108-3000-C', sumOpenInterest: '500' },
+        { symbol: 'ETH-270108-3000-P', sumOpenInterest: '700' },
+        { symbol: 'ETH-270108-3400-C', sumOpenInterest: '1200' },
+      ],
+    });
+    assert.ok(parsed);
+    assert.equal(parsed.source, 'Binance Options');
+    assert.equal(parsed.atm_iv_pct, 63);
+    assert.equal(parsed.call_wall, 3400);
+    assert.equal(parsed.put_wall, 3000);
+    assert.equal(parsed.put_call_oi_ratio, Number((700 / 1700).toFixed(2)));
+  });
+
+  it('parses Nasdaq option chains, skips empty chains gracefully, and injects into prompts & report', () => {
+    assert.equal(
+      parseNasdaqOptionsChain({ rows: [], ticker: 'SPY', spotPrice: 590, nowMs: fixedNowMs }),
+      null
+    );
+
+    const nvda = parseNasdaqOptionsChain({
+      ticker: 'NVDA',
+      spotPrice: 140,
+      nowMs: fixedNowMs,
+      rows: [
+        { expirygroup: 'Jan 08, 2027' },
+        {
+          strike: '130.00',
+          c_Openinterest: '1,200',
+          p_Openinterest: '15,400',
+          c_Volume: '100',
+          p_Volume: '900',
+          c_Bid: '12.00',
+          c_Ask: '12.40',
+          p_Bid: '1.80',
+          p_Ask: '2.00',
+        },
+        {
+          strike: '140.00',
+          c_Openinterest: '8,500',
+          p_Openinterest: '6,200',
+          c_Volume: '2,100',
+          p_Volume: '1,800',
+          c_Bid: '5.50',
+          c_Ask: '5.70',
+          p_Bid: '5.30',
+          p_Ask: '5.50',
+        },
+        {
+          strike: '155.00',
+          c_Openinterest: '22,000',
+          p_Openinterest: '800',
+          c_Volume: '3,400',
+          p_Volume: '120',
+          c_Bid: '1.10',
+          c_Ask: '1.20',
+          p_Bid: '16.00',
+          p_Ask: '16.40',
+        },
+      ],
+    });
+    assert.ok(nvda);
+    assert.equal(nvda.source, 'Nasdaq');
+    assert.equal(nvda.atm_iv_pct, null);
+    assert.equal(nvda.call_wall, 155);
+    assert.equal(nvda.put_wall, 130);
+    assert.ok(nvda.expected_move_pct !== null && nvda.expected_move_pct > 7 && nvda.expected_move_pct < 8.5);
+    assert.equal(nvda.max_pain, 140);
+
+    const hist = makeHistory(210, 135, 0.0005, 'up');
+    const ind = computeFullIndicators(hist);
+    const regime = deriveMarketRegimeContext(140, ind);
+    const setup = calcSwingTradeSetup({
+      price: 140,
+      stance: 'BULLISH',
+      recommendation: 'BUY',
+      indicators: ind,
+    });
+
+    const swingMsgs = buildMarketAnalysisMessages({
+      trenutniDatum: '22.12.2026.',
+      assetName: 'NVIDIA Corp',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      assetId: 'NVDA',
+      effectivePrice: 140,
+      promena: 1.5,
+      priceTrend: hist.slice(-10).map((h) => h.price),
+      fullIndicators: ind,
+      regime,
+      baseSetup: setup,
+      quantBase: {
+        stance: 'BULLISH',
+        market_outlook: 'BULLISH',
+        trade_action: 'BUY',
+        setup_status: 'CONFIRMED',
+        recommendation: 'BUY',
+        risk_level: 'MEDIUM',
+        forecast: { expected: 145, bull: 152, bear: 132, confidence: 62 },
+      },
+      relativeStrength: null,
+      l2Zones: null,
+      futures: null,
+      optionsContext: nvda,
+      newsSentimentData: { sentiment_category: 'POSITIVE', headlines: [] },
+      polymarketOdds: 'N/A',
+    });
+    assert.match(swingMsgs[1].content, /Opcijski kontekst: Nasdaq/);
+    assert.match(swingMsgs[1].content, /Call zid \$155/);
+    assert.match(swingMsgs[1].content, /hedging/i);
+
+    const enrichMsgs = buildReportNarrativeEnrichmentMessages({
+      instrumentName: 'NVIDIA Corp',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      today: '22.12.2026.',
+      price: 140,
+      change: 1.5,
+      trendRegime: regime.trend_regime,
+      marketOutlook: 'BULLISH',
+      tradeAction: 'BUY',
+      setupStatus: 'CONFIRMED',
+      riskReward: setup.risk_reward,
+      heads: [],
+      newsSentimentCategory: 'POSITIVE',
+      optionsContext: nvda,
+    });
+    assert.match(enrichMsgs[1].content, /Opcijski kontekst: Nasdaq/);
+
+    const report = buildQuantitativeReport({
+      instrumentName: 'NVIDIA Corp',
+      ticker: 'NVDA',
+      assetType: 'stock',
+      price: 140,
+      change: 1.5,
+      series: hist.slice(-10).map((h) => h.price),
+      ind,
+      trendRegime: regime.trend_regime,
+      rvol: regime.rvol,
+      obvTrend: regime.obv_trend,
+      relativeStrength: null,
+      futures: null,
+      optionsContext: nvda,
+      orderBookZones: null,
+      l2Summary: 'N/A',
+      news: { overall_sentiment: 0.6, sentiment_category: 'POSITIVE', headlines: [] },
+      poly: 'N/A',
+      regimeDetail: regime,
+    });
+    assert.equal(isCompleteReport(report), true);
+    assert.match(report, /\*\*Opcijski kontekst \(Nasdaq\):\*\*/);
+    assert.match(report, /Call zid \$155/);
+  });
+});
+
 
 
 

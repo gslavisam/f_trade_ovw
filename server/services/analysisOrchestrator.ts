@@ -15,6 +15,7 @@ import {
 } from '../providers/marketDataProvider.ts';
 import { SecEdgarProvider } from '../providers/secEdgarProvider.ts';
 import { TradingViewProvider } from '../providers/tradingViewProvider.ts';
+import { getOptionsContext } from '../providers/optionsProvider.ts';
 import {
   getBinanceFuturesMetrics,
   getNewsAndSentiment,
@@ -267,7 +268,7 @@ export const AIServiceProvider = {
       session: dataQuality.session,
     });
     const regime = deriveMarketRegimeContext(lastPrice, indicators);
-    const [relativeStrength, tvConsensus] = await Promise.all([
+    const [relativeStrength, tvConsensus, optionsContext] = await Promise.all([
       MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, hist260),
       TradingViewProvider.getConsensus(
         resolved.asset_id,
@@ -276,6 +277,16 @@ export const AIServiceProvider = {
         lastPrice,
         force
       ).catch(() => null),
+      lastPrice > 0
+        ? getOptionsContext({
+            assetType: resolved.asset_type,
+            ticker: ticker || resolved.asset_id,
+            assetName,
+            assetId: resolved.asset_id,
+            spotPrice: lastPrice,
+            force,
+          }).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
     const isRwa = !isStable && isTokenizedRwaAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
@@ -387,6 +398,7 @@ export const AIServiceProvider = {
           : 'L2 Order Book je dostupan samo za kripto parove.',
       l2_zones: l2Zones,
       futures,
+      options_context: optionsContext,
       relative_strength: relativeStrength,
       macro_context: macroContext,
       earnings_alert: news.earnings_alert,
@@ -457,7 +469,7 @@ export const AIServiceProvider = {
       session: dataQuality.session,
     });
     const regime = deriveMarketRegimeContext(effectivePrice, fullIndicators);
-    const [relativeStrength, tvConsensus] = await Promise.all([
+    const [relativeStrength, tvConsensus, optionsContext] = await Promise.all([
       MultiAssetDataProvider.getRelativeStrength(resolved.asset_type, resolved.asset_id, hist260),
       TradingViewProvider.getConsensus(
         resolved.asset_id,
@@ -466,6 +478,16 @@ export const AIServiceProvider = {
         effectivePrice,
         force
       ).catch(() => null),
+      effectivePrice > 0
+        ? getOptionsContext({
+            assetType: resolved.asset_type,
+            ticker: ticker || resolved.asset_id,
+            assetName,
+            assetId: resolved.asset_id,
+            spotPrice: effectivePrice,
+            force,
+          }).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const isStable = isStablecoinAsset(resolved.asset_id, ticker, assetName, resolved.asset_type);
@@ -529,6 +551,7 @@ export const AIServiceProvider = {
         relativeStrength,
         l2Zones,
         futures,
+        optionsContext,
         newsSentimentData,
         polymarketOdds,
         macroContext,
@@ -581,6 +604,7 @@ export const AIServiceProvider = {
         parsed.relative_strength = relativeStrength;
         parsed.macro_context = macroContext;
         parsed.futures = futures;
+        parsed.options_context = optionsContext;
         parsed.l2_zones = l2Zones;
         parsed.earnings_alert = newsSentimentData.earnings_alert;
         parsed.earnings_headline = newsSentimentData.earnings_headline;
@@ -599,6 +623,7 @@ export const AIServiceProvider = {
       relative_strength: relativeStrength,
       macro_context: macroContext,
       futures,
+      options_context: optionsContext,
       l2_zones: l2Zones,
       sec_fundamentals: enrichedSec,
       tradingview_consensus: tvConsensus,
@@ -677,6 +702,9 @@ export const AIServiceProvider = {
             : '',
           telemetry.futures
             ? `Binance Futures: Funding ${telemetry.futures.funding_rate_pct}%, OI ${formatCompactUsd(telemetry.futures.open_interest_usd)} (${telemetry.futures.bias})`
+            : '',
+          telemetry.options_context
+            ? `Opcijski kontekst: ${telemetry.options_context.summary} (${telemetry.options_context.hedging_note})`
             : '',
           ind.BB_lower !== undefined && ind.BB_upper !== undefined
             ? `Bollinger: $${ind.BB_lower} – $${ind.BB_upper}`
@@ -766,6 +794,9 @@ export const AIServiceProvider = {
           lines.push(
             `- **Binance Futures:** Funding ${telemetry.futures.funding_rate_pct}% · Open Interest ${formatCompactUsd(telemetry.futures.open_interest_usd)}`
           );
+        }
+        if (telemetry.options_context) {
+          lines.push(`- **Opcijski kontekst:** ${telemetry.options_context.summary}`);
         }
       } else {
         lines.push(`**Kvantitativni sažetak za ${aName} (${aTicker}):**`);
@@ -1124,7 +1155,7 @@ export const FinancialAgentService = {
     const isStock = resolved.asset_type === 'stock';
     const isEtf = isStock && isEtfAsset(ticker || resolved.asset_id, instrumentName, resolved.asset_type);
 
-    const [newsResult, polyResult, l2Zones, futures, relativeStrength, macroContext, secFund, tvConsensus] = await Promise.all([
+    const [newsResult, polyResult, l2Zones, futures, relativeStrength, macroContext, secFund, tvConsensus, optionsContext] = await Promise.all([
       getNewsAndSentiment(instrumentName, normalized, ticker || resolved.asset_id, force).catch(() => ({
         overall_sentiment: 0.5,
         headlines: [] as RssHeadlineItem[],
@@ -1145,6 +1176,16 @@ export const FinancialAgentService = {
         price,
         force
       ).catch(() => null),
+      price > 0
+        ? getOptionsContext({
+            assetType: resolved.asset_type,
+            ticker: ticker || resolved.asset_id,
+            assetName: instrumentName,
+            assetId: resolved.asset_id,
+            spotPrice: price,
+            force,
+          }).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const ind = marketData.indicators || {};
@@ -1243,6 +1284,7 @@ export const FinancialAgentService = {
         heads,
         newsSentimentCategory: newsResult.sentiment_category || 'NEUTRAL',
         secFundamentals: secFund,
+        optionsContext,
       });
 
       const aiRes = await callJsonCompletionWithMeta(enrichMessages);
@@ -1266,6 +1308,7 @@ export const FinancialAgentService = {
       obvTrend: regime.obv_trend,
       relativeStrength,
       futures,
+      optionsContext,
       orderBookZones: l2Zones,
       l2Summary: l2Zones ? l2Zones.summary : 'L2 Order Book je dostupan samo za kripto parove.',
       news: newsResult,

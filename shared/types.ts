@@ -374,6 +374,30 @@ export interface MacroContextInfo {
   as_of_label?: string;
 }
 
+export interface OptionsContextInfo {
+  symbol: string;
+  source: 'Deribit' | 'Binance Options' | 'Nasdaq';
+  nearest_expiry: string;
+  days_to_expiry: number;
+  atm_iv_pct: number | null;
+  expected_move_pct: number | null;
+  expected_move_low: number | null;
+  expected_move_high: number | null;
+  put_call_oi_ratio: number | null;
+  put_call_vol_ratio: number | null;
+  total_call_oi: number;
+  total_put_oi: number;
+  total_oi: number;
+  call_wall: number | null;
+  put_wall: number | null;
+  max_pain: number | null;
+  contracts_count: number;
+  spot_ref: number;
+  summary: string;
+  hedging_note: string;
+  as_of_iso: string;
+}
+
 export interface SignalExplanation {
   why_signal: string;
   what_changes: string;

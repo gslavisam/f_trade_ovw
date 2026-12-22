@@ -14,6 +14,7 @@ import {
   type ForecastEngineResult,
   type MacroContextInfo,
   type MarketStructureInfo,
+  type OptionsContextInfo,
   type OrderBookZones,
   type RelativeStrengthInfo,
   type RiskBreakdownInfo,
@@ -118,6 +119,7 @@ export function buildMarketAnalysisMessages(params: {
   relativeStrength: RelativeStrengthInfo | null;
   l2Zones: OrderBookZones | null;
   futures: BinanceFuturesMetrics | null;
+  optionsContext?: OptionsContextInfo | null;
   newsSentimentData: {
     sentiment_category: string;
     earnings_alert?: boolean;
@@ -146,6 +148,7 @@ export function buildMarketAnalysisMessages(params: {
     relativeStrength,
     l2Zones,
     futures,
+    optionsContext,
     newsSentimentData,
     polymarketOdds,
     macroContext,
@@ -213,6 +216,7 @@ ${secFundamentals ? `SEC EDGAR (${secFundamentals.valuation_period_label || secF
 ${macroContext ? `Makro kontekst (živo): ${macroContext.summary}` : ''}
 ${l2Zones ? l2Zones.summary : ''}
 ${futures ? `Futures: Funding=${futures.funding_rate_pct}%, OI=${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
+${optionsContext ? `Opcijski kontekst: ${optionsContext.summary} (Napomena: ${optionsContext.hedging_note})` : ''}
 ${newsSentimentData.earnings_alert ? `UPOZORENJE: Detektovane sveže earnings vesti (<72h): ${newsSentimentData.earnings_headline}` : ''}
 News sentiment: ${newsSentimentData.sentiment_category} | ${newsHeadlinesStr}
 Polymarket: ${polymarketOdds}
@@ -251,6 +255,7 @@ export function buildFinancialReportPrompts(params: {
   relativeStrength: RelativeStrengthInfo | null;
   l2Zones: OrderBookZones | null;
   futures: BinanceFuturesMetrics | null;
+  optionsContext?: OptionsContextInfo | null;
   quantAnchor: Record<string, unknown>;
   quantSetup: SwingTradeSetup;
   quantForecast?: { expected: number; bull: number; bear: number; confidence: number };
@@ -286,6 +291,7 @@ export function buildFinancialReportPrompts(params: {
     relativeStrength,
     l2Zones,
     futures,
+    optionsContext,
     quantAnchor,
     quantSetup,
     latestDollarVol,
@@ -674,6 +680,7 @@ ${relativeStrength ? `- Relativna snaga & Rizik vs ${relativeStrength.benchmark}
 ${macroContext ? `- Makro kontekst (DXY & US 10Y Prinos — korelacija, ne direktna uzročnost): ${macroContext.summary}` : ''}
 ${l2Zones ? `- L2 Dubina: ${l2Zones.summary}` : ''}
 ${futures ? `- Binance Futures: Funding ${futures.funding_rate_pct}%, OI=${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})` : ''}
+${optionsContext ? `- Opcijski kontekst: ${optionsContext.summary} (Napomena: ${optionsContext.hedging_note})` : ''}
 ${assetClassMetadataBlock}
 
 **Struktura tržišta & Referentni kvantitativni oslonci:**
@@ -738,6 +745,7 @@ export function buildReportNarrativeEnrichmentMessages(params: {
   heads: string[];
   newsSentimentCategory: string;
   secFundamentals?: SecEdgarFundamentals | null;
+  optionsContext?: OptionsContextInfo | null;
 }): Array<{ role: 'system' | 'user'; content: string }> {
   const {
     instrumentName,
@@ -754,6 +762,7 @@ export function buildReportNarrativeEnrichmentMessages(params: {
     heads,
     newsSentimentCategory,
     secFundamentals,
+    optionsContext,
   } = params;
 
   const secRev = secFundamentals?.ttm_revenue ?? secFundamentals?.revenue;
@@ -785,6 +794,7 @@ Pravila:
 Cena: $${price.toFixed(price < 1.5 ? 4 : 2)} (${change >= 0 ? '+' : ''}${change.toFixed(2)}%)
 Zaključana odluka koda: Režim=${trendRegime} | Market Outlook=${marketOutlook} | Trade Action=${tradeAction} | Setup Status=${setupStatus} | Spot R:R=1:${riskReward}
 ${secLine}
+${optionsContext ? `Opcijski kontekst: ${optionsContext.summary} (${optionsContext.hedging_note})` : ''}
 Sentiment vesti: ${newsSentimentCategory}
 Naslovi: ${JSON.stringify(heads.slice(0, 6))}`;
 

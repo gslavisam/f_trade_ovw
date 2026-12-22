@@ -10,6 +10,7 @@ import {
   type ForecastEngineResult,
   type MacroContextInfo,
   type MarketStructureInfo,
+  type OptionsContextInfo,
   type OrderBookZones,
   type RelativeStrengthInfo,
   type ReportNarrativeEnrichment,
@@ -328,6 +329,7 @@ export function buildQuantitativeReport(params: {
   obvTrend: 'AKUMULACIJA' | 'DISTRIBUCIJA' | 'NEUTRALNO';
   relativeStrength: RelativeStrengthInfo | null;
   futures: BinanceFuturesMetrics | null;
+  optionsContext?: OptionsContextInfo | null;
   orderBookZones: OrderBookZones | null;
   l2Summary: string;
   news: {
@@ -375,6 +377,7 @@ export function buildQuantitativeReport(params: {
     obvTrend,
     relativeStrength,
     futures,
+    optionsContext,
     orderBookZones,
     l2Summary,
     news,
@@ -1301,7 +1304,7 @@ ${techInsightsBlock}
 
 **DATA & Činjenice:**
 ${rsLine}
-${etfProfileBlock}${futuresContractBlock}${secLine ? `${secLine}\n` : ''}${tvConsensusLine ? `${tvConsensusLine}\n` : ''}${macroContext ? `- **Makro kontekst (DXY & US 10Y Prinos — korelacija):** ${macroContext.summary}\n` : ''}${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${liquidityLine}
+${etfProfileBlock}${futuresContractBlock}${secLine ? `${secLine}\n` : ''}${tvConsensusLine ? `${tvConsensusLine}\n` : ''}${macroContext ? `- **Makro kontekst (DXY & US 10Y Prinos — korelacija):** ${macroContext.summary}\n` : ''}${futures ? `- **Binance Futures:** Funding ${futures.funding_rate_pct >= 0 ? '+' : ''}${futures.funding_rate_pct.toFixed(4)}% | Open Interest ${formatCompactUsd(futures.open_interest_usd)} (${futures.bias})\n` : ''}${optionsContext ? `- **Opcijski kontekst (${optionsContext.source}):** ${optionsContext.summary} *(${optionsContext.hedging_note})*\n` : ''}${liquidityLine}
 - **Sentiment vesti:** ${news.sentiment_category || 'NEUTRAL'}${isNewsMostlyStale ? ' *(napomena: većina vesti je starija od 14 dana — pozadinski kontekst)*' : ''}${news.earnings_alert ? ` ⚠️ KATALIZATOR / EARNINGS U VESTIMA${news.earnings_headline ? ` (*${news.earnings_headline.slice(0, 90)}*)` : ''}` : ''}
 - **Polymarket:** ${polyLine}
 

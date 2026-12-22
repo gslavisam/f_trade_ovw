@@ -628,6 +628,7 @@ export function DetailsView({
   const macroContext = analysis?.macro_context || telemetry?.macro_context || null;
   const l2Zones = analysis?.l2_zones || telemetry?.l2_zones || null;
   const futures = analysis?.futures || telemetry?.futures || null;
+  const optionsContext = analysis?.options_context || telemetry?.options_context || null;
   const earningsAlert = Boolean(analysis?.earnings_alert || telemetry?.earnings_alert);
   const earningsHeadline = analysis?.earnings_headline || telemetry?.earnings_headline;
   const signalExplanation = analysis?.signal_explanation || telemetry?.signal_explanation || null;
@@ -2498,6 +2499,81 @@ export function DetailsView({
               )}
             </div>
           </div>
+
+          {/* Compact Options Context Card (shown only when live options data exists) */}
+          {optionsContext && (
+            <div className="p-4 rounded-xl bg-[#131720] border border-white/[0.08] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <Crosshair className="w-4 h-4 text-violet-400" />
+                  <span>Opcijski kontekst ({optionsContext.symbol})</span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {optionsContext.source} · istek {optionsContext.nearest_expiry} ({optionsContext.days_to_expiry}d)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs font-mono tabular-nums">
+                {optionsContext.atm_iv_pct !== null && (
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">ATM IV</div>
+                    <div className="font-bold text-white mt-0.5">{optionsContext.atm_iv_pct.toFixed(1)}%</div>
+                  </div>
+                )}
+                {optionsContext.expected_move_pct !== null && (
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Očekivani pomak</div>
+                    <div className="font-bold text-violet-300 mt-0.5">
+                      ±{optionsContext.expected_move_pct.toFixed(1)}%
+                    </div>
+                  </div>
+                )}
+                <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                  <div className="text-[11px] text-slate-400 font-sans">
+                    {optionsContext.put_call_oi_ratio !== null ? 'Put/Call (OI)' : 'Put/Call (Vol)'}
+                  </div>
+                  <div
+                    className={`font-bold mt-0.5 ${
+                      (optionsContext.put_call_oi_ratio ?? optionsContext.put_call_vol_ratio ?? 1) >= 1.2
+                        ? 'text-amber-300'
+                        : (optionsContext.put_call_oi_ratio ?? optionsContext.put_call_vol_ratio ?? 1) <= 0.7
+                          ? 'text-emerald-300'
+                          : 'text-white'
+                    }`}
+                  >
+                    {(optionsContext.put_call_oi_ratio ?? optionsContext.put_call_vol_ratio)?.toFixed(2) ?? 'N/A'}
+                  </div>
+                </div>
+                {optionsContext.call_wall !== null && (
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Call zid (otpor)</div>
+                    <div className="font-bold text-red-300 mt-0.5">{fmtPrice(optionsContext.call_wall)}</div>
+                  </div>
+                )}
+                {optionsContext.put_wall !== null && (
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Put zid (podrška)</div>
+                    <div className="font-bold text-emerald-300 mt-0.5">{fmtPrice(optionsContext.put_wall)}</div>
+                  </div>
+                )}
+                {optionsContext.max_pain !== null && (
+                  <div className="p-2.5 rounded-lg bg-[#0d1016] border border-white/[0.06]">
+                    <div className="text-[11px] text-slate-400 font-sans">Max Pain</div>
+                    <div className="font-bold text-slate-200 mt-0.5">{fmtPrice(optionsContext.max_pain)}</div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span>{optionsContext.hedging_note}</span>
+                {optionsContext.expected_move_low !== null && optionsContext.expected_move_high !== null && (
+                  <span className="font-mono text-slate-300 tabular-nums">
+                    Raspon do isteka: {fmtPrice(optionsContext.expected_move_low)} – {fmtPrice(optionsContext.expected_move_high)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* ETF Profile Card OR Futures Contract Metadata Card */}
           {etfProfile && (

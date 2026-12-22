@@ -10,6 +10,7 @@ import type {
   MacroContextInfo,
   MarketOutlook,
   MarketStructureInfo,
+  OptionsContextInfo,
   OrderBookZones,
   RelativeStrengthInfo,
   RiskBreakdownInfo,
@@ -58,6 +59,7 @@ export type {
   MarketOutlook,
   MarketStructureInfo,
   NewsEventType,
+  OptionsContextInfo,
   OrderBookZones,
   RelativeStrengthInfo,
   RiskBreakdownInfo,
@@ -193,6 +195,7 @@ export interface AssetTelemetry {
   order_book: string;
   l2_zones?: OrderBookZones | null;
   futures?: BinanceFuturesMetrics | null;
+  options_context?: OptionsContextInfo | null;
   relative_strength?: RelativeStrengthInfo | null;
   macro_context?: MacroContextInfo | null;
   earnings_alert?: boolean;
@@ -248,6 +251,7 @@ export interface AIAnalysisResult {
   relative_strength?: RelativeStrengthInfo | null;
   macro_context?: MacroContextInfo | null;
   futures?: BinanceFuturesMetrics | null;
+  options_context?: OptionsContextInfo | null;
   l2_zones?: OrderBookZones | null;
   earnings_alert?: boolean;
   earnings_headline?: string;
